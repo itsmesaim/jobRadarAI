@@ -256,20 +256,18 @@ def get_rating_llm(
     resolved_provider = normalize_provider(
         provider or settings.rating_provider or settings.llm_provider
     )
-    resolved_model = model or settings.rating_model or ""
-    fallback_provider = normalize_provider(
-        settings.rating_provider or settings.llm_provider
+    rating_home = normalize_provider(settings.rating_provider or settings.llm_provider)
+    # RATING_MODEL names a model of the rating provider only. Another provider
+    # with no model gets "" = its own .env default (e.g. OPENAI_MODEL), never
+    # the rating provider's model name (that sent a Mistral model to OpenAI).
+    resolved_model = (
+        model
+        or (settings.rating_model if resolved_provider == rating_home else "")
+        or ""
     )
-    if (
-        not provider_api_key(resolved_provider)
-        and resolved_provider != fallback_provider
-    ):
-        print(
-            f"[rating] No API key for provider={resolved_provider}, "
-            f"falling back to {fallback_provider}"
-        )
-        resolved_provider = fallback_provider
-        resolved_model = settings.rating_model or ""
+    # No silent switch to another provider when this one has no API key:
+    # _make_llm raises, and services/ai_models.pick_llm turns that into a
+    # plain "pick another model" message. User data never moves providers.
     # Bulk rating fires many calls back-to-back - bump retries so a
     # transient 429 (tokens-per-minute) backs off and retries instead of
     # failing the job outright. The SDK honors the provider's Retry-After.

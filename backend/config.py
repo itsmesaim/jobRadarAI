@@ -17,8 +17,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=str(_ENV_FILE), extra="ignore")
 
     #  App
-    app_name: str = "JobRadar AI"
+    # One place for the product identity. Frontend reads VITE_APP_NAME / VITE_CONTACT_EMAIL / VITE_APP_DOMAIN.
+    app_name: str = "Candour"
+    contact_email: str = (
+        ""  # public contact; Reply-To on mail when SMTP_REPLY_TO is blank
+    )
     debug: bool = False
+    # LaTeX compile safety. "require" = tectonic runs in a bubblewrap jail that can read only
+    # its own temp folder (fails closed if bwrap is missing); "off" only for dev machines.
+    latex_sandbox: str = "require"
+    latex_max_concurrent: int = 3
+    latex_queue_wait_s: int = 25
 
     #  MongoDB
     # Option A (dev): MONGO_URI=mongodb://localhost:27017
@@ -30,6 +39,8 @@ class Settings(BaseSettings):
     mongo_password: str = ""
 
     # JWT Auth
+    # Key that encrypts TOTP secrets at rest. Set it in the server .env before MFA is used. See .env.example.
+    mfa_encryption_key: str = ""
     jwt_secret: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
@@ -42,7 +53,7 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from_email: str = ""
-    smtp_from_name: str = "JobRadar"
+    smtp_from_name: str = ""  # blank = app_name
     smtp_reply_to: str = ""  # optional; e.g. support@saimjs.com
     smtp_use_tls: bool = True
 
@@ -52,8 +63,12 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
         "http://localhost:5174",  # Vite when 5173 is already taken
         "http://127.0.0.1:5174",
+        "http://localhost:5175",  # admin app dev
+        "http://127.0.0.1:5175",
         # "http://localhost:3000",  # CRA / Next dev
+        # Both addresses work until the server is switched (see README, Switching the public address).
         "https://jobradar.saimjs.com",
+        "https://candour.saimjs.com",
     ]
 
     #  LLM
@@ -94,9 +109,7 @@ class Settings(BaseSettings):
     # Lets you mix providers, e.g. parse CV with OpenAI, rate jobs with fast Grok.
     # Control everything via .env (RATING_MODEL, RATING_PROVIDER, etc.)
     rating_model: str = ""
-    rating_provider: str = (
-        ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
-    )
+    rating_provider: str = ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
     # Max concurrent LLM calls during bulk rating. Every call now uses the
     # full-length prompt (see rating.py), so this directly controls tokens/min
     # sent to your rating provider - lower it if you hit 429 TPM rate limits
@@ -107,9 +120,17 @@ class Settings(BaseSettings):
     langsmith_endpoint: str = ""
     langsmith_api_key: str = ""
     langsmith_project: str = "My first app"
+    langsmith_hide_io: bool = (
+        False  # true = traces carry no prompts or answers (use for real user data)
+    )
 
     jooble_api_key: str = ""
     jobsapi_key: str = ""
+    # JSearch on RapidAPI (free plan is small: each run makes at most this many calls)
+    jsearch_key: str = ""
+    jsearch_max_calls: int = 4
+    # Hard stop on real JSearch calls per calendar month (the free plan allows 200).
+    jsearch_monthly_cap: int = 180
     # Skip crawled jobs older than this many days.
     max_job_age_days: int = 14
 
@@ -146,11 +167,48 @@ class Settings(BaseSettings):
     free_cv_upload_limit: int = 3  # CV parses cost an LLM call each time
     # Apply pack (ATS keywords + XYZ bullets + LaTeX). 0 = premium only; 1 = one free/day.
     free_apply_pack_limit: int = 1
-    # AI token caps for free users (0 = unlimited). Resets daily / monthly via usage.ai_daily / usage.ai_month.
-    free_daily_token_limit: int = 250_000
-    free_monthly_token_limit: int = (
-        3_000_000  # ~12 days' worth of daily max; backstop against sustained abuse
+    # Job chat messages that reach the AI, per user per day. Free local/FAQ replies
+    # do not count, and a failed AI call is refunded.
+    free_chat_message_limit: int = 40
+    # Credits mode: one AI allowance pays for everything (scores, chat, CVs,
+    # CV reads). The per-feature counters above are ignored; only the token caps
+    # below and the search limit apply. 1 credit = credit_tokens tokens.
+    credits_only: bool = True
+    credit_tokens: int = (
+        1000  # quota units per credit (the caps and top-ups are counted in these)
     )
+    # Real-cost credits (services/ai_credits.py). Margin and credit value are editable in Admin;
+    # these are only the starting values.
+    credit_margin_pct: float = 30.0
+    credit_value_usd: float = 0.0005
+    # A model with no price is charged at this small rate (USD per 1M tokens), never as free.
+    # Admin cannot enable an unpriced model, so this only covers a row removed later or a
+    # model chosen from .env; it must not burn a free user's allowance (the old 5/30 rate
+    # charged about 86k tokens for one rating). A warning names the model each time it applies.
+    unpriced_input_per_m: float = 0.25
+    unpriced_output_per_m: float = 1.5
+    # One apply pack never charges more than this many times its estimate; the rest is absorbed and logged.
+    credit_cap_multiple: int = 2
+    # A tailored CV and cover letter runs several model calls. Refuse to start one
+    # that cannot finish on what is left, instead of dying half way.
+    apply_pack_min_tokens: int = 60_000
+    # Measured: one tailored CV and cover letter used about 16k tokens (4 model calls).
+    apply_pack_typical_tokens: int = 16_000
+    # Most revise passes (each followed by an ATS re-check) for one pack. The loop also
+    # stops early when the critic is satisfied, a round does not help, or credits run low.
+    apply_pack_max_revise_rounds: int = 3
+    # After a search, only this many new jobs are scored on their own (best embedding match first).
+    # The rest wait for the user's "Score the rest" button.
+    auto_score_top_n: int = 6
+    # Free allowance per new user (0 = unlimited), in quota units (1 credit = credit_tokens). These are
+    # code defaults only: the Admin panel owns the real values, and .env can no longer change them
+    # (the alias below is one nothing sets). See services/ai_credits.get_free_tier.
+    free_daily_token_limit: int = Field(
+        100_000, validation_alias="code_default_free_daily"
+    )  # 100 credits a day
+    free_monthly_token_limit: int = Field(
+        1_000_000, validation_alias="code_default_free_monthly"
+    )  # 1000 a month
 
     # AI usage tracking - optional; set rates in .env to enable cost estimates in admin
     ai_monthly_budget_usd: float = 0
@@ -160,3 +218,19 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def env_free_tier_override_present() -> bool:
+    """True if a server .env or environment still sets the old FREE_*_TOKEN_LIMIT lines (now ignored)."""
+    import os
+
+    from dotenv import dotenv_values
+
+    names = ("FREE_DAILY_TOKEN_LIMIT", "FREE_MONTHLY_TOKEN_LIMIT")
+    if any(n in os.environ for n in names):
+        return True
+    try:
+        file_values = dotenv_values(_ENV_FILE)
+    except Exception:
+        return False
+    return any(n in file_values for n in names)

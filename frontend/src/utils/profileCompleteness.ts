@@ -11,7 +11,7 @@ export interface MissingField {
  * pack tailoring, visa/sponsorship reasoning), used both to gate Search and
  * to show what's still missing across Settings' tabs in one place. */
 export function getMissingProfileFields(
-  cv: CVData | undefined,
+  cv: CVData | null | undefined,
   prefs: UserPreferences | undefined,
 ): MissingField[] {
   const missing: MissingField[] = [];

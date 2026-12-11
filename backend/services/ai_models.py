@@ -11,15 +11,23 @@ including off an admin-granted custom model, since picking any catalog entry
 overwrites the model field too (self-service revert, no special case).
 """
 
+import logging
+import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any, Callable
 
 from bson import ObjectId
 
+from config import settings
 from services.llm import normalize_provider
+from services.tracing import trace
 from database import get_database
 
+log = logging.getLogger(__name__)
+
 Purpose = str  # "rating" | "apply_pack" | "cv_parsing"
-PURPOSES: tuple[Purpose, ...] = ("rating", "apply_pack", "cv_parsing")
+PURPOSES: tuple[Purpose, ...] = ("rating", "job_chat", "apply_pack", "cv_parsing")
 PURPOSE_USER_FIELDS = {
     "rating": ("rating_provider", "rating_model", "rating_model_request"),
     "apply_pack": (
@@ -33,6 +41,9 @@ PURPOSE_USER_FIELDS = {
         "cv_parsing_model_request",
     ),
 }
+# Job chat has no picker of its own: a user's apply-pack pick covers it, as before.
+PURPOSE_USER_FIELDS["job_chat"] = PURPOSE_USER_FIELDS["apply_pack"]
+PROVIDERS = ("ollama", "openai", "xai", "anthropic", "mistral", "deepseek")
 
 
 async def seed_default_rating_models(db) -> None:
@@ -64,9 +75,9 @@ def _serialize(doc: dict) -> dict:
         "model": doc["model"],
         "label": doc.get("label") or doc["model"],
         "purpose": doc.get("purpose", "rating"),
-        "cost_multiplier": float(doc.get("cost_multiplier", 1.0) or 1.0),
         "active": bool(doc.get("active", True)),
         "is_default": bool(doc.get("is_default", False)),
+        "is_backup": bool(doc.get("is_backup", False)),
     }
 
 
@@ -83,8 +94,12 @@ async def list_models(purpose: Purpose, active_only: bool = False) -> list[dict]
     if active_only:
         from services.llm import provider_api_key
 
+        off = await disabled_providers()
         docs = [
-            d for d in docs if provider_api_key(normalize_provider(d.get("provider")))
+            d
+            for d in docs
+            if provider_api_key(normalize_provider(d.get("provider")))
+            and normalize_provider(d.get("provider")) not in off
         ]
     return [_serialize(d) for d in docs]
 
@@ -97,6 +112,88 @@ async def get_default_model(purpose: Purpose) -> dict | None:
         {"purpose": purpose, "is_default": True, "active": True}
     )
     return _serialize(doc) if doc else None
+
+
+async def get_backup_model(purpose: Purpose) -> dict | None:
+    db = get_database()
+    doc = await db.rating_models.find_one(
+        {"purpose": purpose, "is_backup": True, "active": True}
+    )
+    return _serialize(doc) if doc else None
+
+
+async def disabled_providers() -> set[str]:
+    """Providers the admin switched off. Absent = on, so nothing changes until used."""
+    docs = await get_database().ai_providers.find({"enabled": False}).to_list(length=50)
+    return {d["provider"] for d in docs}
+
+
+# Shown next to a model name in the user picker. Admin can edit or clear them (stored in ai_providers.note).
+DEFAULT_PROVIDER_NOTES = {
+    "deepseek": "Processed by DeepSeek, servers outside the EU.",
+    "xai": "Processed by xAI, servers outside the EU.",
+}
+NOTE_MAX = 160
+
+
+async def provider_notes() -> dict[str, str]:
+    """provider -> note a user sees. A note the admin saved (even empty = none) wins over the default."""
+    docs = (
+        await get_database()
+        .ai_providers.find({"note": {"$exists": True}})
+        .to_list(length=50)
+    )
+    saved = {d["provider"]: d.get("note") or "" for d in docs}
+    return {p: saved.get(p, DEFAULT_PROVIDER_NOTES.get(p, "")) for p in PROVIDERS}
+
+
+async def set_provider_note(provider: str, note: str) -> dict:
+    p = normalize_provider(provider)
+    if p not in PROVIDERS:
+        raise ValueError("Unknown provider.")
+    note = " ".join((note or "").split())
+    if len(note) > NOTE_MAX:
+        raise ValueError(f"Keep the note under {NOTE_MAX} characters.")
+    await get_database().ai_providers.update_one(
+        {"provider": p}, {"$set": {"note": note}}, upsert=True
+    )
+    return {"provider": p, "note": note}
+
+
+async def provider_status() -> list[dict]:
+    """Per provider: has_key (a bool, never the key), enabled, and the data note."""
+    from services.llm import provider_api_key
+
+    off = await disabled_providers()
+    notes = await provider_notes()
+    from services.provider_throttle import get_interval_ms
+
+    intervals = {p: await get_interval_ms(p) for p in PROVIDERS}
+    return [
+        {
+            "provider": p,
+            "has_key": bool(provider_api_key(p)),
+            "enabled": p not in off and bool(provider_api_key(p)),
+            "note": notes[p],
+            "note_default": DEFAULT_PROVIDER_NOTES.get(p, ""),
+            "min_interval_ms": intervals[p],
+        }
+        for p in PROVIDERS
+    ]
+
+
+async def set_provider_enabled(provider: str, enabled: bool) -> dict:
+    from services.llm import provider_api_key
+
+    p = normalize_provider(provider)
+    if p not in PROVIDERS:
+        raise ValueError("Unknown provider.")
+    if enabled and not provider_api_key(p):
+        raise ValueError("No key in .env for this provider, so it cannot be enabled.")
+    await get_database().ai_providers.update_one(
+        {"provider": p}, {"$set": {"enabled": enabled}}, upsert=True
+    )
+    return {"provider": p, "enabled": enabled}
 
 
 async def get_model(provider: str, model: str, purpose: Purpose) -> dict | None:
@@ -121,23 +218,11 @@ async def get_default_model_for_provider(provider: str, purpose: Purpose) -> str
     return doc["model"] if doc else None
 
 
-async def get_cost_multiplier(
-    provider: str | None, model: str | None, purpose: Purpose
-) -> float:
-    """1.0 (no weighting) if provider/model is unset or not in the catalog
-    (e.g. app-wide default, or an admin-granted one-off outside the catalog)."""
-    if not provider or not model:
-        return 1.0
-    entry = await get_model(provider, model, purpose)
-    return entry["cost_multiplier"] if entry else 1.0
-
-
 async def create_model(
     provider: str,
     model: str,
     label: str,
     purpose: Purpose,
-    cost_multiplier: float = 1.0,
 ) -> dict:
     db = get_database()
     doc = {
@@ -145,7 +230,6 @@ async def create_model(
         "model": model,
         "label": label or model,
         "purpose": purpose,
-        "cost_multiplier": cost_multiplier,
         "active": True,
         "is_default": False,
         "created_at": datetime.now(timezone.utc),
@@ -157,23 +241,40 @@ async def create_model(
 
 async def update_model(catalog_id: str, **fields) -> dict | None:
     db = get_database()
+    oid = ObjectId(catalog_id)
     updates = {k: v for k, v in fields.items() if v is not None}
-    if updates:
-        if updates.get("is_default"):
-            existing = await db.rating_models.find_one({"_id": ObjectId(catalog_id)})
-            if existing:
-                # Only one catalog entry per purpose is ever "the" default.
-                await db.rating_models.update_many(
-                    {
-                        "_id": {"$ne": ObjectId(catalog_id)},
-                        "purpose": existing["purpose"],
-                    },
-                    {"$set": {"is_default": False}},
-                )
-        await db.rating_models.update_one(
-            {"_id": ObjectId(catalog_id)}, {"$set": updates}
+    if "provider" in updates:
+        updates["provider"] = (
+            normalize_provider(updates["provider"]) or updates["provider"]
         )
-    doc = await db.rating_models.find_one({"_id": ObjectId(catalog_id)})
+    if updates:
+        existing = await db.rating_models.find_one({"_id": oid})
+        if existing and updates.get("is_default"):
+            # Only one catalog entry per purpose is ever "the" default.
+            await db.rating_models.update_many(
+                {"_id": {"$ne": oid}, "purpose": existing["purpose"]},
+                {"$set": {"is_default": False}},
+            )
+            updates["is_backup"] = False
+            # A backup must share the default's provider.
+            await db.rating_models.update_many(
+                {
+                    "purpose": existing["purpose"],
+                    "is_backup": True,
+                    "provider": {
+                        "$ne": updates.get("provider") or existing["provider"]
+                    },
+                },
+                {"$set": {"is_backup": False}},
+            )
+        if existing and updates.get("is_backup"):
+            updates["is_default"] = False
+            await db.rating_models.update_many(
+                {"_id": {"$ne": oid}, "purpose": existing["purpose"]},
+                {"$set": {"is_backup": False}},
+            )
+        await db.rating_models.update_one({"_id": oid}, {"$set": updates})
+    doc = await db.rating_models.find_one({"_id": oid})
     return _serialize(doc) if doc else None
 
 
@@ -181,3 +282,438 @@ async def delete_model(catalog_id: str) -> bool:
     db = get_database()
     result = await db.rating_models.delete_one({"_id": ObjectId(catalog_id)})
     return result.deleted_count > 0
+
+
+# ── One model picker for every purpose ─────────────────────────────────────
+# Order: the user's pick -> Admin default for that purpose -> .env fallback.
+# Job chat uses the "apply_pack" purpose (same writing model as the pack).
+
+PURPOSE_LABELS = {
+    "rating": "rating",
+    "job_chat": "job chat",
+    "apply_pack": "CV + cover",
+    "cv_parsing": "CV parsing",
+}
+
+_INVALID_MODEL_RE = re.compile(
+    r"invalid model|model[_ ]not[_ ]found|unknown model|no such model|model not exist|"
+    r"not_found_error.{0,80}\bmodel\b|"
+    r"model\b.{0,80}\b(does not exist|not found|not supported|is not available)",
+    re.I,
+)
+
+
+def is_invalid_model_error(e: BaseException) -> bool:
+    """Provider rejected the model *name* (not a rate limit, outage or bad prompt)."""
+    return bool(_INVALID_MODEL_RE.search(str(e)))
+
+
+BUSY_MESSAGE = "Our AI is busy or unavailable right now. Try again in a few minutes."
+
+
+def is_rate_limit_error(e: BaseException) -> bool:
+    """429 / rate limit that is still failing after the client's own retries."""
+    if getattr(e, "status_code", None) == 429:
+        return True
+    return bool(re.search(r"\b429\b|rate[_ ]limit|too many requests", str(e), re.I))
+
+
+class ModelUnavailableError(ValueError):
+    """Safe to show users. The raw provider error is only logged.
+
+    A user who picked a model in Settings is told to pick another. Everyone else (the
+    default model failed) gets the plain busy message: they cannot fix it."""
+
+    def __init__(self, purpose: Purpose, user_picked: bool = False):
+        # Job chat has no picker; the user's Settings pick for it is the CV + cover one.
+        label = PURPOSE_LABELS.get(
+            "apply_pack" if purpose == "job_chat" else purpose, purpose
+        )
+        super().__init__(
+            f"The AI model for {label} isn't available right now. "
+            f"Pick another {label} model in Settings, then try again."
+            if user_picked
+            else BUSY_MESSAGE
+        )
+        self.purpose = purpose
+        self.user_picked = user_picked
+
+
+class ModelBusyError(ModelUnavailableError):
+    """429 that survived the retries and the backup. Always the plain busy message."""
+
+    def __init__(self, purpose: Purpose):
+        super().__init__(purpose, user_picked=False)
+
+
+async def _catalog_or_none(coro):
+    # A catalog lookup that fails must not block the .env fallback.
+    try:
+        return await coro
+    except Exception as e:  # DB not connected / transient error
+        log.warning("[models] catalog lookup failed: %r", e)
+        return None
+
+
+_env_logged: set = set()
+
+
+def _env_names() -> list[str]:
+    pairs = [
+        ("RATING_MODEL", settings.rating_model),
+        ("RATING_PROVIDER", settings.rating_provider),
+        ("LLM_PROVIDER", settings.llm_provider),
+    ]
+    return [k for k, v in pairs if v]
+
+
+async def catalog_default(purpose: Purpose) -> dict | None:
+    """The admin default for this purpose if it can really be used: active and
+    its provider not switched off. Job chat falls back to the apply-pack default."""
+    off = await disabled_providers()
+    for p in (purpose, "apply_pack") if purpose == "job_chat" else (purpose,):
+        d = await get_default_model(p)
+        if d and normalize_provider(d["provider"]) not in off:
+            return d
+    return None
+
+
+async def default_source(purpose: Purpose) -> str:
+    """ "catalog" when an admin default is usable; "env" when only .env is left."""
+    return "catalog" if await _catalog_or_none(catalog_default(purpose)) else "env"
+
+
+@trace("model.resolve_chain")
+async def resolve_model_chain(user: dict, purpose: Purpose) -> list[tuple[str, str]]:
+    """[(provider, model)] in pick order, deduped. model "" = that provider's .env model.
+    Order: user pick, admin default, admin backup, then .env only if there is no usable
+    admin default (emergency fallback)."""
+    provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
+    off = await _catalog_or_none(disabled_providers()) or set()
+    chain: list[tuple[str, str]] = []
+    user_provider = (user or {}).get(provider_field)
+    if user_provider and normalize_provider(user_provider) not in off:
+        user_model = (user or {}).get(model_field) or await _catalog_or_none(
+            get_default_model_for_provider(user_provider, purpose)
+        )
+        chain.append((normalize_provider(user_provider), user_model or ""))
+    default = await _catalog_or_none(catalog_default(purpose))
+    if default:
+        chain.append((normalize_provider(default["provider"]), default["model"]))
+        backup = await _catalog_or_none(get_backup_model(purpose))
+        if backup and normalize_provider(backup["provider"]) == normalize_provider(
+            default["provider"]
+        ):
+            chain.append((normalize_provider(backup["provider"]), backup["model"]))
+        if purpose not in _env_logged and _env_names():
+            _env_logged.add(purpose)
+            log.info(
+                "[models] %s has an admin default, so these .env settings are unused: %s",
+                purpose,
+                ", ".join(_env_names()),
+            )
+    else:
+        if purpose not in _env_logged:
+            _env_logged.add(purpose)
+            log.warning(
+                "[models] no admin default for %s: using the .env emergency fallback. "
+                "Set a default in Admin > AI models.",
+                purpose,
+            )
+        if purpose == "cv_parsing":
+            env = (normalize_provider(settings.llm_provider), "")
+        else:
+            env = (
+                normalize_provider(settings.rating_provider or settings.llm_provider),
+                settings.rating_model or "",
+            )
+        if env[0] not in off:
+            chain.append(env)
+    seen: set = set()
+    return [c for c in chain if not (c in seen or seen.add(c))]
+
+
+def env_model(provider: str) -> str:
+    """The model name .env sets for a provider (emergency fallback names only)."""
+    return {
+        "ollama": settings.ollama_model,
+        "openai": settings.openai_model,
+        "xai": settings.xai_model or settings.grok_model,
+        "mistral": settings.mistral_model,
+        "deepseek": settings.deepseek_model,
+        "anthropic": settings.anthropic_model,
+    }.get(provider, "")
+
+
+async def chosen_model(user: dict, purpose: Purpose) -> tuple[str, str]:
+    """(provider, model name) a call for this user would really use. ("", "") if none."""
+    chain = await resolve_model_chain(user or {}, purpose)
+    if not chain:
+        return "", ""
+    provider, model = chain[0]
+    if not model:
+        home = normalize_provider(settings.rating_provider or settings.llm_provider)
+        model = (
+            settings.rating_model
+            if purpose != "cv_parsing" and provider == home
+            else ""
+        ) or env_model(provider)
+    return provider, model
+
+
+def _model_name(llm: Any, fallback: str = "") -> str:
+    return str(
+        getattr(llm, "model", None)
+        or getattr(llm, "model_name", None)
+        or fallback
+        or "unknown"
+    )
+
+
+class ModelFallbackLLM:
+    """The picked model plus at most one backup from the SAME provider, used
+    only when the provider rejects the model name. Sticky for this run: after
+    one rejection later calls go straight to the backup. Never changes
+    provider, so user data only reaches the provider that was picked."""
+
+    def __init__(
+        self,
+        primary: Any,
+        backup: Any,
+        purpose: Purpose,
+        state: dict | None = None,
+        user_picked: bool = False,
+        user: dict | None = None,
+        provider: str = "",
+    ):
+        self._provider = provider
+        self._primary = primary
+        self._backup = backup
+        self._purpose = purpose
+        self._state = state if state is not None else {"backup": False}
+        self._user_picked = user_picked
+        self._user = user
+
+    def _fail(self, kind: str) -> ModelUnavailableError:
+        if kind == "busy":
+            return ModelBusyError(self._purpose)
+        return ModelUnavailableError(self._purpose, self._user_picked)
+
+    async def _alert(self, kind: str, e: BaseException) -> None:
+        """One admin-visible event per run. Never raises, never charges anyone."""
+        if self._state.get("alerted"):
+            return
+        self._state["alerted"] = True
+        try:
+            from services import ai_events
+
+            which = "picked" if self._user_picked else "default"
+            await ai_events.log_event(
+                "ai_failure",
+                operation=self._purpose,
+                user=self._user,
+                model=_model_name(self._active),
+                detail=f"{which} model {'rate limited (429)' if kind == 'busy' else 'rejected'}: {ai_events.brief(e)}",
+            )
+        except Exception:  # logging must never turn a handled failure into a crash
+            pass
+
+    @property
+    def _active(self) -> Any:
+        return (
+            self._backup
+            if self._state["backup"] and self._backup is not None
+            else self._primary
+        )
+
+    def __getattr__(self, name: str) -> Any:  # model, model_name, ...
+        return getattr(self._active, name)
+
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> "ModelFallbackLLM":
+        return ModelFallbackLLM(
+            self._primary.with_structured_output(schema, **kwargs),
+            (
+                self._backup.with_structured_output(schema, **kwargs)
+                if self._backup is not None
+                else None
+            ),
+            self._purpose,
+            self._state,
+            self._user_picked,
+            self._user,
+            self._provider,
+        )
+
+    async def _call(self, llm: Any, *args: Any, **kwargs: Any) -> Any:
+        """One model call: wait for this provider's turn; on a 429 that carries Retry-After
+        (up to 30 s) wait that long and try once more."""
+        from services import provider_throttle as pt
+
+        await pt.wait_turn(self._provider)
+        try:
+            return await llm.ainvoke(*args, **kwargs)
+        except Exception as e:
+            ra = pt.retry_after_s(e) if is_rate_limit_error(e) else None
+            if ra is None or ra > pt.MAX_RETRY_AFTER_S:
+                raise
+            log.warning(
+                "[models] %s asked to wait %.1fs, retrying once", self._provider, ra
+            )
+            await pt.back_off(self._provider, ra)
+            await pt.wait_turn(self._provider)
+            return await llm.ainvoke(*args, **kwargs)
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> Any:
+        use_backup = self._state["backup"] and self._backup is not None
+        try:
+            return await self._call(self._active, *args, **kwargs)
+        except Exception as e:
+            kind = _failure_kind(e)
+            if kind is None:
+                raise
+            log.warning(
+                "[models] %s model %s (%s): %s",
+                self._purpose,
+                "rate limited" if kind == "busy" else "rejected",
+                _model_name(self._active),
+                e,
+            )
+            if use_backup or self._backup is None:
+                await self._alert(kind, e)
+                raise self._fail(kind) from e
+        self._state["backup"] = True
+        log.warning(
+            "[models] %s: retrying once with %s",
+            self._purpose,
+            _model_name(self._backup),
+        )
+        try:
+            return await self._call(self._backup, *args, **kwargs)
+        except Exception as e:
+            kind = _failure_kind(e)
+            if kind is not None:
+                log.warning("[models] %s backup failed too: %s", self._purpose, e)
+                await self._alert(kind, e)
+                raise self._fail(kind) from e
+            raise
+
+
+def _failure_kind(e: BaseException) -> str | None:
+    if is_invalid_model_error(e):
+        return "invalid"
+    if is_rate_limit_error(e):
+        return "busy"
+    return None
+
+
+@dataclass
+class PickedModel:
+    llm: ModelFallbackLLM
+    provider: str
+    model: str
+
+
+@trace("model.pick_llm")
+async def pick_llm(
+    user: dict, purpose: Purpose, make: Callable[..., Any]
+) -> PickedModel:
+    """Shared by CV parsing, rating, apply pack and job chat. `make` is the
+    caller's factory (get_llm / get_rating_llm), passed in so each keeps its
+    own temperature and retry settings."""
+    chain = await resolve_model_chain(user or {}, purpose)
+    if not chain:  # every provider switched off
+        raise ModelUnavailableError(purpose, False)
+    provider, model = chain[0]
+    user_picked = bool((user or {}).get(PURPOSE_USER_FIELDS[purpose][0]))
+    who = {"_id": (user or {}).get("_id"), "email": (user or {}).get("email", "")}
+    try:
+        primary = make(provider=provider, model=model or None)
+    except Exception as e:  # e.g. no API key for that provider
+        log.warning(
+            "[models] cannot build %s model %s/%s: %r", purpose, provider, model, e
+        )
+        raise ModelUnavailableError(purpose, user_picked) from e
+    name = _model_name(primary, model)
+    backup = None
+    for p, m in chain[1:]:
+        if p != provider:
+            continue  # never send user data to a provider nobody picked
+        try:
+            candidate = make(provider=p, model=m or None)
+        except Exception:
+            continue
+        if _model_name(candidate, m) != name:
+            backup = candidate
+            break
+    return PickedModel(
+        ModelFallbackLLM(primary, backup, purpose, None, user_picked, who, provider),
+        provider,
+        name,
+    )
+
+
+@trace("admin.test_model", "tool")
+async def probe_model(provider: str, model: str) -> dict:
+    """Admin "Test model": one tiny call, no user data. Error text is a short
+    category; the raw provider error goes to the logs."""
+    import asyncio
+
+    from langchain_core.messages import HumanMessage
+
+    from services.llm import _make_llm
+
+    import time
+
+    from services.tracing import redact
+
+    prompt = "Reply with OK."
+    sent = {"provider": provider, "model": model, "prompt": prompt}
+    t0 = time.monotonic()
+    try:
+        llm = _make_llm(
+            normalize_provider(provider), model, temperature=0.0, max_retries=0
+        )
+        msg = await asyncio.wait_for(llm.ainvoke([HumanMessage(content=prompt)]), 30)
+        meta = getattr(msg, "usage_metadata", None) or {}
+        text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        return {
+            "ok": True,
+            "status": "ok",
+            "error": "",
+            "sent": sent,
+            "received": {
+                "text": redact(text, 300),
+                "tokens_in": meta.get("input_tokens"),
+                "tokens_out": meta.get("output_tokens"),
+                "ms": int((time.monotonic() - t0) * 1000),
+            },
+        }
+    except Exception as e:
+        log.warning("[models] test %s/%s failed: %r", provider, model, e)
+        if is_invalid_model_error(e):
+            status, reason = (
+                "invalid_model",
+                "The provider does not know this model name.",
+            )
+        elif is_rate_limit_error(e):
+            status, reason = (
+                "rate_limited",
+                "The provider is rate limiting this key (429).",
+            )
+        elif isinstance(e, asyncio.TimeoutError):
+            status, reason = "timeout", "No answer within 30 seconds."
+        elif "api key" in str(e).lower() or "api_key" in str(e).lower():
+            status, reason = "no_key", "No API key configured for this provider."
+        else:
+            status, reason = "failed", "The call failed. See the server logs."
+        return {
+            "ok": False,
+            "status": status,
+            "error": reason,
+            "sent": sent,
+            "received": {
+                "text": "",
+                "error": redact(f"{type(e).__name__}: {e}"),
+                "ms": int((time.monotonic() - t0) * 1000),
+            },
+        }

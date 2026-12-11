@@ -32,10 +32,23 @@ import { useIsMobile } from "../hooks/useIsMobile";
 import { FaqRichText } from "../components/FaqRichText";
 import { prettyRatedBy, safeHttpUrl, sourceLabel } from "../utils/jobLabels";
 import { fullDate, timeAgo } from "../utils/time";
+import { CREDITS_REFETCH, creditGate, fmtCredits, refreshCredits } from "../utils/credits";
+import { confirmListingOpen } from "../utils/listingCheck";
+import { askConfirm } from "../components/askConfirm";
+import { GapsPrep } from "../components/GapsPrep";
+import { KeywordCoverage } from "../components/KeywordCoverage";
+import { BulletReview } from "../components/BulletReview";
 import type { AiModelCatalogEntry, Job, MasterCvProposal, UserPreferences } from "../types";
+import { APP_NAME } from "../config";
 
 type ChatAction =
-  "download_cv" | "download_cover" | "copy_pack" | "rebuild_pack" | "apply" | "rerate";
+  | "make_pack"
+  | "download_cv"
+  | "download_cover"
+  | "copy_pack"
+  | "rebuild_pack"
+  | "apply"
+  | "rerate";
 
 type ChatMsg = {
   role: string;
@@ -43,6 +56,8 @@ type ChatMsg = {
   at?: string;
   refuse?: boolean;
   answers?: string[];
+  grounding?: "passed" | "warning" | "unchecked";
+  unsupported_claims?: string[];
   local?: boolean;
   actions?: ChatAction[];
   proposal?: MasterCvProposal;
@@ -57,12 +72,15 @@ const HELP_CHIPS = [
     label: "Form questions",
     text: "Here are the application form questions:\n1. \n2. \n",
   },
-  { label: "CV tips", text: "How should I tailor my CV for this role using only my MASTER CV?" },
+  {
+    label: "CV tips",
+    text: "How should I tailor my CV for this role using only what is on my CV?",
+  },
   { label: "Cover tips", text: "What should the cover letter emphasize for this job?" },
   { label: "Where to apply", text: "Where do I apply for this job?" },
-  { label: "How to use JobRadar", text: "How do I use JobRadar?" },
-  { label: "Who built this?", text: "Who built JobRadar?" },
-  { label: "What is a MASTER CV?", text: "What is a MASTER CV and how should I write mine?" },
+  { label: `How to use ${APP_NAME}`, text: `How do I use ${APP_NAME}?` },
+  { label: "Who built this?", text: `Who built ${APP_NAME}?` },
+  { label: `How ${APP_NAME} reads my CV`, text: `How does ${APP_NAME} use my master CV?` },
 ];
 
 type ChatIntent = "build_pack" | "rerate" | "apply_link" | "chat";
@@ -90,12 +108,6 @@ function detectIntent(text: string): ChatIntent {
   return "chat";
 }
 
-function formatTokens(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${Math.round(n / 100) / 10}k`;
-  return String(n);
-}
-
 function scoreClass(score: number | null | undefined) {
   if (score == null) return "";
   if (score >= 8) return "";
@@ -114,10 +126,13 @@ function initial(name?: string | null) {
   return (n[0] || "Y").toUpperCase();
 }
 
-/** Light markdown: **bold**, lines, - bullets */
+/** Light markdown: **bold**, lines, - bullets. A line that is only bold is a small heading. */
 function formatChatText(text: string): ReactNode {
   const lines = text.split("\n");
-  return lines.map((line, i) => {
+  return lines.map((raw, i) => {
+    const bullet = /^\s*(?:-|\u2022)\s+/.test(raw);
+    const line = bullet ? raw.replace(/^\s*(?:-|\u2022)\s+/, "") : raw;
+    const heading = /^\s*\*\*[^*]+\*\*\s*$/.test(line) && !bullet;
     const parts: ReactNode[] = [];
     const re = /\*\*(.+?)\*\*/g;
     let last = 0;
@@ -132,14 +147,13 @@ function formatChatText(text: string): ReactNode {
       last = m.index + m[0].length;
     }
     if (last < line.length) parts.push(line.slice(last));
-    if (!parts.length) parts.push(line || "\u00A0");
+    if (!parts.length) return <div key={i} className="job-chat-gap" aria-hidden />;
 
-    const isBullet = /^\s*-\s+/.test(line);
     const isNext = /^\s*\*\*Next:\*\*/i.test(line) || /^Next:/i.test(line.trim());
     return (
       <div
         key={i}
-        className={`job-chat-line${isBullet ? " is-bullet" : ""}${isNext ? " is-next" : ""}`}
+        className={`job-chat-line${bullet ? " is-bullet" : ""}${heading ? " is-heading" : ""}${isNext ? " is-next" : ""}`}
       >
         {parts}
       </div>
@@ -205,25 +219,33 @@ function MasterCvProposalCard({ proposal }: { proposal: MasterCvProposal }) {
     try {
       if (p.kind === "project") {
         await userApi.addMasterCvProject(p);
-        toast.success(`Added “${p.name}” to MASTER CV`);
+        toast.success(`Added “${p.name}” to your CV`);
       } else if (p.kind === "experience") {
         await userApi.addMasterCvExperience(p);
-        toast.success(`Added “${p.title}” to MASTER CV`);
+        toast.success(`Added “${p.title}” to your CV`);
+      } else if (p.kind === "fact") {
+        await userApi.addSkillOverride(p.skill, p.context);
+        toast.success(`Saved ${p.skill} to skill overrides`);
+        queryClient.invalidateQueries({ queryKey: ["skill-overrides"] });
       } else {
         await userApi.addMasterCvSkills(p);
-        toast.success(`Added ${p.items.join(", ")} to MASTER CV skills`);
+        toast.success(`Added ${p.items.join(", ")} to your CV skills`);
       }
       queryClient.invalidateQueries({ queryKey: ["cv"] });
       setDone(true);
     } catch (err: unknown) {
-      toast.error(getErrorDetail(err) || "Could not update MASTER CV");
+      toast.error(getErrorDetail(err) || "Could not update your CV");
     } finally {
       setBusy(false);
     }
   };
 
   if (done) {
-    return <div className="job-chat-proposal-done">Added to MASTER CV.</div>;
+    return (
+      <div className="job-chat-proposal-done">
+        {proposal.kind === "fact" ? "Saved to skill overrides." : "Added to your CV."}
+      </div>
+    );
   }
 
   if (dismissed) {
@@ -345,6 +367,25 @@ function MasterCvProposalCard({ proposal }: { proposal: MasterCvProposal }) {
             </label>
           </>
         )}
+        {draft.kind === "fact" && (
+          <>
+            <label>
+              Skill
+              <input
+                value={draft.skill}
+                onChange={(e) => setDraft({ ...draft, skill: e.target.value })}
+              />
+            </label>
+            <label>
+              Your experience (in your words)
+              <textarea
+                rows={2}
+                value={draft.context}
+                onChange={(e) => setDraft({ ...draft, context: e.target.value })}
+              />
+            </label>
+          </>
+        )}
         <div className="job-chat-inline-chips">
           <button
             type="button"
@@ -377,7 +418,7 @@ function MasterCvProposalCard({ proposal }: { proposal: MasterCvProposal }) {
         disabled={busy}
         onClick={() => void submit(draft)}
       >
-        Accept into MASTER CV
+        {proposal.kind === "fact" ? "Save to skill overrides" : "Add to my CV"}
       </button>
       <button type="button" className="chip" onClick={() => setEditing(true)}>
         Edit
@@ -387,7 +428,11 @@ function MasterCvProposalCard({ proposal }: { proposal: MasterCvProposal }) {
         className="chip"
         onClick={() => {
           setDismissed(true);
-          toast("Kept chat-only - nothing written to MASTER CV");
+          toast(
+            proposal.kind === "fact"
+              ? "Kept chat-only - nothing saved"
+              : "Kept in this chat only. Your CV is unchanged.",
+          );
         }}
       >
         Keep chat-only
@@ -424,6 +469,41 @@ export function JobChatPage() {
   const [showRefuseChips, setShowRefuseChips] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Model pickers, run steps and raw output are for power users: hidden until asked.
+  const [advanced, setAdvanced] = useState(() => localStorage.getItem("jr-advanced") === "1");
+  const toggleAdvanced = () =>
+    setAdvanced((v) => {
+      localStorage.setItem("jr-advanced", v ? "0" : "1");
+      return !v;
+    });
+  const [scoreFeedback, setScoreFeedback] = useState<"" | "right" | "high" | "low">("");
+  const [fbKind, setFbKind] = useState<"" | "right" | "high" | "low">("");
+  const [fbText, setFbText] = useState("");
+  const [fbStars, setFbStars] = useState(0);
+  const [fbBusy, setFbBusy] = useState(false);
+  const [fbReasons, setFbReasons] = useState<string[]>([]);
+  const sendScoreFeedback = async () => {
+    if (!fbKind) return;
+    const lead = {
+      right: "Score looks right.",
+      high: "Score is too high for me.",
+      low: "Score is too low for me.",
+    }[fbKind];
+    setFbBusy(true);
+    try {
+      await jobsApi.submitRatingFeedback(
+        jobId,
+        `${lead}${fbReasons.length ? ` Reason: ${fbReasons.join(", ")}.` : ""} ${fbText.trim()}`.trim(),
+        fbStars || (fbKind === "right" ? 5 : 2),
+      );
+      setScoreFeedback(fbKind);
+      toast.success("Thanks. We use this to tune your next scores.");
+    } catch {
+      toast.error("Could not save that. Try again.");
+    } finally {
+      setFbBusy(false);
+    }
+  };
   const [copiedPack, setCopiedPack] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
   const [showPasteJd, setShowPasteJd] = useState(false);
@@ -451,6 +531,7 @@ export function JobChatPage() {
     queryKey: ["crawl-status"],
     queryFn: crawlerApi.status,
     refetchInterval: 60000,
+    ...CREDITS_REFETCH,
   });
   const ratingModelsQ = useQuery({
     queryKey: ["ai-models", "rating"],
@@ -502,9 +583,9 @@ export function JobChatPage() {
   const ratingsLeft = isFull
     ? 999
     : Math.max(0, (usage?.rating_limit ?? 0) - (usage?.ratings_used ?? 0));
+  const gate = creditGate(usage, isFull);
   const dailyLimit = usage?.daily_token_limit ?? 0;
-  const dailyUsed = usage?.daily_tokens_used ?? 0;
-  const tokensLeft = dailyLimit > 0 ? Math.max(0, dailyLimit - dailyUsed) : null;
+  const tokensLeft = dailyLimit > 0 ? gate.dailyLeft : null;
   const packsLeft = isFull
     ? 999
     : Math.max(
@@ -513,11 +594,16 @@ export function JobChatPage() {
           (usage?.apply_pack_limit ?? 0) - (usage?.apply_packs_used ?? 0),
       );
   const showLimitWarn =
-    !isFull &&
-    (searchesLeft <= 1 ||
-      ratingsLeft <= 2 ||
-      (tokensLeft != null && dailyLimit > 0 && tokensLeft <= dailyLimit * 0.2) ||
-      packsLeft <= 1);
+    !isFull && (searchesLeft <= 1 || ratingsLeft <= 2 || gate.nearLimit || packsLeft <= 0);
+
+  // What a pack costs on the user's chosen model, shown before the click (credits only, never a price).
+  const [packEst, setPackEst] = useState<number | null>(null);
+  useEffect(() => {
+    userApi
+      .getAiModels("apply_pack")
+      .then((r) => setPackEst(r.chosen?.est_credits ?? null))
+      .catch(() => setPackEst(null));
+  }, []);
 
   // Scroll only the message list; scrollIntoView also moves the window and makes mobile jitter.
   useEffect(() => {
@@ -623,9 +709,9 @@ export function JobChatPage() {
     try {
       const { overflow, warnings } = await jobsApi.downloadApplyPackCv(jobId);
       if (warnings.length) {
-        toast(warnings.slice(0, 3).join(" · "), { duration: 7000, icon: "⚠️" });
+        toast(warnings.slice(0, 3).join(" · "), { duration: 7000 });
       } else if (overflow) {
-        toast("CV downloaded (2 pages)", { icon: "ℹ️" });
+        toast("CV downloaded (2 pages)");
       } else {
         toast.success("CV downloaded");
       }
@@ -685,11 +771,25 @@ export function JobChatPage() {
       }
       return data;
     },
+    // Spent or refunded either way: re-read the credits so the banner never goes stale.
+    onSettled: () => refreshCredits(queryClient),
     onSuccess: (data, message) => {
       queryClient.setQueryData(["job-chat", jobId], { messages: data.messages });
       setShowRefuseChips(!!data.refuse);
-      if (data.action === "build_pack") {
-        void runPack(false, false);
+      if (data.credits_used)
+        toast(`Used ${data.credits_used} credit${data.credits_used === 1 ? "" : "s"}`, {
+          duration: 2500,
+        });
+      if (data.action === "confirm_pack") {
+        // Spending an apply pack needs a tap, never a guessed intent.
+        const prev = (
+          queryClient.getQueryData(["job-chat", jobId]) as { messages: ChatMsg[] } | undefined
+        )?.messages;
+        if (prev?.length) {
+          const next = [...prev];
+          next[next.length - 1] = { ...next[next.length - 1], actions: ["make_pack"] };
+          queryClient.setQueryData(["job-chat", jobId], { messages: next });
+        }
       }
       if (data.action === "propose_master_cv" && data.proposal) {
         const prev = (
@@ -787,10 +887,12 @@ export function JobChatPage() {
       pushLocalThread(text, {
         role: "assistant",
         content:
-          "Building your tailored **CV + cover letter** for this job now. I will drop download buttons here when it finishes.",
+          "I can make a tailored **CV and cover letter** for this job. " +
+          "It uses one of your daily apply packs.\n\n" +
+          "**Next:** tap Make my CV and cover letter to start.",
         at: new Date().toISOString(),
+        actions: ["make_pack"],
       });
-      void runPack(false, false);
       return;
     }
     if (intent === "apply_link") {
@@ -835,10 +937,16 @@ export function JobChatPage() {
     if (packBusy) return;
     const score = job?.score ?? 0;
     if (score < 6 && !confirmLow) {
-      if (!window.confirm(`Fit is ${score}/10. Build CV anyway?`)) return;
+      const ok = await askConfirm({
+        title: `This job scores ${score}/10 for you`,
+        body: "That is a weak match. Make a tailored CV and cover letter anyway? It uses one of today's apply packs.",
+        yes: "Make it anyway",
+      });
+      if (!ok) return;
       confirmLow = true;
     }
     const forceRegen = regenerate || !packReady;
+    if (forceRegen && !(await confirmListingOpen(jobId))) return;
     setPackBusy(true);
     const order = ["rate", "draft", "ats", "revise", "humanize"];
     setStages((s) =>
@@ -851,7 +959,7 @@ export function JobChatPage() {
     );
     selectStep("draft");
     try {
-      const { ats } = await jobsApi.streamApplyPack(
+      const { ats, credits_used } = await jobsApi.streamApplyPack(
         jobId,
         (ev) => {
           const stage = ev.stage;
@@ -898,6 +1006,10 @@ export function JobChatPage() {
         "",
         confirmLow || score < 6,
       );
+      if (credits_used)
+        toast(`This pack used ${credits_used} credit${credits_used === 1 ? "" : "s"}`, {
+          duration: 4000,
+        });
       const finalJson = JSON.stringify(
         {
           status: "complete",
@@ -925,23 +1037,13 @@ export function JobChatPage() {
       if (ats) setPackAts(ats);
       const unaudited = !!ats?.unaudited;
       const needsInput = (ats?.user_questions || []).length > 0;
-      const humFallback = ats?.humanizer_fallback || null;
-      if (humFallback) {
-        toast(
-          humFallback === "timeout"
-            ? "Humanizer timed out, shipped pre-humanize draft"
-            : "Humanizer reverted (integrity), shipped pre-humanize draft",
-          { duration: 8000, icon: "⚠️" },
-        );
-      } else if (unaudited) {
+      if (unaudited) {
         toast("Apply pack ready, ATS screen timed out (unaudited)", {
           duration: 7000,
-          icon: "⚠️",
         });
       } else if (needsInput) {
         toast("Apply pack ready, some items need your input", {
           duration: 6000,
-          icon: "ℹ️",
         });
       } else {
         toast.success("Apply pack ready - download CV and cover below");
@@ -952,19 +1054,12 @@ export function JobChatPage() {
         .slice(0, 6)
         .map((q) => `- ${q}`)
         .join("\n");
-      const fallbackLine =
-        humFallback === "timeout"
-          ? "**Humanizer fallback:** timed out. This pack uses the pre-humanize draft.\n\n"
-          : humFallback
-            ? "**Humanizer fallback:** integrity check failed. This pack uses the pre-humanize draft.\n\n"
-            : "";
       pushLocalThread("", {
         role: "assistant",
         content:
           (unaudited
             ? "**CV + cover letter are ready (ATS unaudited).** The screen timed out, so treat alignment as unchecked.\n\n"
             : "**CV + cover letter are ready.**\n\n") +
-          fallbackLine +
           (qLines ? `**Needs your input:**\n${qLines}\n\n` : "") +
           "Download below (same files stay in **Tools** whenever you need them).\n\n" +
           "**Next:** Apply here when you are happy with the pack.",
@@ -1031,7 +1126,7 @@ export function JobChatPage() {
               it.
             </p>
             <button type="button" onClick={() => setShowPasteJd(true)}>
-              Paste JD to add it
+              Paste the job description to add it
             </button>
           </>
         ) : (
@@ -1102,8 +1197,185 @@ export function JobChatPage() {
     </>
   );
 
+  const fitBlock = (
+    <>
+      <h2 className="job-fit-title">How you fit</h2>
+      {score != null && score > 0 ? (
+        <>
+          <div className="job-fit-head">
+            <p className="job-fit-score" aria-label={`Score ${score} out of 10`}>
+              <span className="job-fit-num">{score}</span>
+              <span className="job-fit-of">/10</span>
+            </p>
+            <div className="job-fit-meter" aria-hidden>
+              {Array.from({ length: 10 }, (_, i) => (
+                <i key={i} className={i < score ? "is-on" : ""} />
+              ))}
+            </div>
+          </div>
+          {job?.verdict && <p className="job-fit-verdict">{job.verdict}</p>}
+          {!!job?.matched_strengths?.length && (
+            <section className="job-fit-group">
+              <h3>What fits</h3>
+              <ul className="job-fit-list">
+                {job.matched_strengths.slice(0, 5).map((t) => (
+                  <li key={t} className="is-have">
+                    <Check size={16} aria-hidden /> <span>{t}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {!!job?.gaps?.length && (
+            <section className="job-fit-group">
+              <h3>Worth checking</h3>
+              <ul className="job-fit-list">
+                {job.gaps.slice(0, 5).map((t) => (
+                  <li key={t} className="is-gap">
+                    <span aria-hidden className="job-fit-dash">
+                      !
+                    </span>{" "}
+                    <span>{t.replace(/^\[(Essential|Preferred)\]\s*/, "")}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          <div className="job-fit-feedback">
+            <strong>Is this score off?</strong>
+            {scoreFeedback ? (
+              <span className="job-fit-thanks">
+                Thanks, noted. This tunes your next scores.{" "}
+                <button type="button" className="dn-link" onClick={() => setScoreFeedback("")}>
+                  Change
+                </button>
+              </span>
+            ) : (
+              <>
+                <div className="job-fit-feedback-btns">
+                  {(
+                    [
+                      ["right", "About right"],
+                      ["high", "Too high"],
+                      ["low", "Too low"],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      aria-pressed={fbKind === k}
+                      className="btn btn-secondary job-fit-btn"
+                      onClick={() => {
+                        setFbKind(k);
+                        setFbReasons([]);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {fbKind && (
+                  <div className="job-fit-note">
+                    <label htmlFor="fb-note">
+                      {fbKind === "right"
+                        ? "Anything we got especially right? (optional)"
+                        : "What did we get wrong or miss? Be specific, we learn from it."}
+                    </label>
+                    {fbKind !== "right" && (
+                      <div className="job-fit-reasons" role="group" aria-label="What was wrong">
+                        {(fbKind === "high"
+                          ? [
+                              "Too senior for me",
+                              "Wrong location",
+                              "Wrong field",
+                              "Salary too low",
+                              "Other",
+                            ]
+                          : [
+                              "Missed a skill I have",
+                              "Missed my experience",
+                              "Location is fine",
+                              "Other",
+                            ]
+                        ).map((x) => (
+                          <button
+                            key={x}
+                            type="button"
+                            aria-pressed={fbReasons.includes(x)}
+                            className={`job-fit-reason${fbReasons.includes(x) ? " is-on" : ""}`}
+                            onClick={() =>
+                              setFbReasons((cur) =>
+                                cur.includes(x) ? cur.filter((y) => y !== x) : [...cur, x],
+                              )
+                            }
+                          >
+                            {x}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <textarea
+                      id="fb-note"
+                      rows={3}
+                      value={fbText}
+                      onChange={(e) => setFbText(e.target.value)}
+                      placeholder="For example: this role needs 8 years, I have 3"
+                    />
+                    <div className="job-fit-stars" role="group" aria-label="Rate this score">
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          aria-label={`${n} star${n === 1 ? "" : "s"}`}
+                          aria-pressed={fbStars >= n}
+                          className={fbStars >= n ? "is-on" : ""}
+                          onClick={() => setFbStars(n)}
+                        >
+                          ★
+                        </button>
+                      ))}
+                      <span>How useful was this rating?</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary job-fit-btn"
+                      disabled={fbBusy}
+                      onClick={() => void sendScoreFeedback()}
+                    >
+                      {fbBusy ? "Saving..." : "Send feedback"}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </>
+      ) : (
+        <p className="job-fit-verdict">Not scored yet. Use Score again in Tools to score it.</p>
+      )}
+    </>
+  );
+  const jdBlock = (
+    <>
+      {job?.full_text && (
+        <>
+          <h2 className="job-fit-title">The job</h2>
+          {(job.posted_at_actual || job.crawled_at) && (
+            <p className="job-fit-posted">
+              {job.posted_at_actual ? "Posted" : "Found"}{" "}
+              {timeAgo(job.posted_at_actual || job.crawled_at)} on {sourceLabel(job.source)}.
+            </p>
+          )}
+          <div className="job-fit-jd">{job.full_text}</div>
+        </>
+      )}
+    </>
+  );
+
   return (
-    <div className={`job-chat-shell${drawerOpen || sheetOpen ? " has-overlay" : ""}`}>
+    <div
+      className={`job-chat-shell${drawerOpen || sheetOpen ? " has-overlay" : ""}${advanced ? "" : " is-simple"}`}
+    >
       <header className="job-chat-bar">
         <button type="button" className="job-chat-back" onClick={() => navigate("/")}>
           <ArrowLeft size={18} />
@@ -1117,10 +1389,34 @@ export function JobChatPage() {
             </p>
           )}
         </div>
-        {score != null && <span className={`job-chat-score${scoreClass(score)}`}>{score}/10</span>}
+        {score != null && (
+          <button
+            type="button"
+            className={`job-chat-score${scoreClass(score)}`}
+            onClick={() => setSheetOpen(true)}
+            aria-label={`Fit ${score} out of 10. Show how you fit`}
+          >
+            {score}/10
+          </button>
+        )}
+        {!advanced && (
+          <button
+            type="button"
+            className="btn btn-primary job-chat-pack-btn"
+            disabled={packBusy}
+            onClick={() => void (packReady ? downloadCv() : runPack(false, false))}
+          >
+            {packBusy ? <Loader size={14} className="animate-spin" /> : <Sparkles size={14} />}
+            {packBusy
+              ? "Writing your CV..."
+              : packReady
+                ? "Download my CV"
+                : "Make my CV and cover letter"}
+          </button>
+        )}
         {applyUrl ? (
           <a
-            className="btn btn-primary job-chat-apply job-chat-apply--desktop"
+            className={`btn ${advanced ? "btn-primary" : "btn-secondary"} job-chat-apply job-chat-apply--desktop`}
             href={applyUrl}
             target="_blank"
             rel="noopener noreferrer"
@@ -1132,7 +1428,7 @@ export function JobChatPage() {
         <button
           type="button"
           className="job-chat-menu-btn"
-          aria-label="Open tools menu"
+          aria-label="Open tools: other jobs, downloads, score again"
           onClick={() => {
             setSheetOpen(false);
             setDrawerOpen(true);
@@ -1191,10 +1487,8 @@ export function JobChatPage() {
               {[
                 searchesLeft <= 1 ? `${searchesLeft} searches left` : null,
                 ratingsLeft <= 2 ? `${ratingsLeft} ratings left` : null,
-                tokensLeft != null && dailyLimit > 0 && tokensLeft <= dailyLimit * 0.2
-                  ? `${formatTokens(tokensLeft)} AI tokens left`
-                  : null,
-                packsLeft <= 1 ? `${packsLeft} CV packs left` : null,
+                gate.nearLimit && tokensLeft != null ? `${fmtCredits(tokensLeft)} left` : null,
+                packsLeft <= 0 ? "Not enough credits for a tailored CV" : null,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -1210,7 +1504,7 @@ export function JobChatPage() {
         </div>
       )}
 
-      <div className="job-chat-models job-chat-models--desktop">{modelsFields}</div>
+      {advanced && <div className="job-chat-models job-chat-models--desktop">{modelsFields}</div>}
 
       {(drawerOpen || sheetOpen) && (
         <button
@@ -1242,7 +1536,7 @@ export function JobChatPage() {
             className="btn btn-secondary job-chat-paste-jd"
             onClick={() => setShowPasteJd(true)}
           >
-            <Plus size={14} /> Paste JD → new job
+            <Plus size={14} /> Add another job
           </button>
           <h2>Jobs</h2>
           <div className="job-chat-siblings">
@@ -1269,26 +1563,20 @@ export function JobChatPage() {
             ))}
             {jobListQ.isLoading && <p className="job-chat-rail-hint">Loading jobs…</p>}
           </div>
-          <div className="job-chat-models job-chat-models--drawer">{modelsFields}</div>
+          {advanced && (
+            <div className="job-chat-models job-chat-models--drawer">{modelsFields}</div>
+          )}
+          {packAts && <KeywordCoverage ats={packAts} />}
+          {packAts && <GapsPrep ats={packAts} />}
+          {packAts && <BulletReview ats={packAts} />}
           {packAts &&
-            (packAts.unaudited ||
-              packAts.humanizer_fallback ||
-              (packAts.user_questions || []).length > 0) && (
+            (packAts.unaudited || (packAts.user_questions || []).length > 0) &&
+            (advanced || (packAts.user_questions || []).length > 0) && (
               <div className={`job-chat-ats-panel${packAts.unaudited ? " is-unaudited" : ""}`}>
                 {packAts.unaudited && (
                   <div className="job-chat-ats-row">
                     <span className="job-chat-ats-badge">Unaudited</span>
                     <span>ATS screen did not finish</span>
-                  </div>
-                )}
-                {packAts.humanizer_fallback && (
-                  <div className="job-chat-ats-row">
-                    <span className="job-chat-ats-list-label">Humanizer fallback</span>
-                    <p className="job-chat-ats-fallback-text">
-                      {packAts.humanizer_fallback === "timeout"
-                        ? "Humanizer timed out. This pack uses the pre-humanize draft."
-                        : "Humanizer failed integrity checks. This pack uses the pre-humanize draft."}
-                    </p>
                   </div>
                 )}
                 {(packAts.user_questions || []).length > 0 && (
@@ -1303,9 +1591,9 @@ export function JobChatPage() {
                 )}
               </div>
             )}
-          <h2>Run steps</h2>
-          <p className="job-chat-rail-hint">Tap a step to inspect its output</p>
-          {stages.map((s) => (
+          {advanced && <h2>Run steps</h2>}
+          {advanced && <p className="job-chat-rail-hint">Tap a step to inspect its output</p>}
+          {(advanced ? stages : []).map((s) => (
             <button
               key={s.id}
               type="button"
@@ -1337,7 +1625,7 @@ export function JobChatPage() {
               onClick={() => rateMutation.mutate()}
             >
               {rateMutation.isPending ? <Loader size={14} className="animate-spin" /> : null}
-              Re-rate
+              Score again
             </button>
             {(job?.score ?? 0) > 0 && (
               <button type="button" className="btn btn-secondary" onClick={() => void copyPack()}>
@@ -1380,6 +1668,9 @@ export function JobChatPage() {
               >
                 {packBusy ? <Loader size={14} className="animate-spin" /> : <Sparkles size={14} />}
                 Build CV + cover
+                {packEst != null && (
+                  <span style={{ opacity: 0.8, fontWeight: 400 }}>· about {packEst} credits</span>
+                )}
               </button>
             )}
           </div>
@@ -1387,8 +1678,26 @@ export function JobChatPage() {
 
         <section className="job-chat-thread">
           <div className="job-chat-hello">
-            Chatting about <strong>{job?.title || "this role"}</strong>
-            {job?.company ? ` · ${job.company}` : ""}
+            Ask about <strong>{job?.title || "this job"}</strong>
+            {job?.company ? ` at ${job.company}` : ""}
+            <button
+              type="button"
+              className="job-chat-details-btn"
+              onClick={() => setSheetOpen(true)}
+            >
+              Job and fit
+            </button>
+          </div>
+          <div className="job-chat-quickbar" role="toolbar" aria-label="Job shortcuts">
+            <button type="button" onClick={() => setSheetOpen(true)}>
+              Fit and report
+            </button>
+            <button type="button" onClick={() => setSheetOpen(true)}>
+              Job post
+            </button>
+            <button type="button" onClick={() => setDrawerOpen(true)}>
+              Tools
+            </button>
           </div>
           <div className="job-chat-messages" ref={messagesRef}>
             {messages.map((m, i) => {
@@ -1405,12 +1714,36 @@ export function JobChatPage() {
                     className={`job-chat-bubble ${isUser ? "is-user" : "is-bot"}${m.refuse ? " is-refuse" : ""}${m.local ? " is-brief" : ""}`}
                   >
                     <div className="job-chat-who">
-                      {isUser ? displayName : "JobRadar"}
+                      {isUser ? displayName : APP_NAME}
                       {m.local ? " · rating summary" : ""}
                     </div>
                     <div className="job-chat-body">
                       {isUser ? formatChatText(m.content) : <FaqRichText text={m.content} />}
                     </div>
+                    {!isUser && !!m.answers?.length && (
+                      <ol className="job-chat-answers">
+                        {m.answers.map((a, j) => (
+                          <li key={j}>{a}</li>
+                        ))}
+                      </ol>
+                    )}
+                    {!isUser && m.grounding === "warning" && (
+                      <div className="job-chat-grounding is-warning" role="note">
+                        <strong>Check before sending.</strong> These claims were not found in your
+                        your CV or the job description:
+                        <ul>
+                          {(m.unsupported_claims || []).map((c, j) => (
+                            <li key={j}>{c}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {!isUser && m.grounding === "unchecked" && (
+                      <div className="job-chat-grounding" role="note">
+                        These answers were not fact-checked. Compare them with your CV before
+                        sending.
+                      </div>
+                    )}
                     {m.proposal && <MasterCvProposalCard proposal={m.proposal} />}
                     {!!m.actions?.length && (
                       <div className="job-chat-inline-chips">
@@ -1439,6 +1772,16 @@ export function JobChatPage() {
                             }}
                           >
                             Re-rate anyway
+                          </button>
+                        )}
+                        {m.actions.includes("make_pack") && !packReady && (
+                          <button
+                            type="button"
+                            className="chip chip-primary"
+                            disabled={packBusy}
+                            onClick={() => void runPack(false, false)}
+                          >
+                            Make my CV and cover letter
                           </button>
                         )}
                         {m.actions.includes("download_cv") && (
@@ -1497,7 +1840,7 @@ export function JobChatPage() {
                             className="chip chip-primary"
                             onClick={() => void runPack(false, false)}
                           >
-                            Build CV + cover
+                            Build CV + cover{packEst != null ? ` · about ${packEst} credits` : ""}
                           </button>
                         )}
                       </div>
@@ -1512,7 +1855,7 @@ export function JobChatPage() {
                   <Bot size={16} />
                 </div>
                 <div className="job-chat-bubble is-bot">
-                  <div className="job-chat-who">JobRadar</div>
+                  <div className="job-chat-who">{APP_NAME}</div>
                   <Loader size={14} className="animate-spin" /> Working…
                 </div>
               </div>
@@ -1543,8 +1886,8 @@ export function JobChatPage() {
             </div>
             <p className="job-chat-hint">
               {packReady
-                ? "Pack is ready - download CV / cover on the left, or ask a follow-up / paste form questions."
-                : "Ask about gaps, paste form questions, or say “make a CV and cover” to build this role’s pack."}
+                ? "Your CV and cover letter are ready: Download my CV at the top, both files in Tools. Or ask a follow-up."
+                : "Ask anything about this job, or paste the questions from the application form."}
             </p>
           </div>
         </section>
@@ -1552,18 +1895,30 @@ export function JobChatPage() {
         <aside className={`job-chat-inspector${sheetOpen ? " is-open" : ""}`}>
           <div className="job-chat-sheet-handle" aria-hidden />
           <div className="job-chat-drawer-head">
-            <strong>Step · {activeStepId}</strong>
+            <strong>{advanced ? `Step: ${activeStepId}` : "Job and fit"}</strong>
             <button
               type="button"
               className="job-chat-drawer-close"
-              aria-label="Close step output"
+              aria-label="Close panel"
               onClick={() => setSheetOpen(false)}
             >
               <X size={18} />
             </button>
           </div>
-          <div className="job-chat-badge">structured</div>
-          <pre>{stepOut}</pre>
+          {advanced ? (
+            <>
+              <div className="job-chat-badge">structured</div>
+              <pre>{stepOut}</pre>
+            </>
+          ) : (
+            <div className="job-fit">
+              <div className="job-fit-in-sheet">{fitBlock}</div>
+              {jdBlock}
+            </div>
+          )}
+          <button type="button" className="job-chat-advanced-toggle" onClick={toggleAdvanced}>
+            {advanced ? "Hide advanced tools" : "Show advanced tools (models, run steps)"}
+          </button>
         </aside>
       </div>
 

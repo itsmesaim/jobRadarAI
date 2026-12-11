@@ -18,7 +18,36 @@ export const authApi = {
   },
   login: async (email: string, password: string) => {
     const res = await api.post("/auth/login", { email, password });
+    return res.data as { access_token: string; mfa_required?: boolean; mfa_token?: string | null };
+  },
+  mfaVerify: async (mfa_token: string, code: string) => {
+    const res = await api.post("/auth/mfa/verify", { mfa_token, code });
     return res.data as { access_token: string };
+  },
+  mfaStatus: async () => {
+    const res = await api.get("/auth/mfa/status");
+    return res.data as {
+      enabled: boolean;
+      recovery_left: number;
+      required: boolean;
+      available: boolean;
+    };
+  },
+  mfaSetupStart: async () => {
+    const res = await api.post("/auth/mfa/setup/start");
+    return res.data as { secret: string; otpauth_uri: string; qr_svg: string };
+  },
+  mfaSetupConfirm: async (code: string) => {
+    const res = await api.post("/auth/mfa/setup/confirm", { code });
+    return res.data as { recovery_codes: string[]; access_token: string };
+  },
+  mfaDisable: async (password: string, code: string) => {
+    const res = await api.post("/auth/mfa/disable", { password, code });
+    return res.data as { access_token: string };
+  },
+  mfaRegenerate: async (code: string) => {
+    const res = await api.post("/auth/mfa/recovery/regenerate", { code });
+    return res.data as { recovery_codes: string[] };
   },
   me: async () => {
     const res = await api.get("/auth/me");
@@ -72,6 +101,12 @@ async function downloadFile(
     ligature: "Ligature glyphs in PDF extract",
     replacement_chars: "Font/encoding damage in PDF",
     bare_pipe: "Bare pipe in LaTeX (use textbar)",
+    type3_font: "PDF uses a font that parsers read badly",
+    reading_order: "PDF text does not read in order",
+    contact_missing: "Contact details are not plain text in the PDF",
+    page2_mid_bullet: "Page 2 starts in the middle of a bullet",
+    no_widow_control: "Template has no widow/orphan control",
+    unescaped_special: "Unescaped & # _ or % in the LaTeX source",
   };
   const warnings = warnRaw
     .split(",")
@@ -105,6 +140,7 @@ export const jobsApi = {
     kanban?: boolean;
     exclude_terminal?: boolean;
     job_id?: string;
+    sort?: "score" | "newest";
   }) => {
     const res = await api.get("/jobs", { params });
     return res.data as JobsResponse;
@@ -113,7 +149,15 @@ export const jobsApi = {
   getChat: async (id: string) => {
     const res = await api.get(`/jobs/${id}/chat`);
     return res.data as {
-      messages: { role: string; content: string; at?: string; refuse?: boolean }[];
+      messages: {
+        role: string;
+        content: string;
+        at?: string;
+        refuse?: boolean;
+        answers?: string[];
+        grounding?: "passed" | "warning" | "unchecked";
+        unsupported_claims?: string[];
+      }[];
     };
   },
   postChat: async (id: string, message: string) => {
@@ -125,8 +169,25 @@ export const jobsApi = {
       action?: string;
       proposal?: MasterCvProposal;
       source?: string;
-      messages: { role: string; content: string; at?: string; refuse?: boolean }[];
+      credits_used?: number;
+      messages: {
+        role: string;
+        content: string;
+        at?: string;
+        refuse?: boolean;
+        answers?: string[];
+        grounding?: "passed" | "warning" | "unchecked";
+        unsupported_claims?: string[];
+      }[];
     };
+  },
+  listingStatus: async (id: string) => {
+    const res = await api.get(`/jobs/${id}/listing-status`);
+    return res.data as { status: "open" | "closed" | "unknown" };
+  },
+  stillOpen: async (id: string) => {
+    const res = await api.post(`/jobs/${id}/still-open`);
+    return res.data as { status: "open" };
   },
   get: async (id: string) => {
     const res = await api.get(`/jobs/${id}`);
@@ -138,8 +199,11 @@ export const jobsApi = {
     return res.data as { jobs: Job[]; page: number; limit: number; total: number };
   },
 
-  rateAll: async () => {
-    const res = await api.post("/jobs/rate-all");
+  // auto: the after-search run, which scores only the best few; the button runs it for all.
+  rateAll: async (opts?: { auto?: boolean }) => {
+    const res = await api.post("/jobs/rate-all", null, {
+      params: opts?.auto ? { auto: true } : undefined,
+    });
     return res.data;
   },
 
@@ -167,6 +231,7 @@ export const jobsApi = {
       gaps: string[];
       auto_reject: boolean;
       structural_mismatch?: boolean;
+      work_rights_note?: string;
       tailoring_tips?: string[];
       rated_at: string;
       rated_by_model?: string | null;
@@ -229,9 +294,12 @@ export const jobsApi = {
     confirmLowScore = false,
   ): Promise<{
     pack: string;
+    credits_used?: number;
     apply_packs_remaining: number;
     ats: {
       alignment_pct: number;
+      coverage?: import("../types").KeywordCoverageResult | null;
+      bullet_review?: import("../types").BulletReviewResult | null;
       matched: string[];
       missing: string[];
       fixes: string[];
@@ -269,6 +337,7 @@ export const jobsApi = {
     let buffer = "";
     let result: {
       pack: string;
+      credits_used?: number;
       apply_packs_remaining: number;
       ats: {
         alignment_pct: number;
@@ -358,6 +427,9 @@ export const crawlerApi = {
   },
 };
 
+/** The server answers {filename: null, structured: null} for a user with no CV. */
+export const hasCv = (d: any): boolean => !!d && !!(d.filename || d.structured);
+
 export const cvApi = {
   upload: async (file: File) => {
     const form = new FormData();
@@ -367,9 +439,10 @@ export const cvApi = {
     });
     return res.data;
   },
+  // No CV yet is an empty 200 from the server; callers get null, as they did for the old 404.
   get: async () => {
     const res = await api.get("/cv/me");
-    return res.data as CVData;
+    return hasCv(res.data) ? (res.data as CVData) : null;
   },
 
   delete: async () => {
@@ -399,6 +472,26 @@ export const userApi = {
   updatePreferences: async (prefs: Partial<UserPreferences>) => {
     const res = await api.patch("/users/preferences", prefs);
     return res.data;
+  },
+  getCvTemplates: async () => {
+    const res = await api.get("/users/cv-templates");
+    return res.data as {
+      templates: { id: string; label: string; font: string; blurb: string }[];
+      selected: string;
+      has_custom: boolean;
+      custom_name: string;
+      has_cv: boolean;
+    };
+  },
+  getCvPreview: async (preset: string) => {
+    const res = await fetch(buildUrl(`/users/cv-preview?preset=${encodeURIComponent(preset)}`), {
+      headers: authHeaders(),
+    });
+    if (!res.ok) throw new Error("Could not draw the preview");
+    return {
+      url: URL.createObjectURL(await res.blob()),
+      sample: res.headers.get("X-Preview-Sample") === "true",
+    };
   },
   getCvLatexTemplate: async () => {
     const res = await api.get("/users/cv-latex-template");
@@ -488,7 +581,10 @@ export const userApi = {
 
   getAiModels: async (purpose: ModelPurpose) => {
     const res = await api.get("/users/ai-models", { params: { purpose } });
-    return res.data as { models: AiModelCatalogEntry[] };
+    return res.data as {
+      models: AiModelCatalogEntry[];
+      chosen?: { provider: string; model: string; est_credits: number | null } | null;
+    };
   },
 
   regenerateCalibrationNotes: async () => {
@@ -513,7 +609,157 @@ export const userApi = {
 
 // Admin APIs, these must be called with the full prefixed path when adminBasePath is present
 // e.g. api.get(`${adminBasePath}/users`)
+export const announcementsApi = {
+  active: async () => {
+    const res = await api.get("/announcements/active");
+    return res.data.announcements as {
+      id: string;
+      title: string;
+      body: string;
+      kind: string;
+      link_url?: string | null;
+      link_label?: string | null;
+    }[];
+  },
+  dismiss: async (id: string) => {
+    await api.post(`/announcements/${id}/dismiss`);
+  },
+};
+
+export const supportApi = {
+  getMarketing: async () => (await api.get("/support/marketing")).data.opt_in as boolean,
+  setMarketing: async (opt_in: boolean) => {
+    await api.put("/support/marketing", { opt_in });
+  },
+  send: async (kind: string, message: string) => {
+    const res = await api.post("/support/messages", { kind, message });
+    return res.data as { message: string };
+  },
+};
+
+export type CreditSettings = {
+  margin_pct: number;
+  credit_value_usd: number;
+  free_daily_credits: number;
+  free_monthly_credits: number;
+};
+
 export const adminApi = {
+  inbox: async (basePath: string, show: "open" | "all") => {
+    const res = await api.get(`${basePath}/inbox`, { params: { show } });
+    return res.data as { open_count: number; messages: any[] };
+  },
+  setInboxStatus: async (basePath: string, id: string, status: "open" | "done") => {
+    await api.patch(`${basePath}/inbox/${id}`, { status });
+  },
+  announcements: async (basePath: string) => {
+    const res = await api.get(`${basePath}/announcements`);
+    return res.data.announcements as any[];
+  },
+  announcementCreate: async (basePath: string, body: Record<string, unknown>) => {
+    await api.post(`${basePath}/announcements`, body);
+  },
+  announcementToggle: async (basePath: string, id: string, active: boolean) => {
+    await api.patch(`${basePath}/announcements/${id}`, { active });
+  },
+  announcementDelete: async (basePath: string, id: string) => {
+    await api.delete(`${basePath}/announcements/${id}`);
+  },
+  inboxReply: async (basePath: string, id: string, body: string) => {
+    await api.post(`${basePath}/inbox/${id}/reply`, { body });
+  },
+  mailSend: async (basePath: string, payload: Record<string, unknown>) => {
+    const res = await api.post(`${basePath}/mail/send`, payload);
+    return res.data as { message?: string; recipients: number; sample?: string[] };
+  },
+  mailLog: async (basePath: string) => {
+    const res = await api.get(`${basePath}/mail/log`);
+    return res.data as { mail: any[] };
+  },
+  aiEvents: async (basePath: string, params: Record<string, string | number>) => {
+    const res = await api.get(`${basePath}/ai-events`, { params });
+    return res.data as { summary: any; events: any[] };
+  },
+  chatRouting: async (basePath: string) => {
+    const res = await api.get(`${basePath}/chat-routing`);
+    return res.data as { enabled: boolean; strong: Record<string, string> };
+  },
+  saveChatRouting: async (
+    basePath: string,
+    body: { enabled: boolean; strong: Record<string, string> },
+  ) => {
+    const res = await api.put(`${basePath}/chat-routing`, body);
+    return res.data as { enabled: boolean; strong: Record<string, string> };
+  },
+  downloadExport: async (basePath: string, name: string, format: "csv" | "json") => {
+    const res = await api.get(`${basePath}/export/${name}`, {
+      params: { format },
+      responseType: "blob",
+    });
+    const url = URL.createObjectURL(res.data as Blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `jobradar-${name}-${new Date().toISOString().slice(0, 10)}.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+  overview: async (basePath: string) => {
+    const res = await api.get(`${basePath}/overview`);
+    return res.data as any;
+  },
+  billing: async (basePath: string) => {
+    const res = await api.get(`${basePath}/billing`);
+    return res.data as { providers: any[]; prices: any[] };
+  },
+  billingTopup: async (basePath: string, provider: string, amount_usd: number, note: string) => {
+    await api.post(`${basePath}/billing/${provider}/topup`, { amount_usd, note });
+  },
+  billingThreshold: async (basePath: string, provider: string, low_usd: number) => {
+    await api.put(`${basePath}/billing/${provider}/threshold`, { low_usd });
+  },
+  earnings: async (basePath: string) => {
+    const res = await api.get(`${basePath}/earnings`);
+    return res.data;
+  },
+  billingRenewal: async (
+    basePath: string,
+    source: string,
+    renews_on: string,
+    monthly_usd: string,
+  ) => {
+    await api.put(`${basePath}/billing/subscriptions/${source}`, {
+      renews_on: renews_on || null,
+      monthly_usd: monthly_usd === "" ? null : Number(monthly_usd),
+    });
+  },
+  billingPrice: async (basePath: string, body: Record<string, unknown>) => {
+    await api.put(`${basePath}/billing/prices`, body);
+  },
+  modelHealth: async (basePath: string, refresh = false) => {
+    const res = await api.get(`${basePath}/model-health`, {
+      params: refresh ? { refresh: true } : undefined,
+    });
+    return res.data as {
+      checked_at: string | null;
+      results: {
+        purpose: string;
+        label: string;
+        provider: string;
+        model: string;
+        ok: boolean;
+        error: string;
+        source?: string;
+      }[];
+    };
+  },
+  healthReport: async (basePath: string) => {
+    const res = await api.get(`${basePath}/health-report`);
+    return res.data as any;
+  },
+  systemLog: async (basePath: string) => {
+    const res = await api.get(`${basePath}/system-log`);
+    return res.data as { source_alerts: any[]; failed_crawls: any[]; audit: any[] };
+  },
   listUsers: async (basePath: string, page = 1, limit = 50) => {
     const res = await api.get(`${basePath}/users`, { params: { page, limit } });
     return res.data as { users: any[]; total: number; page: number };
@@ -540,6 +786,14 @@ export const adminApi = {
     },
   ) => {
     const res = await api.patch(`${basePath}/users/${userId}/access`, data);
+    return res.data;
+  },
+  addCredits: async (
+    basePath: string,
+    userId: string,
+    data: { credits: number; months?: number | null; paid_usd?: number | null; note?: string },
+  ) => {
+    const res = await api.post(`${basePath}/users/${userId}/credits`, data);
     return res.data;
   },
   suspendUser: async (
@@ -584,16 +838,129 @@ export const adminApi = {
       model: string;
       label?: string;
       purpose: ModelPurpose;
-      cost_multiplier?: number;
     },
   ) => {
     const res = await api.post(`${basePath}/ai-models`, data);
     return res.data as AiModelCatalogEntry;
   },
+  testAiModel: async (basePath: string, data: { provider: string; model: string }) => {
+    const res = await api.post(`${basePath}/ai-models/test`, data);
+    return res.data as {
+      ok: boolean;
+      status?: string;
+      error: string;
+      sent?: { provider: string; model: string; prompt: string };
+      received?: {
+        text?: string;
+        error?: string;
+        ms?: number;
+        tokens_in?: number | null;
+        tokens_out?: number | null;
+      };
+    };
+  },
+  creditSettings: async (basePath: string) => {
+    const res = await api.get(`${basePath}/billing/credit-settings`);
+    return res.data as CreditSettings;
+  },
+  setCreditSettings: async (basePath: string, data: CreditSettings) => {
+    const res = await api.put(`${basePath}/billing/credit-settings`, data);
+    return res.data as CreditSettings;
+  },
+  creditReport: async (basePath: string, days: 7 | 30) => {
+    const res = await api.get(`${basePath}/billing/credit-report`, { params: { days } });
+    return res.data as {
+      days: number;
+      models: {
+        provider: string;
+        model: string;
+        calls: number;
+        cost_usd: number;
+        credits_charged: number;
+        credits_value_usd: number;
+        credits_absorbed: number;
+        net_usd: number;
+        unpriced_calls: number;
+        below_cost: boolean;
+      }[];
+      total_cost_usd: number;
+      total_value_usd: number;
+      below_cost_models: string[];
+    };
+  },
+  priceHistory: async (basePath: string, provider: string, model: string) => {
+    const res = await api.get(`${basePath}/billing/price-history`, { params: { provider, model } });
+    return res.data as { history: Record<string, any>[] };
+  },
+  refreshPriceSuggestions: async (basePath: string) => {
+    const res = await api.post(`${basePath}/billing/price-suggestions/refresh`);
+    return res.data as { ok: boolean; error?: string; listed?: number; not_listed?: number };
+  },
+  priceSuggestions: async (basePath: string) => {
+    const res = await api.get(`${basePath}/billing/price-suggestions`);
+    return res.data as {
+      label: string;
+      source: string;
+      fetched_at: string | null;
+      error: string | null;
+      rows: {
+        provider: string;
+        model: string;
+        stored: {
+          input_per_m: number;
+          output_per_m: number;
+          cached_input_per_m: number | null;
+        } | null;
+        suggested: {
+          input_per_m: number;
+          output_per_m: number;
+          cached_input_per_m: number | null;
+        } | null;
+        input_diff_pct: number | null;
+        output_diff_pct: number | null;
+      }[];
+    };
+  },
+  applyPriceSuggestion: async (basePath: string, provider: string, model: string) => {
+    const res = await api.post(`${basePath}/billing/price-suggestions/apply`, { provider, model });
+    return res.data as { message: string };
+  },
+  listAiProviders: async (basePath: string) => {
+    const res = await api.get(`${basePath}/ai-providers`);
+    return res.data as {
+      providers: {
+        provider: string;
+        has_key: boolean;
+        enabled: boolean;
+        note: string;
+        note_default: string;
+        min_interval_ms: number;
+      }[];
+    };
+  },
+  setAiProviderThrottle: async (basePath: string, provider: string, min_interval_ms: number) => {
+    const res = await api.put(`${basePath}/ai-providers/${provider}/throttle`, { min_interval_ms });
+    return res.data as { provider: string; min_interval_ms: number };
+  },
+  setAiProviderNote: async (basePath: string, provider: string, note: string) => {
+    const res = await api.put(`${basePath}/ai-providers/${provider}/note`, { note });
+    return res.data as { provider: string; note: string };
+  },
+  setAiProvider: async (basePath: string, provider: string, enabled: boolean) => {
+    const res = await api.patch(`${basePath}/ai-providers/${provider}`, { enabled });
+    return res.data as { provider: string; enabled: boolean };
+  },
   updateAiModelEntry: async (
     basePath: string,
     catalogId: string,
-    data: { label?: string; cost_multiplier?: number; active?: boolean; is_default?: boolean },
+    data: {
+      provider?: string;
+      model?: string;
+      label?: string;
+      active?: boolean;
+      is_default?: boolean;
+      is_backup?: boolean;
+    },
   ) => {
     const res = await api.patch(`${basePath}/ai-models/${catalogId}`, data);
     return res.data as AiModelCatalogEntry;

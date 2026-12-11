@@ -20,7 +20,9 @@ import { getErrorDetail } from "../api/client";
 import { LimitContactModal } from "./LimitContactModal";
 import { prettyRatedBy, safeHttpUrl, sourceLabel } from "../utils/jobLabels";
 import { fullDate, timeAgo } from "../utils/time";
+import { confirmListingOpen } from "../utils/listingCheck";
 import type { Job } from "../types";
+import { APP_NAME } from "../config";
 
 const MIN_APPLY_PACK_SCORE = 6;
 
@@ -73,7 +75,7 @@ const HINTS = [
   'Be specific in the rating note, e.g. "don\'t penalize freelance experience", it becomes a standing rule the AI applies to similar jobs, not just this one.',
   "Already applied to this one? Move it to Applied in Kanban so your pipeline stays accurate and follow-up reminders make sense.",
   'Open a job to chat about it: ask why it scored the way it did, build the CV + cover, or say "add X to my CV" and review the proposed edit before it saves.',
-  "Found a role somewhere else? Paste the JD right from job chat (Tools → Paste JD → new job) instead of leaving the conversation.",
+  "Found a role somewhere else? Add it from job chat (Tools, then Add another job) instead of leaving the conversation.",
 ];
 
 export function JobDetailModal({ job, onClose }: Props) {
@@ -134,6 +136,7 @@ export function JobDetailModal({ job, onClose }: Props) {
   const [rating, setRating] = useState({
     score: job.score,
     verdict: job.verdict,
+    work_rights_note: job.work_rights_note || "",
     matched_strengths: job.matched_strengths,
     gaps: job.gaps,
     auto_reject: job.auto_reject,
@@ -180,7 +183,7 @@ export function JobDetailModal({ job, onClose }: Props) {
   const packHint = !scoreOkForPack
     ? `Fit ${rating.score ?? "-"}/10 · you can still build a CV (we'll warn first)`
     : isPro
-      ? "Unlimited · ATS keywords, full LaTeX CV boilerplate, MASTER CV + JD context"
+      ? "Unlimited tailored CVs and cover letters"
       : applyPacksRemaining > 0
         ? `${applyPacksRemaining} free today · one prompt: tailored CV .tex + cover note`
         : "Daily limit used, upgrade for unlimited apply packs";
@@ -196,7 +199,7 @@ export function JobDetailModal({ job, onClose }: Props) {
       const ax = err as { response?: { status?: number; data?: { detail?: string } } };
       const detail = ax.response?.data?.detail;
       if (ax.response?.status === 409 && detail) {
-        toast(detail, { duration: 8000, icon: "ℹ️" });
+        toast(detail, { duration: 8000 });
       } else {
         toast.error(detail || "Could not copy apply pack");
       }
@@ -210,6 +213,7 @@ export function JobDetailModal({ job, onClose }: Props) {
       setRating({
         score: res.score,
         verdict: res.verdict,
+        work_rights_note: res.work_rights_note || "",
         matched_strengths: res.matched_strengths,
         gaps: res.gaps,
         auto_reject: res.auto_reject,
@@ -270,6 +274,7 @@ export function JobDetailModal({ job, onClose }: Props) {
       setShowLowScoreConfirm(true);
       return;
     }
+    if (!joining && part === "all" && !(await confirmListingOpen(job.id))) return;
     packBusyRef.current = true;
     setShowLowScoreConfirm(false);
     setPackLoading(true);
@@ -300,22 +305,13 @@ export function JobDetailModal({ job, onClose }: Props) {
       );
       setPackAts(ats);
       setPackReady(true);
-      if (ats?.humanizer_fallback) {
-        toast(
-          ats.humanizer_fallback === "timeout"
-            ? "Humanizer timed out, shipped pre-humanize draft"
-            : "Humanizer reverted (integrity), shipped pre-humanize draft",
-          { duration: 8000, icon: "⚠️" },
-        );
-      } else if (ats?.unaudited) {
+      if (ats?.unaudited) {
         toast("Apply pack ready, ATS screen timed out (unaudited)", {
           duration: 7000,
-          icon: "⚠️",
         });
       } else if ((ats?.user_questions || []).length > 0) {
         toast("Apply pack ready, some items need your input", {
           duration: 6000,
-          icon: "ℹ️",
         });
       } else {
         toast.success(
@@ -337,12 +333,12 @@ export function JobDetailModal({ job, onClose }: Props) {
       if (ax.response?.status === 429) {
         const inflight = detail.toLowerCase().includes("already generating");
         if (inflight) {
-          toast("Still building this pack, try again in a few seconds.", { icon: "⏳" });
+          toast("Still building this pack, try again in a few seconds.");
         } else {
           setShowApplyPackLimit(true);
         }
       } else if (ax.response?.status === 409) {
-        toast(detail, { duration: 8000, icon: "ℹ️" });
+        toast(detail, { duration: 8000 });
       } else {
         toast.error(detail);
       }
@@ -368,7 +364,7 @@ export function JobDetailModal({ job, onClose }: Props) {
       const { overflow, warnings } = await jobsApi.downloadApplyPackCv(job.id);
       setCvOverflow(overflow);
       if (warnings.length) {
-        toast(warnings.slice(0, 3).join(" · "), { duration: 7000, icon: "⚠️" });
+        toast(warnings.slice(0, 3).join(" · "), { duration: 7000 });
       }
     } catch (err: unknown) {
       const detail = getErrorDetail(err) || "Could not download CV";
@@ -421,7 +417,7 @@ export function JobDetailModal({ job, onClose }: Props) {
                 </span>
               )}
               {job.crawled_at && (
-                <span title={`Pulled by JobRadar: ${fullDate(job.crawled_at)}`}>
+                <span title={`Pulled by ${APP_NAME}: ${fullDate(job.crawled_at)}`}>
                   Pulled {timeAgo(job.crawled_at)}
                 </span>
               )}
@@ -502,6 +498,7 @@ export function JobDetailModal({ job, onClose }: Props) {
               {rating.verdict}
             </p>
           )}
+          {rating.work_rights_note && <p className="work-rights-note">{rating.work_rights_note}</p>}
 
           {rating.matched_strengths && rating.matched_strengths.length > 0 && (
             <div style={{ marginBottom: "var(--space-5)" }}>
@@ -525,7 +522,7 @@ export function JobDetailModal({ job, onClose }: Props) {
                   <span
                     style={{
                       color: "var(--success)",
-                      fontWeight: 700,
+                      fontWeight: 600,
                       flexShrink: 0,
                     }}
                   >
@@ -564,7 +561,7 @@ export function JobDetailModal({ job, onClose }: Props) {
                   key={i}
                   style={{ display: "flex", gap: "var(--space-2)", marginBottom: "var(--space-2)" }}
                 >
-                  <span style={{ color: "#f97316", fontWeight: 700, flexShrink: 0 }}>−</span>
+                  <span style={{ color: "#f97316", fontWeight: 600, flexShrink: 0 }}>−</span>
                   <span
                     style={{
                       fontSize: "var(--text-base)",
@@ -795,7 +792,7 @@ export function JobDetailModal({ job, onClose }: Props) {
                       </>
                     ) : (
                       <>
-                        ATS alignment: <strong>{packAts.alignment_pct}%</strong>
+                        Keyword coverage: <strong>{packAts.alignment_pct}%</strong>
                       </>
                     )}
                     <span
@@ -808,16 +805,6 @@ export function JobDetailModal({ job, onClose }: Props) {
                       {atsExpanded ? "Hide details" : "Show details"}
                     </span>
                   </button>
-                  {packAts.humanizer_fallback && (
-                    <div className="job-modal-ats-list job-modal-ats-fallback">
-                      <span className="job-modal-ats-list-label">Humanizer fallback</span>
-                      <p className="job-modal-ats-fallback-text">
-                        {packAts.humanizer_fallback === "timeout"
-                          ? "Humanizer timed out. This pack uses the pre-humanize draft."
-                          : "Humanizer failed integrity checks (facts/bullets/dashes). This pack uses the pre-humanize draft."}
-                      </p>
-                    </div>
-                  )}
                   {(packAts.user_questions || []).length > 0 && (
                     <div className="job-modal-ats-list job-modal-ats-needs-input">
                       <span className="job-modal-ats-list-label">Needs your input</span>

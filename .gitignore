@@ -11,6 +11,7 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+dist-admin/
 downloads/
 node_modules
 eggs/
@@ -227,3 +228,27 @@ tmp/
 temp/
 
 .claude/
+graphify-out/
+
+# Local tool output (Playwright MCP logs, UX-test screenshots/session, /brag video)
+.playwright-mcp/
+ux-test/screenshots/
+ux-test/state.json
+brag-output/
+
+# Local notes / plans (not shipped)
+docs/
+UX_TASK.md
+
+# Local scratch, generated output, old backups (not shipped)
+.superpowers/
+ux-test/
+# Raw model-run output stays local. baseline.json, history.jsonl, REPORT.md and README.md are tracked on purpose.
+eval_results/runs/
+eval_results/cross_model_*.json
+*.bak
+.env.*.bak
+backend/.pytest_cache/
+frontend/dist-admin/
+frontend/*.tsbuildinfo
+*.tsbuildinfo

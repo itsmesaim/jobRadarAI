@@ -1,7 +1,7 @@
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "./queryClient";
-import { Toaster } from "react-hot-toast";
+import { AppToaster } from "./components/AppToaster";
 import { LandingPage } from "./pages/Landing";
 import { PrivacyPage } from "./pages/Privacy";
 import { TermsPage } from "./pages/Terms";
@@ -13,18 +13,23 @@ import { Dashboard } from "./pages/Dashboard";
 import { JobChatPage } from "./pages/JobChatPage";
 import { KanbanPage } from "./pages/Kanban";
 import { SettingsPage } from "./pages/Settings";
-import { AdminPage } from "./pages/Admin";
+import { MfaRequiredPage } from "./components/MfaSetup";
 import { Navbar } from "./components/Navbar";
+import { AnnouncementBar } from "./components/AnnouncementBar";
 import { WelcomeModal } from "./components/WelcomeModal";
+import { MfaNudge } from "./components/MfaNudge";
 import { useAuthStore } from "./hooks/useStores";
 import { authApi } from "./api";
 import { useEffect, useState } from "react";
+import { loginUrlFor } from "./utils/safeRedirect";
 
 function Layout({ children }: { children: React.ReactNode }) {
   const [showWelcome, setShowWelcome] = useState(false);
   return (
     <div className="app-shell">
       <Navbar onHelpClick={() => setShowWelcome(true)} />
+      <AnnouncementBar />
+      <MfaNudge />
       <main className="app-main">{children}</main>
       <WelcomeModal forceOpen={showWelcome} onClose={() => setShowWelcome(false)} />
     </div>
@@ -33,13 +38,38 @@ function Layout({ children }: { children: React.ReactNode }) {
 
 function Protected({ children }: { children: React.ReactNode }) {
   const token = useAuthStore((s) => s.token);
-  if (!token) return <Navigate to="/login" replace />;
+  const user = useAuthStore((s) => s.user);
+  const location = useLocation();
+  if (!token) return <Navigate to={loginUrlFor(location)} replace />;
+  if (user?.isAdmin && !user.mfaEnabled)
+    return (
+      <MfaRequiredPage
+        onDone={() =>
+          authApi
+            .me()
+            .then((u) => useAuthStore.getState().setUser(u))
+            .catch(() => {})
+        }
+      />
+    );
   return <Layout>{children}</Layout>;
 }
 
 function Home() {
   const token = useAuthStore((s) => s.token);
+  const user = useAuthStore((s) => s.user);
   if (!token) return <LandingPage />;
+  if (user?.isAdmin && !user.mfaEnabled)
+    return (
+      <MfaRequiredPage
+        onDone={() =>
+          authApi
+            .me()
+            .then((u) => useAuthStore.getState().setUser(u))
+            .catch(() => {})
+        }
+      />
+    );
   return (
     <Layout>
       <Dashboard />
@@ -95,41 +125,10 @@ export default function App() {
               </Protected>
             }
           />
-          <Route
-            path="/admin"
-            element={
-              <Protected>
-                <AdminPage />
-              </Protected>
-            }
-          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
-      <Toaster
-        position="top-center"
-        containerStyle={{ top: 72 }}
-        toastOptions={{
-          style: {
-            background: "var(--bg-card)",
-            color: "var(--text)",
-            border: "1px solid var(--border)",
-            fontSize: 13,
-            fontWeight: 500,
-            padding: "12px 16px",
-            borderRadius: "var(--radius-lg)",
-            boxShadow: "var(--shadow-lg)",
-          },
-          success: {
-            iconTheme: { primary: "var(--success)", secondary: "var(--bg-card)" },
-            style: { border: "1px solid var(--success)" },
-          },
-          error: {
-            iconTheme: { primary: "var(--danger)", secondary: "var(--bg-card)" },
-            style: { border: "1px solid var(--danger)" },
-          },
-        }}
-      />
+      <AppToaster />
     </QueryClientProvider>
   );
 }

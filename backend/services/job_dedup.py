@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
+from collections import defaultdict
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 _TRACKING_PARAMS = frozenset(
@@ -65,15 +67,44 @@ def _normalize_text(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
+# Legal-form words boards add or drop for the same employer ("Acme GmbH" on
+# Jooble, "Acme" on Indeed). Only stripped from the END of the name.
+_COMPANY_SUFFIXES = frozenset(
+    "gmbh ag se kg ug mbh ohg co inc incorporated ltd limited llc llp plc corp "
+    "corporation company bv nv sa sas sarl srl spa ab as oy pty".split()
+)
+
+
+def _company_key(company: str) -> str:
+    words = _normalize_text(company).split()
+    while len(words) > 1 and words[-1] in _COMPANY_SUFFIXES:
+        words.pop()
+    return " ".join(words)
+
+
+def _location_key(location: str) -> str:
+    # "Berlin, Germany" (Jooble) vs "Berlin" (Indeed): compare the city only.
+    return _normalize_text((location or "").split(",")[0])
+
+
+def _hash_parts(*parts: str) -> str:
+    return hashlib.sha256("|".join(p for p in parts if p).encode()).hexdigest()
+
+
 def content_fingerprint(title: str, company: str, location: str = "") -> str:
-    """Stable per-listing fingerprint when Jooble/Indeed use different apply URLs."""
-    parts = (
-        _normalize_text(title),
-        _normalize_text(company),
-        _normalize_text(location),
+    """Stable per-listing fingerprint when boards use different apply URLs."""
+    return _hash_parts(
+        _normalize_text(title), _company_key(company), _location_key(location)
     )
-    payload = "|".join(p for p in parts if p)
-    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _legacy_fingerprint(title: str, company: str, location: str = "") -> str:
+    """Pre-2026-12-08 fingerprint (exact company/location). Jobs already stored
+    carry it, so lookups check both or every old job is duplicated once.
+    ponytail: drop once old jobs have aged out of the db."""
+    return _hash_parts(
+        _normalize_text(title), _normalize_text(company), _normalize_text(location)
+    )
 
 
 async def find_duplicate_job(
@@ -94,9 +125,14 @@ async def find_duplicate_job(
     if not _normalize_text(title) and not _normalize_text(company):
         return None
 
-    fp = content_fingerprint(title, company, location)
+    fps = list(
+        {
+            content_fingerprint(title, company, location),
+            _legacy_fingerprint(title, company, location),
+        }
+    )
     return await db.jobs.find_one(
-        {"crawled_by": user_id, "content_fingerprint": fp},
+        {"crawled_by": user_id, "content_fingerprint": {"$in": fps}},
     )
 
 
@@ -120,3 +156,39 @@ async def job_exists_for_user(
             location=location,
         )
     ) is not None
+
+
+# /crawl runs the scrapers concurrently (asyncio.gather), so check-then-insert
+# must not interleave for one user.
+# ponytail: in-process lock, fine for the single PM2 API process; with several
+# workers, add a unique index on (crawled_by, content_fingerprint) instead.
+_user_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+async def insert_job_if_new(db, doc: dict) -> bool:
+    """Insert a scraped job unless this user already has it. Returns True if stored.
+    Never raises on a duplicate (a racing insert hits the unique url_hash index)."""
+    from pymongo.errors import DuplicateKeyError
+
+    from services.job_age import parse_closing_date
+
+    user_id = doc["crawled_by"]
+    if "closes_at" not in doc:
+        closes = parse_closing_date(
+            f"{doc.get('full_text') or ''}\n{doc.get('snippet') or ''}"
+        )
+        if closes:
+            doc["closes_at"] = closes
+    # Match on the exact hashes this doc will store, so two racing scrapers
+    # see each other. Old-fingerprint matches are the caller's pre-check.
+    same = [{"url_hash": doc["url_hash"]}]
+    if _normalize_text(doc.get("title", "")) or _normalize_text(doc.get("company", "")):
+        same.append({"content_fingerprint": doc.get("content_fingerprint")})
+    async with _user_locks[user_id]:
+        if await db.jobs.find_one({"crawled_by": user_id, "$or": same}, {"_id": 1}):
+            return False
+        try:
+            await db.jobs.insert_one(doc)
+        except DuplicateKeyError:
+            return False
+        return True

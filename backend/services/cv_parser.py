@@ -10,6 +10,7 @@ for rating + CV tailoring in Week 2.
 """
 
 import json
+import logging
 import re
 
 import fitz  # PyMuPDF
@@ -19,11 +20,12 @@ from odf.opendocument import load as load_odf
 from langchain_core.messages import HumanMessage, SystemMessage
 from langsmith import traceable
 
-from config import settings
-from services.ai_models import get_cost_multiplier, get_default_model_for_provider
+from services.ai_models import ModelUnavailableError, pick_llm
 from services.ai_usage import record_from_llm_response
 from services.llm import get_llm
 from services.prompt_safety import fence
+
+log = logging.getLogger(__name__)
 
 
 # ── Step 1: file bytes → raw text (format-specific) ──────
@@ -279,15 +281,8 @@ def _extract_contact_details(text: str) -> tuple[str | None, str | None]:
 async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
     user = user or {}
     user_id = str(user.get("_id", "")) or None
-    user_provider = user.get("cv_parsing_provider") or None
-    user_model = user.get("cv_parsing_model") or (
-        await get_default_model_for_provider(user_provider, "cv_parsing")
-        if user_provider
-        else None
-    )
-    cost_multiplier = await get_cost_multiplier(user_provider, user_model, "cv_parsing")
-    llm = get_llm(provider=user_provider, model=user_model)
-    provider = user_provider or settings.llm_provider
+    picked = await pick_llm(user, "cv_parsing", get_llm)
+    llm, provider = picked.llm, picked.provider
 
     redacted_text = _redact_contact_details(raw_text)
     messages = [
@@ -297,10 +292,14 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
 
     try:
         response = await llm.ainvoke(messages)
+    except ModelUnavailableError:
+        raise
     except Exception as e:
-        raise ValueError(f"CV parsing failed ({provider}): {e}") from e
-    model = getattr(
-        llm, "model", getattr(llm, "model_name", user_model or settings.openai_model)
+        # Raw provider error stays in the logs; users get a plain message.
+        log.warning("CV parsing LLM call failed (%s/%s): %r", provider, picked.model, e)
+        raise ValueError("CV parsing failed. Please try again in a minute.") from e
+    model = (
+        getattr(llm, "model", None) or getattr(llm, "model_name", None) or picked.model
     )
     model = str(model or "unknown")
     if user_id:
@@ -310,7 +309,6 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
             operation="cv_parse",
             provider=provider,
             model=model,
-            cost_multiplier=cost_multiplier,
         )
     content = response.content.strip()
 
@@ -345,6 +343,50 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
 
 
 # ── Combined: file bytes → structured dict ───────────────
+_YEAR_RANGE = re.compile(
+    r"((?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2})\s*(?:-|\u2013|\u2014|to)\s*"
+    r"((?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}|present|current|now)",
+    re.I,
+)
+_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def fill_missing_dates(structured: dict, raw_text: str) -> dict:
+    """Backstop for dates the LLM dropped: a role whose line in the CV text
+    shows "2020 - 2022" keeps those dates on the tailored CV. An education
+    entry with one year is a finish year, not a start ("2020--" otherwise).
+    Only fills empty fields; never overwrites what the parser found."""
+    lines = (raw_text or "").splitlines()
+
+    def line_for(*needles: str) -> str:
+        needles = tuple(n.strip().lower() for n in needles if n and n.strip())
+        for line in lines:
+            low = line.lower()
+            if needles and all(n in low for n in needles):
+                return line
+        return ""
+
+    for exp in structured.get("experience") or []:
+        if exp.get("start") or exp.get("end"):
+            continue
+        m = _YEAR_RANGE.search(line_for(exp.get("title"), exp.get("company")))
+        if m:
+            exp["start"] = m.group(1)
+            exp["end"] = (
+                "Present"
+                if m.group(2).lower() in ("present", "current", "now")
+                else m.group(2)
+            )
+
+    for edu in structured.get("education") or []:
+        start, end = (edu.get("start") or "").strip(), (edu.get("end") or "").strip()
+        if start and not end:
+            line = line_for(edu.get("institution")) or line_for(edu.get("degree"))
+            if not _YEAR_RANGE.search(line) and len(_YEAR.findall(line)) <= 1:
+                edu["start"], edu["end"] = "", start
+    return structured
+
+
 async def process_cv(
     file_bytes: bytes, extension: str = "pdf", user: dict | None = None
 ) -> tuple[str, dict]:
@@ -354,4 +396,5 @@ async def process_cv(
     """
     raw_text = extract_text(file_bytes, extension)
     structured = await parse_cv_with_llm(raw_text, user=user)
+    fill_missing_dates(structured, raw_text)
     return raw_text, structured

@@ -1,18 +1,24 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
 import { authApi } from "../api/index";
 import { AuthPageShell } from "../components/AuthPageShell";
 import { useAuthStore } from "../hooks/useStores";
 import { clearUserScopedCache } from "../queryClient";
+import { safeNextPath } from "../utils/safeRedirect";
 
 export function LoginPage() {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register">(() =>
+    new URLSearchParams(window.location.search).get("mode") === "register" ? "register" : "login",
+  );
   const [form, setForm] = useState({ name: "", email: "", password: "" });
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const setToken = useAuthStore((s) => s.setToken);
 
   const validate = () => {
@@ -29,29 +35,105 @@ export function LoginPage() {
     return Object.keys(e).length === 0;
   };
 
+  const finishLogin = async (accessToken: string) => {
+    clearUserScopedCache();
+    setToken(accessToken);
+    try {
+      const me = await authApi.me();
+      useAuthStore.getState().setUser(me);
+    } catch {}
+    // Back to the page that sent them here (e.g. a job link in an email).
+    navigate(safeNextPath(searchParams.get("next")), { replace: true });
+  };
+
+  const submitCode = async () => {
+    if (!mfaToken || !mfaCode.trim()) return;
+    setLoading(true);
+    try {
+      const data = await authApi.mfaVerify(mfaToken, mfaCode.trim());
+      await finishLogin(data.access_token);
+    } catch (err: any) {
+      const status = err.response?.status;
+      toast.error(err.response?.data?.detail || "Something went wrong");
+      if (status === 401 && !err.response?.data?.detail) setMfaToken(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async () => {
     if (!validate()) return;
     setLoading(true);
     try {
-      let data;
+      let data: { access_token: string; mfa_required?: boolean; mfa_token?: string | null };
       if (mode === "login") {
         data = await authApi.login(form.email, form.password);
       } else {
         data = await authApi.register(form.name, form.email, form.password);
       }
-      clearUserScopedCache();
-      setToken(data.access_token);
-      try {
-        const me = await authApi.me();
-        useAuthStore.getState().setUser(me);
-      } catch {}
-      navigate("/");
+      if (data.mfa_required && data.mfa_token) {
+        setMfaToken(data.mfa_token); // password was right: now ask for the code
+        return;
+      }
+      await finishLogin(data.access_token);
     } catch (err: any) {
       toast.error(err.response?.data?.detail || "Something went wrong");
     } finally {
       setLoading(false);
     }
   };
+
+  if (mfaToken) {
+    return (
+      <AuthPageShell>
+        <div className="card" style={{ padding: "var(--space-6)" }}>
+          <h2 style={{ margin: "0 0 var(--space-2)", fontSize: "var(--text-lg)" }}>
+            Enter your code
+          </h2>
+          <p
+            style={{
+              margin: "0 0 var(--space-4)",
+              color: "var(--text-secondary)",
+              fontSize: "var(--text-sm)",
+            }}
+          >
+            Open your authenticator app and type the 6-digit code. Lost your phone? Type one of your
+            recovery codes instead.
+          </p>
+          <input
+            className="input"
+            autoFocus
+            inputMode="text"
+            autoComplete="one-time-code"
+            placeholder="123456"
+            value={mfaCode}
+            onChange={(e) => setMfaCode(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void submitCode()}
+            aria-label="Code"
+            style={{ fontSize: 20, letterSpacing: "0.12em", marginBottom: "var(--space-4)" }}
+          />
+          <button
+            className="btn btn-primary"
+            style={{ width: "100%" }}
+            disabled={loading || !mfaCode.trim()}
+            onClick={() => void submitCode()}
+          >
+            {loading ? "Checking..." : "Sign in"}
+          </button>
+          <button
+            className="btn btn-ghost"
+            style={{ width: "100%", marginTop: "var(--space-2)" }}
+            onClick={() => {
+              setMfaToken(null);
+              setMfaCode("");
+            }}
+          >
+            Back
+          </button>
+        </div>
+      </AuthPageShell>
+    );
+  }
 
   return (
     <AuthPageShell>
@@ -236,17 +318,6 @@ export function LoginPage() {
           </button>
         </div>
       </div>
-
-      <p
-        style={{
-          textAlign: "center",
-          fontSize: "var(--text-xs)",
-          color: "var(--text-muted)",
-          marginTop: "var(--space-5)",
-        }}
-      >
-        Your data stays on your server. No ads, no tracking.
-      </p>
     </AuthPageShell>
   );
 }

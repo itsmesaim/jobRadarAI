@@ -1,3 +1,5 @@
+import { loginUrlFor } from "../utils/safeRedirect";
+
 type RequestConfig = {
   params?: Record<string, string | number | boolean | undefined | null>;
   data?: unknown;
@@ -56,9 +58,13 @@ async function request<T = any>(
           : JSON.stringify(config.data),
   });
 
-  if (res.status === 401) {
+  // A 401 from login/register means wrong credentials, not an expired session:
+  // let the caller show the error instead of reloading the page (which drops the toast).
+  const isCredentialCheck =
+    path === "/auth/login" || path === "/auth/register" || path === "/auth/mfa/verify";
+  if (res.status === 401 && !isCredentialCheck) {
     localStorage.removeItem("token");
-    window.location.href = "/login";
+    window.location.href = loginUrlFor(window.location);
   }
 
   let data: T | undefined;

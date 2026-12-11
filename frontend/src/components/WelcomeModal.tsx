@@ -1,18 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  Upload,
-  Settings,
-  Search,
-  Zap,
-  Star,
-  LayoutDashboard,
-  X,
-  ArrowRight,
-  Brain,
-  HelpCircle,
-  MessageSquare,
-} from "lucide-react";
+import { Upload, Search, X, ArrowRight, HelpCircle, MessageSquare } from "lucide-react";
 import { userApi } from "../api/index";
 import { FaqRichText } from "./FaqRichText";
 import { Overlay } from "./Modal";
@@ -22,64 +10,24 @@ const STEPS = [
     icon: Upload,
     color: "var(--accent)",
     bg: "var(--accent-light)",
-    title: "Upload your CV",
-    desc: "Go to Settings → CV section. The AI uses it to rate every job against your actual skills and experience.",
-    action: { label: "Go to Settings →", href: "/settings" },
-  },
-  {
-    icon: Brain,
-    color: "var(--purple)",
-    bg: "var(--purple-bg)",
-    title: "Pick your AI models",
-    desc: 'Settings → AI models lets you choose which AI parses your CV and which one rates your jobs, independently. Mistral (EU-hosted) is the default, OpenAI and DeepSeek are also available. Don\'t see the model you want? Use "Request a different model" right there and the admin gets notified.',
-    action: { label: "Go to Settings →", href: "/settings" },
-  },
-  {
-    icon: Settings,
-    color: "var(--purple)",
-    bg: "var(--purple-bg)",
-    title: "Set your preferences",
-    desc: "Tell us your target role, location, key skills, and experience level. These drive every search.",
-    action: { label: "Go to Settings →", href: "/settings" },
+    title: "1. Upload your CV",
+    desc: "It takes about two minutes. We read it once and fill in your role, skills and location for you. Check them, then you are set.",
+    action: { label: "Upload your CV", href: "/settings" },
   },
   {
     icon: Search,
     color: "var(--success)",
     bg: "var(--success-bg)",
-    title: "Search for jobs",
-    desc: "Hit Search jobs on the dashboard. We pull from Jooble + Indeed, deduplicate, and store them in your account.",
-    action: null,
-  },
-  {
-    icon: Zap,
-    color: "var(--warning)",
-    bg: "var(--warning-bg)",
-    title: "Rate them all",
-    desc: "Click Rate now. The AI scores each job 1–10 with matched strengths, gaps, and tailoring tips specific to your CV.",
+    title: "2. See your best matches first",
+    desc: "Every morning we look for new jobs and score each one against your CV. The best ones sit at the top with what you have and what is missing.",
     action: null,
   },
   {
     icon: MessageSquare,
     color: "var(--purple)",
     bg: "var(--purple-bg)",
-    title: "Chat about any job",
-    desc: 'Open a job to chat: ask why it scored the way it did, build a tailored CV + cover letter, or paste employer form questions. Say "I worked as X at Y" or "add Python as a skill" and it proposes an edit to your MASTER CV, you review before anything saves. Paste a JD right from chat to add a new job without leaving the conversation, and switch between jobs from the same panel.',
-    action: null,
-  },
-  {
-    icon: LayoutDashboard,
-    color: "var(--accent)",
-    bg: "var(--accent-light)",
-    title: "Track applications",
-    desc: "Move jobs through New → Saved → Applied → Interviewing → Offer on the Track board.",
-    action: { label: "Go to Track →", href: "/kanban" },
-  },
-  {
-    icon: Star,
-    color: "var(--warning)",
-    bg: "var(--warning-bg)",
-    title: "Rate the AI's ratings",
-    desc: "Open a job and use the star rating + note under its review to tell us when it got something wrong. That feedback calibrates similar jobs immediately, and after a few corrections gets distilled into standing rules applied to every rating. See Settings → AI models → Rating calibration.",
+    title: "3. Apply and keep track",
+    desc: "Open a job to ask about it or get a CV and cover letter made for it. Then move it to Applied, and we remind you when to follow up.",
     action: null,
   },
 ];
@@ -237,7 +185,7 @@ export function WelcomeModal({ forceOpen = false, onClose }: Props = {}) {
             <h3
               style={{
                 fontSize: "var(--text-xl)",
-                fontWeight: 700,
+                fontWeight: 600,
                 margin: "0 0 var(--space-3)",
                 color: "var(--text)",
                 letterSpacing: "-0.02em",
@@ -319,7 +267,7 @@ export function WelcomeModal({ forceOpen = false, onClose }: Props = {}) {
             <h3
               style={{
                 fontSize: "var(--text-xl)",
-                fontWeight: 700,
+                fontWeight: 600,
                 margin: "0 0 8px",
                 letterSpacing: "-0.02em",
               }}
@@ -416,7 +364,7 @@ export function WelcomeModal({ forceOpen = false, onClose }: Props = {}) {
                     color: "var(--text)",
                   }}
                 >
-                  <div style={{ fontWeight: 700, fontSize: 14 }}>{item.question}</div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>{item.question}</div>
                   {faqOpen === item.id && (
                     <div
                       style={{

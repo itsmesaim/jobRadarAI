@@ -9,17 +9,25 @@ DELETE /cv/me    , remove CV (so user can re-upload)
 from datetime import datetime, timezone
 
 from bson import ObjectId
+from services import ai_events
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from database import get_database
 from deps import get_current_user
 from services.cv_parser import process_cv, search_skills_from_cv
-from services.limits import check_ai_token_quota, check_and_increment_cv_upload
+from services.limits import (
+    check_ai_token_quota,
+    check_and_increment_cv_upload,
+    claim_task,
+    refund_cv_upload,
+    release_task,
+)
 
 router = APIRouter(prefix="/cv", tags=["cv"])
 
 MAX_CV_SIZE = 5 * 1024 * 1024  # 5MB
 ALLOWED_EXTENSIONS = {"pdf", "docx", "odt", "txt", "tex"}
+CV_UPLOAD_STALE_SECONDS = 180  # a crashed read frees the lock after this
 
 
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
@@ -47,56 +55,87 @@ async def upload_cv(
             detail="File must be under 5MB.",
         )
 
-    upload_ok, upload_msg = await check_and_increment_cv_upload(user)
-    if not upload_ok:
+    # One CV read per user at a time (double click, second tab, retry while slow). A second
+    # request is refused before it costs anything.
+    user_id = str(user["_id"])
+    if not await claim_task(user_id, "cv_upload", CV_UPLOAD_STALE_SECONDS):
         raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=upload_msg,
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Your CV is already being read. Wait for it to finish.",
         )
-
-    token_ok, token_msg = await check_ai_token_quota(user)
-    if not token_ok:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=token_msg,
-        )
-
-    # ── parse ─────────────────────────────────────────────
     try:
-        raw_text, structured = await process_cv(file_bytes, extension, user=user)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(e),
-        )
+        # Token check first: a refusal here must not use up an upload.
+        token_ok, token_msg = await check_ai_token_quota(user)
+        if not token_ok:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=token_msg,
+            )
 
-    # ── store in MongoDB ──────────────────────────────────
-    db = get_database()
-    update: dict = {
-        "$set": {
-            "cv": {
-                "raw_text": raw_text,
-                "structured": structured,
-                "uploaded_at": datetime.now(timezone.utc),
-                "filename": file.filename,
-            }
-        },
-        "$unset": {"cv_embedding": ""},
-    }
+        upload_ok, upload_msg = await check_and_increment_cv_upload(user)
+        if not upload_ok:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=upload_msg,
+            )
 
-    # Fill empty search prefs from the CV. Never clobber locations or role
-    # the user already set. Key skills refresh from this parse.
-    autofilled = _autofill_preferences_from_cv(structured, user)
-    if autofilled:
-        update["$set"].update(autofilled)
+        # ── parse ─────────────────────────────────────────────
+        try:
+            raw_text, structured = await process_cv(file_bytes, extension, user=user)
+        except ValueError as e:
+            await refund_cv_upload(str(user["_id"]))
+            await ai_events.log_event(
+                "ai_failure",
+                operation="cv_upload",
+                user=user,
+                detail=ai_events.brief(e),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(e),
+            )
+        except Exception as e:
+            await refund_cv_upload(str(user["_id"]))
+            await ai_events.log_event(
+                "ai_failure",
+                operation="cv_upload",
+                user=user,
+                detail=ai_events.brief(e),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="We could not read your CV just now. This did not use an upload. Try again in a minute.",
+            )
 
-    await db.users.update_one({"_id": ObjectId(user["_id"])}, update)
+        # ── store in MongoDB ──────────────────────────────────
+        db = get_database()
+        update: dict = {
+            "$set": {
+                "cv": {
+                    "raw_text": raw_text,
+                    "structured": structured,
+                    "uploaded_at": datetime.now(timezone.utc),
+                    "filename": file.filename,
+                }
+            },
+            "$unset": {"cv_embedding": ""},
+        }
 
-    return {
-        "message": "CV uploaded and parsed successfully.",
-        "structured": structured,
-        "autofilled_fields": list(autofilled.keys()),
-    }
+        # Fill empty search prefs from the CV. Never clobber locations or role
+        # the user already set. Key skills refresh from this parse.
+        autofilled = _autofill_preferences_from_cv(structured, user)
+        if autofilled:
+            update["$set"].update(autofilled)
+
+        await db.users.update_one({"_id": ObjectId(user["_id"])}, update)
+
+        return {
+            "message": "CV uploaded and parsed successfully.",
+            "structured": structured,
+            "autofilled_fields": list(autofilled.keys()),
+        }
+    finally:
+        await release_task(user_id, "cv_upload")
 
 
 def _autofill_preferences_from_cv(structured: dict, user: dict | None = None) -> dict:
@@ -139,10 +178,8 @@ def _autofill_preferences_from_cv(structured: dict, user: dict | None = None) ->
 async def get_my_cv(user=Depends(get_current_user)):
     cv = user.get("cv")
     if not cv:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No CV uploaded yet.",
-        )
+        # No CV yet is a normal state, not an error: an empty 200 keeps the browser console clean.
+        return {"filename": None, "uploaded_at": None, "structured": None}
     # don't return raw_text in list view, it's large
     return {
         "filename": cv.get("filename"),

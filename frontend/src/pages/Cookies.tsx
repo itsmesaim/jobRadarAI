@@ -1,12 +1,13 @@
 import { Link } from "react-router-dom";
 import { LegalSection, LegalShell } from "../components/LegalShell";
+import { APP_NAME } from "../config";
 
 export function CookiesPage() {
   return (
     <LegalShell title="Cookie Policy">
       <LegalSection title="What we use">
         <p>
-          JobRadar does not use advertising cookies, analytics cookies, or tracking pixels. The
+          {APP_NAME} does not use advertising cookies, analytics cookies, or tracking pixels. The
           public site does not load third-party scripts.
         </p>
       </LegalSection>

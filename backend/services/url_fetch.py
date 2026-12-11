@@ -4,8 +4,11 @@ Server-side URL fetch for manual JD paste - replaces client-side allorigins.win.
 Blocks SSRF targets (private IPs, localhost, metadata hosts).
 """
 
+import asyncio
 import ipaddress
 import re
+
+from config import settings
 import socket
 from html.parser import HTMLParser
 from urllib.parse import urlparse
@@ -135,18 +138,41 @@ def validate_fetch_url(url: str) -> str:
     return url.strip()
 
 
-async def fetch_job_page_text(url: str) -> dict[str, str]:
-    safe_url = validate_fetch_url(url)
+async def get_with_safe_redirects(
+    client: httpx.AsyncClient, url: str, **kwargs
+) -> httpx.Response:
+    """GET that validates the URL and every redirect hop BEFORE requesting it
+    (httpx's follow_redirects would already have hit an internal host by the
+    time the final URL could be checked). Raises HTTPException if a hop is
+    blocked or there are more than 5 redirects. Used for any fetch of a URL a
+    user or a third-party listing controls.
+    ponytail: DNS rebinding between validate and connect is still possible;
+    pin the resolved IP in the transport if that ever matters."""
+    # validate_fetch_url does a blocking DNS lookup: keep it off the event loop
+    # (the crawler calls this for many URLs).
+    url_now = await asyncio.to_thread(validate_fetch_url, url)
+    for _ in range(6):  # first request + up to 5 redirects
+        resp = await client.get(url_now, follow_redirects=False, **kwargs)
+        if not resp.is_redirect:
+            return resp
+        url_now = await asyncio.to_thread(
+            validate_fetch_url, str(resp.next_request.url)
+        )
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail="Too many redirects. Paste the job description manually.",
+    )
 
-    async with httpx.AsyncClient(
-        timeout=_TIMEOUT,
-        follow_redirects=True,
-        max_redirects=5,
-    ) as client:
+
+async def fetch_job_page_text(url: str) -> dict[str, str]:
+    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
         try:
-            resp = await client.get(
-                safe_url,
-                headers={"User-Agent": "JobRadar/1.0 (+manual-jd-fetch)"},
+            resp = await get_with_safe_redirects(
+                client,
+                url,
+                headers={
+                    "User-Agent": f"{settings.app_name.replace(' ', '')}/1.0 (+manual-jd-fetch)"
+                },
             )
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:

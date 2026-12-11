@@ -9,17 +9,26 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+
+from config import settings
 from urllib.parse import urlparse
 
 import httpx
 from bson import ObjectId
 
 from database import get_database
-from services.job_dedup import content_fingerprint, hash_url, job_exists_for_user
+from services.job_dedup import (
+    content_fingerprint,
+    hash_url,
+    insert_job_if_new,
+    job_exists_for_user,
+)
 from services.jooble_crawler import _clean_html, _is_relevant_job
 
 _MAX_PER_BOARD = 40
-_USER_AGENT = "JobRadar/1.0 (+ats-boards; company career sync)"
+_USER_AGENT = (
+    f"{settings.app_name.replace(' ', '')}/1.0 (+ats-boards; company career sync)"
+)
 
 _GH_HOSTS = (
     "boards.greenhouse.io",
@@ -197,8 +206,9 @@ async def crawl_jobs_for_user_ats_boards(
 
     boards = _boards_for_user(user)
     found = stored = skipped = 0
+    errors: list[dict] = []
     if not boards:
-        return {"found": 0, "stored": 0, "skipped": 0, "boards": 0}
+        return {"found": 0, "stored": 0, "skipped": 0, "boards": 0, "errors": []}
 
     def _at_cap() -> bool:
         return max_stored is not None and stored >= max_stored
@@ -214,6 +224,8 @@ async def crawl_jobs_for_user_ats_boards(
                 listings = await fetcher(client, slug)
             except Exception as e:
                 print(f"[ats] {ats}:{slug} error: {e}", flush=True)
+                if not any(x["source"] == "ats" for x in errors):
+                    errors.append({"source": "ats", "kind": "network"})
                 continue
 
             print(f"[ats] {ats}:{slug} → {len(listings)} openings", flush=True)
@@ -285,12 +297,20 @@ async def crawl_jobs_for_user_ats_boards(
                     "crawled_by": user_id,
                     "ratings": {},
                 }
-                await db.jobs.insert_one(doc)
+                if not await insert_job_if_new(db, doc):  # another scraper stored it
+                    skipped += 1
+                    continue
                 stored += 1
                 kept += 1
                 print(f"[ats] Stored: {title} @ {company} ({ats})", flush=True)
 
-    return {"found": found, "stored": stored, "skipped": skipped, "boards": len(boards)}
+    return {
+        "found": found,
+        "stored": stored,
+        "skipped": skipped,
+        "boards": len(boards),
+        "errors": errors,
+    }
 
 
 if __name__ == "__main__":

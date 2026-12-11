@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
@@ -22,6 +23,9 @@ import { ScoreBadge } from "../components/ScoreBadge";
 import { RejectReasonModal } from "../components/RejectReasonModal";
 import { useAuthStore } from "../hooks/useStores";
 import { safeHttpUrl } from "../utils/jobLabels";
+import { closingBadge } from "../utils/closing";
+import { StillOpenButton } from "../components/StillOpenButton";
+import { timeAgo } from "../utils/time";
 import type { Job, JobStatus } from "../types";
 
 const COLUMNS: { status: JobStatus; label: string; color: string }[] = [
@@ -34,6 +38,26 @@ const COLUMNS: { status: JobStatus; label: string; color: string }[] = [
   { status: "OFFER", label: "Offer", color: "var(--success)" },
   { status: "REJECTED", label: "Rejected", color: "var(--danger)" },
 ];
+
+type Column = (typeof COLUMNS)[number];
+
+const STALE_DAYS = 7;
+
+function daysSince(iso?: string | null) {
+  if (!iso) return null;
+  const t = new Date(iso).getTime();
+  return Number.isNaN(t) ? null : Math.floor((Date.now() - t) / 86_400_000);
+}
+
+function SinceLine({ job }: { job: Job }) {
+  if (!job.status_at || job.status === "NEW") return null;
+  const label = COLUMNS.find((c) => c.status === job.status)?.label ?? "";
+  return (
+    <p className="kanban-card-since">
+      {label} {timeAgo(job.status_at)}
+    </p>
+  );
+}
 
 const REJECTION_QUOTES = [
   "Every no gets you closer to a yes.",
@@ -95,6 +119,7 @@ function StatusSelect({
 }
 
 function DraggableKanbanCard({ job }: { job: Job }) {
+  const navigate = useNavigate();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: job.id,
     data: { status: job.status },
@@ -107,7 +132,16 @@ function DraggableKanbanCard({ job }: { job: Job }) {
   };
 
   return (
-    <div ref={setNodeRef} className="kanban-card" style={style} {...attributes} {...listeners}>
+    <div
+      ref={setNodeRef}
+      className="kanban-card"
+      style={style}
+      {...attributes}
+      {...listeners}
+      // Drag starts after 8px of movement, so a plain click still opens the job.
+      onClick={() => navigate(`/jobs/${job.id}`)}
+      aria-label={`${job.title}${job.company ? ` at ${job.company}` : ""}. Open, or drag to change stage.`}
+    >
       <p
         style={{
           margin: "0 0 2px",
@@ -134,6 +168,18 @@ function DraggableKanbanCard({ job }: { job: Job }) {
           }}
         >
           {job.company}
+        </p>
+      )}
+      <SinceLine job={job} />
+      {closingBadge(job.closes_at, job.listing_closed)?.label === "Closed" && (
+        <p
+          style={{
+            margin: "0 0 var(--space-2)",
+            fontSize: "var(--text-xs)",
+            color: "var(--danger)",
+          }}
+        >
+          Closed <StillOpenButton job={job} />
         </p>
       )}
       <div
@@ -180,7 +226,9 @@ function MobileKanbanCard({
           lineHeight: 1.4,
         }}
       >
-        {job.title}
+        <Link to={`/jobs/${job.id}`} style={{ color: "inherit" }}>
+          {job.title}
+        </Link>
       </p>
       {job.company && (
         <p
@@ -191,6 +239,18 @@ function MobileKanbanCard({
           }}
         >
           {job.company}
+        </p>
+      )}
+      <SinceLine job={job} />
+      {closingBadge(job.closes_at, job.listing_closed)?.label === "Closed" && (
+        <p
+          style={{
+            margin: "0 0 var(--space-2)",
+            fontSize: "var(--text-xs)",
+            color: "var(--danger)",
+          }}
+        >
+          Closed <StillOpenButton job={job} />
         </p>
       )}
       <div
@@ -237,8 +297,10 @@ function DesktopKanbanColumn({
 
   return (
     <div className="kanban-column">
-      <div className="kanban-column-header" style={{ borderBottom: `2px solid ${color}` }}>
-        <span style={{ fontSize: "var(--text-xs)", fontWeight: 600, color }}>{label}</span>
+      <div className="kanban-column-header" style={{ borderBottom: "1px solid var(--border)" }}>
+        <span style={{ fontSize: "var(--text-base)", fontWeight: 600, color: "var(--text)" }}>
+          {label}
+        </span>
         <span
           style={{
             fontSize: "var(--text-xs)",
@@ -277,9 +339,11 @@ function DesktopKanbanColumn({
 
 function DesktopKanbanBoard({
   jobs,
+  columns,
   onStatusChange,
 }: {
   jobs: Job[];
+  columns: readonly Column[];
   onStatusChange: (jobId: string, status: JobStatus) => void;
 }) {
   const [activeJob, setActiveJob] = useState<Job | null>(null);
@@ -325,7 +389,7 @@ function DesktopKanbanBoard({
     >
       <div className="kanban-board-scroll">
         <div className="kanban-board">
-          {COLUMNS.map(({ status, label, color }) => (
+          {columns.map(({ status, label, color }) => (
             <DesktopKanbanColumn
               key={status}
               status={status}
@@ -366,19 +430,21 @@ function DesktopKanbanBoard({
 
 function MobileKanbanBoard({
   jobs,
+  columns,
   onStatusChange,
 }: {
   jobs: Job[];
+  columns: readonly Column[];
   onStatusChange: (jobId: string, status: JobStatus) => void;
 }) {
-  const [mobileColumn, setMobileColumn] = useState<JobStatus>("NEW");
+  const [mobileColumn, setMobileColumn] = useState<JobStatus>(columns[0].status);
   const [tabInitialized, setTabInitialized] = useState(false);
 
   const byStatus = (s: JobStatus) => jobs.filter((j) => j.status === s);
 
   useEffect(() => {
     if (tabInitialized || jobs.length === 0) return;
-    const firstWithJobs = COLUMNS.find((c) => jobs.some((j) => j.status === c.status));
+    const firstWithJobs = columns.find((c) => jobs.some((j) => j.status === c.status));
     if (firstWithJobs) setMobileColumn(firstWithJobs.status);
     setTabInitialized(true);
   }, [jobs, tabInitialized]);
@@ -389,7 +455,7 @@ function MobileKanbanBoard({
   return (
     <>
       <div className="kanban-mobile-tabs">
-        {COLUMNS.map(({ status, label, color }) => {
+        {columns.map(({ status, label, color }) => {
           const count = byStatus(status).length;
           const active = mobileColumn === status;
           return (
@@ -478,6 +544,14 @@ export function KanbanPage() {
   });
 
   const jobs = data?.jobs ?? [];
+  // Every found job starts as New; showing them buries the jobs you acted on.
+  const [showNew, setShowNew] = useState(false);
+  const columns = showNew ? COLUMNS : COLUMNS.filter((c) => c.status !== "NEW");
+  const newCount = jobs.filter((j) => j.status === "NEW").length;
+  const boardJobs = showNew ? jobs : jobs.filter((j) => j.status !== "NEW");
+  const toFollowUp = jobs
+    .filter((j) => j.status === "APPLIED" && (daysSince(j.status_at) ?? 0) >= STALE_DAYS)
+    .sort((a, b) => (daysSince(b.status_at) ?? 0) - (daysSince(a.status_at) ?? 0));
 
   const [rerating, setRerating] = useState(false);
   const [rejectPrompt, setRejectPrompt] = useState<{ jobId: string; title: string } | null>(null);
@@ -509,7 +583,7 @@ export function KanbanPage() {
       await jobsApi.updateStatus(jobId, targetStatus);
       if (targetStatus === "REJECTED") {
         const q = REJECTION_QUOTES[Math.floor(Math.random() * REJECTION_QUOTES.length)];
-        toast(q, { icon: "💪", duration: 4000 });
+        toast(q, { duration: 4000 });
         setRejectPrompt({ jobId, title: current.title });
       } else if (targetStatus === "OFFER") {
         toast.success("Congrats! 🎉 Offer secured!", { duration: 4000 });
@@ -533,12 +607,12 @@ export function KanbanPage() {
               margin: "0 0 var(--space-1)",
             }}
           >
-            Track
+            Applications
           </h1>
           <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>
             {isLoading
               ? "Loading your board..."
-              : `${jobs.length} job${jobs.length === 1 ? "" : "s"} · drag to update status`}
+              : `${boardJobs.length} job${boardJobs.length === 1 ? "" : "s"}. Drag a card to change its stage, or click it to open.`}
           </p>
         </div>
         {!isLoading && jobs.length > 0 && (
@@ -549,10 +623,45 @@ export function KanbanPage() {
             onClick={handleRerateSaved}
             title="Re-run AI rating on every job on this board, even ones already scored"
           >
-            {rerating ? "Starting…" : "Re-rate these jobs"}
+            {rerating ? "Starting…" : "Score these jobs again"}
           </button>
         )}
       </div>
+
+      {!isLoading && newCount > 0 && (
+        <label className="kanban-show-new">
+          <input type="checkbox" checked={showNew} onChange={(e) => setShowNew(e.target.checked)} />
+          Show new jobs you have not acted on ({newCount})
+        </label>
+      )}
+
+      {toFollowUp.length > 0 && (
+        <section className="kanban-todo" aria-labelledby="kanban-todo-title">
+          <h2 id="kanban-todo-title">To do this week</h2>
+          <ul>
+            {toFollowUp.slice(0, 5).map((j) => (
+              <li key={j.id}>
+                <span>
+                  <strong>{j.company || j.title}</strong>: no reply for {daysSince(j.status_at)}{" "}
+                  days. Send a short follow-up email.
+                </span>
+                <span className="kanban-todo-actions">
+                  <Link to={`/jobs/${j.id}`} className="btn btn-ghost">
+                    Write it
+                  </Link>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => void applyStatusChange(j.id, "FOLLOWUP")}
+                  >
+                    Done, move to Follow up
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {isLoading ? (
         <div
@@ -577,9 +686,9 @@ export function KanbanPage() {
           No jobs on your board yet. Move jobs from the Jobs page or search for new roles.
         </div>
       ) : isMobile ? (
-        <MobileKanbanBoard jobs={jobs} onStatusChange={applyStatusChange} />
+        <MobileKanbanBoard jobs={boardJobs} columns={columns} onStatusChange={applyStatusChange} />
       ) : (
-        <DesktopKanbanBoard jobs={jobs} onStatusChange={applyStatusChange} />
+        <DesktopKanbanBoard jobs={boardJobs} columns={columns} onStatusChange={applyStatusChange} />
       )}
       {rejectPrompt && (
         <RejectReasonModal

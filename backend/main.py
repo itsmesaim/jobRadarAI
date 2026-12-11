@@ -1,5 +1,5 @@
 """
-JobRadar AI, application entry point.
+Candour, application entry point.
 
 Run from inside the backend/ folder:
     uv run uvicorn main:app --reload
@@ -21,15 +21,13 @@ load_dotenv(_BACKEND_DIR / ".env")
 import os
 from config import settings
 
-if settings.langsmith_tracing:
-    os.environ["LANGCHAIN_TRACING_V2"] = "true"
-    os.environ["LANGCHAIN_ENDPOINT"] = settings.langsmith_endpoint
-    os.environ["LANGCHAIN_API_KEY"] = settings.langsmith_api_key
-    os.environ["LANGCHAIN_PROJECT"] = settings.langsmith_project
+from services.tracing import apply_env
+
+apply_env(settings)
 
 from core.security import is_weak_jwt_secret
 from database import close_mongo_connection, connect_to_mongo, get_database
-from routes import auth, cv, crawler, jobs, users, admin
+from routes import announcements, auth, cv, crawler, jobs, users, admin, support
 from services.email import gmail_from_mismatch, smtp_configured, smtp_missing_reason
 from services.scheduler import start_scheduler, shutdown_scheduler
 
@@ -75,6 +73,13 @@ async def lifespan(app: FastAPI):
         [("provider", 1), ("model", 1), ("purpose", 1)], unique=True
     )
     await seed_default_rating_models(db)
+
+    from services.ai_billing import migrate_low_line_to_two
+
+    try:
+        await migrate_low_line_to_two()
+    except Exception as exc:
+        print(f"[startup] WARNING: low-balance line migration failed: {exc}")
 
     orphan_result = await db.jobs.delete_many(
         {
@@ -162,6 +167,15 @@ async def lifespan(app: FastAPI):
     # Start automatic crawl + rate (every 12 hours)
     start_scheduler()
 
+    # Probe the default AI models in the background: warns in the log and on the Admin
+    # page, costs no user anything, never blocks or crashes startup.
+    try:
+        from services.model_health import start_background_check
+
+        start_background_check()
+    except Exception as exc:
+        print(f"[startup] WARNING: model probe not started: {exc}")
+
     yield
 
     # ── shutdown ──
@@ -196,6 +210,8 @@ app.include_router(cv.router)
 app.include_router(crawler.router)
 app.include_router(jobs.router)
 app.include_router(users.router)
+app.include_router(support.router)
+app.include_router(announcements.router)
 
 # Admin routes are mounted under a random secret path for obscurity.
 # Example: /<ADMIN_SECRET_PATH>/users

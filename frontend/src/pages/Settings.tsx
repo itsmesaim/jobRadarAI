@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { CREDITS_REFETCH, fmtCredits } from "../utils/credits";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Upload,
@@ -24,6 +25,7 @@ import {
   Bell,
   KeyRound,
   DatabaseZap,
+  MessageSquare,
   Menu,
   ChevronDown,
   FileText,
@@ -34,6 +36,7 @@ import {
   Zap,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import { MfaCard } from "../components/MfaSetup";
 import { authApi, cvApi, userApi, jobsApi, crawlerApi } from "../api/index";
 import { getErrorDetail } from "../api/client";
 import { useAuthStore, useThemeStore } from "../hooks/useStores";
@@ -45,8 +48,10 @@ import {
 import { RatingProviderConfirmModal } from "../components/RatingProviderConfirmModal";
 import { RequestModelModal } from "../components/RequestModelModal";
 import { Overlay } from "../components/Modal";
+import { MarketingToggle, SupportForm } from "../components/SupportForm";
 import { getMissingProfileFields } from "../utils/profileCompleteness";
 import type { AiModelCatalogEntry, DataSummary, ModelPurpose, UserPreferences } from "../types";
+import { APP_NAME } from "../config";
 
 const CV_UPLOAD_MESSAGES = [
   "Uploading your CV...",
@@ -75,6 +80,7 @@ const DEFAULT_PREFS: UserPreferences = {
   work_authorization: "",
   visa_country: "",
   visa_type: "",
+  can_work_without_sponsorship: "",
   avoid_industries: [],
   work_mode: { remote: true, hybrid: true, onsite: false },
   about_me: "",
@@ -92,7 +98,7 @@ const DEFAULT_PREFS: UserPreferences = {
   calibration_notes: "",
   calibration_notes_updated_at: null,
   calibration_notes_source_count: 0,
-  cv_template_preset: "classic",
+  cv_template_preset: "slate",
   cv_sections: {
     summary: true,
     skills: true,
@@ -104,7 +110,8 @@ const DEFAULT_PREFS: UserPreferences = {
 };
 
 const CV_TEMPLATE_PRESETS: { id: string; label: string; hint: string }[] = [
-  { id: "classic", label: "Classic", hint: "Balanced spacing (default)" },
+  { id: "slate", label: "Slate", hint: "Clean sans-serif, slate accent (default)" },
+  { id: "classic", label: "Classic", hint: "Serif, balanced spacing" },
   { id: "compact", label: "Compact", hint: "Tighter margins, 1-page bias" },
   { id: "technical", label: "Technical", hint: "Skills-forward section order" },
 ];
@@ -200,6 +207,38 @@ const AUTOFILL_LABELS: Record<string, string> = {
   about_me_from_cv: "CV summary",
 };
 
+function UsageTile(props: {
+  icon: React.ReactNode;
+  label: string;
+  unlimited?: boolean;
+  uncapped?: boolean;
+  used: number;
+  limit: number;
+  left: string;
+}) {
+  const open = props.unlimited || props.uncapped || props.limit <= 0;
+  const pct = open ? 0 : Math.min(100, Math.round((props.used / props.limit) * 100));
+  return (
+    <div className="settings-usage-card">
+      <span className="settings-usage-label">
+        {props.icon} {props.label}
+      </span>
+      <strong>{props.unlimited ? "Unlimited" : props.uncapped ? "Not capped" : props.left}</strong>
+      {!open && (
+        <div
+          className="settings-usage-bar"
+          role="progressbar"
+          aria-valuenow={pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <span className={pct >= 90 ? "is-high" : ""} style={{ width: `${pct}%` }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SettingsSidebar({
   activeGroup,
   onSelect,
@@ -243,12 +282,6 @@ function SettingsSidebar({
   );
 }
 
-function formatTokensShort(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${Math.round(n / 100) / 10}k`;
-  return String(n);
-}
-
 export function SettingsPage() {
   const queryClient = useQueryClient();
   const logout = useAuthStore((s) => s.logout);
@@ -267,7 +300,12 @@ export function SettingsPage() {
   const [changingPassword, setChangingPassword] = useState(false);
   const [localPrefs, setLocalPrefs] = useState<UserPreferences>(DEFAULT_PREFS);
   const [dirty, setDirty] = useState(false);
-  const [activeGroup, setActiveGroup] = useState(SETTINGS_GROUPS[0].id);
+  const navigate = useNavigate();
+  // ?group=account opens that group (the two-step nudge links to it).
+  const [activeGroup, setActiveGroup] = useState(() => {
+    const g = new URLSearchParams(window.location.search).get("group");
+    return SETTINGS_GROUPS.find((x) => x.id === g)?.id ?? SETTINGS_GROUPS[0].id;
+  });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [newLocation, setNewLocation] = useState("");
   const [newAtsBoard, setNewAtsBoard] = useState("");
@@ -296,6 +334,7 @@ export function SettingsPage() {
     queryKey: ["crawl-status"],
     queryFn: crawlerApi.status,
     refetchInterval: 60000,
+    ...CREDITS_REFETCH,
   });
 
   const { data: prefs } = useQuery({
@@ -439,7 +478,7 @@ export function SettingsPage() {
       }
       toast.success("CV uploaded and parsed");
       for (const warning of structured?.parse_warnings ?? []) {
-        toast(warning, { icon: "⚠️", duration: 8000 });
+        toast(warning, { duration: 8000 });
       }
     } catch (err: any) {
       const detail = err.response?.data?.detail || "Upload failed";
@@ -451,6 +490,7 @@ export function SettingsPage() {
       }
     } finally {
       setUploading(false);
+      e.target.value = ""; // so picking the same file again uploads it again
     }
   };
 
@@ -569,7 +609,7 @@ export function SettingsPage() {
     <div className={`settings-page${dirty ? " has-unsaved" : ""}`}>
       <div className="settings-header">
         <div>
-          <h2 className="settings-title text-display">Settings</h2>
+          <h2 className="settings-title text-display">Profile and settings</h2>
           <p className="settings-subtitle">
             Set this up once. Search and rating use what you save here.
           </p>
@@ -634,6 +674,16 @@ export function SettingsPage() {
       />
 
       <div className="settings-content">
+        {cv && missingFields.length === 0 && !dirty && (
+          <div className="settings-ready" role="status">
+            <p>
+              <strong>You are ready.</strong> Your CV and job search are set up.
+            </p>
+            <button type="button" className="btn btn-primary" onClick={() => navigate("/")}>
+              Find jobs
+            </button>
+          </div>
+        )}
         {activeGroup === "you" && (
           <SectionGroup id="you" icon={UserCircle} label="Profile & CV">
             <p className="settings-tab-intro">
@@ -642,8 +692,8 @@ export function SettingsPage() {
             </p>
             {/* CV Section */}
             <Section
-              title="1. Master CV"
-              subtitle="Upload once. Used for job rating and tailored CV packs."
+              title="Your CV"
+              subtitle="Upload once. We use it to score jobs and to write tailored CVs."
             >
               {uploading ? (
                 <div
@@ -705,7 +755,9 @@ export function SettingsPage() {
                   <button
                     onClick={() => {
                       if (
-                        window.confirm("Delete your CV from JobRadar? You can upload again later.")
+                        window.confirm(
+                          `Delete your CV from ${APP_NAME}? You can upload again later.`,
+                        )
                       ) {
                         deleteCvMutation.mutate();
                       }
@@ -781,22 +833,9 @@ export function SettingsPage() {
             >
               <div className="settings-pick-why">
                 <p>
-                  <strong>Why this exists.</strong> Your CV has many projects and jobs. The AI does
-                  not know which ones you want to be known for. Click in order (1, 2, 3). Remove a
-                  single one from Your order, or clear the whole list. Save when done.
+                  Pick the work you want to be known for, in order. Scores rank jobs that match it
+                  higher, and your tailored CV and cover letter lead with #1, then #2, then #3.
                 </p>
-                <ul>
-                  <li>
-                    <strong>For rating:</strong> scores and tailoring tips weight these first. A job
-                    that matches your flagship work ranks higher than one that only matches a side
-                    project.
-                  </li>
-                  <li>
-                    <strong>For the tailored CV and letter:</strong> Key Projects and the cover
-                    letter lead with #1, then #2, then #3. Without this, the model often puts a
-                    school or keyword-match project on top.
-                  </li>
-                </ul>
               </div>
               {!cv?.structured ? (
                 <p className="settings-pick-empty">
@@ -922,72 +961,67 @@ export function SettingsPage() {
               />
             </Section>
 
-            <Section
-              title="Built-in layout presets"
-              subtitle="Quick skins when you are not using your own LaTeX. Ignored if a custom .tex is uploaded."
-            >
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-                {CV_TEMPLATE_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`btn ${
-                      (localPrefs.cv_template_preset || "classic") === p.id
-                        ? "btn-primary"
-                        : "btn-secondary"
-                    }`}
-                    title={p.hint}
-                    onClick={() => update({ cv_template_preset: p.id })}
-                  >
-                    <FileText size={14} /> {p.label}
-                  </button>
-                ))}
-              </div>
-              <p
-                style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginBottom: 10 }}
+            <MoreOptions label="CV layout">
+              <Section
+                title="CV template"
+                subtitle="Pick a look and see your own CV in it. Ignored if you upload your own LaTeX below."
               >
-                Sections on the PDF (built-in presets only)
-              </p>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {CV_SECTION_KEYS.map(({ id, label }) => {
-                  const on = localPrefs.cv_sections?.[id] !== false;
-                  return (
-                    <label
-                      key={id}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 6,
-                        padding: "6px 10px",
-                        borderRadius: "var(--radius-pill)",
-                        border: "1px solid var(--border)",
-                        background: on ? "var(--accent-light)" : "var(--bg-secondary)",
-                        cursor: "pointer",
-                        fontSize: "var(--text-sm)",
-                        fontWeight: 600,
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={(e) =>
-                          update({
-                            cv_sections: {
-                              ...(localPrefs.cv_sections || {}),
-                              [id]: e.target.checked,
-                            },
-                          })
-                        }
-                        style={{ accentColor: "var(--accent)" }}
-                      />
-                      {label}
-                    </label>
-                  );
-                })}
-              </div>
-            </Section>
+                <TemplatePicker
+                  selected={localPrefs.cv_template_preset || "slate"}
+                  onSelect={(id) => update({ cv_template_preset: id })}
+                />
+                <p
+                  style={{
+                    fontSize: "var(--text-xs)",
+                    color: "var(--text-muted)",
+                    marginBottom: 10,
+                  }}
+                >
+                  Sections on the PDF (built-in presets only)
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {CV_SECTION_KEYS.map(({ id, label }) => {
+                    const on = localPrefs.cv_sections?.[id] !== false;
+                    return (
+                      <label
+                        key={id}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "6px 10px",
+                          borderRadius: "var(--radius-pill)",
+                          border: "1px solid var(--border)",
+                          background: on ? "var(--accent-light)" : "var(--bg-secondary)",
+                          cursor: "pointer",
+                          fontSize: "var(--text-sm)",
+                          fontWeight: 600,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={(e) =>
+                            update({
+                              cv_sections: {
+                                ...(localPrefs.cv_sections || {}),
+                                [id]: e.target.checked,
+                              },
+                            })
+                          }
+                          style={{ accentColor: "var(--accent)" }}
+                        />
+                        {label}
+                      </label>
+                    );
+                  })}
+                </div>
+              </Section>
+            </MoreOptions>
 
-            <LatexTemplateSection />
+            <MoreOptions label="Your own LaTeX template">
+              <LatexTemplateSection />
+            </MoreOptions>
           </SectionGroup>
         )}
 
@@ -995,42 +1029,47 @@ export function SettingsPage() {
           <SectionGroup id="ai" icon={Brain} label="AI & usage">
             <p className="settings-tab-intro">
               Defaults work for most people. Open model pickers only if you want to change cost or
-              quality. Your daily allowance lives here too.
+              quality. Your daily AI credits live here too.
             </p>
 
-            <Section title="Your allowance today" subtitle="Resets with your plan limits.">
+            <Section
+              title="Your allowance"
+              subtitle="Daily credits reset at midnight, monthly ones on the 1st."
+            >
               <div className="settings-usage-grid">
-                <div className="settings-usage-card">
-                  <span className="settings-usage-label">
-                    <Search size={13} /> Searches
-                  </span>
-                  <strong>{isFull ? "Unlimited" : `${searchesLeft ?? "—"} left`}</strong>
-                </div>
-                <div className="settings-usage-card">
-                  <span className="settings-usage-label">
-                    <Zap size={13} /> Ratings
-                  </span>
-                  <strong>{isFull ? "Unlimited" : `${ratingsLeft ?? "—"} left`}</strong>
-                </div>
-                <div className="settings-usage-card">
-                  <span className="settings-usage-label">
-                    <Cpu size={13} /> AI tokens
-                  </span>
-                  <strong>
-                    {isFull || tokensLeft == null
-                      ? isFull
-                        ? "Unlimited"
-                        : "Not capped"
-                      : `${formatTokensShort(tokensLeft)} left`}
-                  </strong>
-                </div>
-                <div className="settings-usage-card">
-                  <span className="settings-usage-label">
-                    <FileText size={13} /> CV packs
-                  </span>
-                  <strong>{isFull ? "Unlimited" : `${packsLeft ?? "—"} left`}</strong>
-                </div>
+                <UsageTile
+                  icon={<Search size={13} />}
+                  label="Searches today"
+                  unlimited={isFull}
+                  used={usage?.searches_used ?? 0}
+                  limit={usage?.search_limit ?? 0}
+                  left={isFull ? "" : `${searchesLeft ?? "-"} left`}
+                />
+                <UsageTile
+                  icon={<Cpu size={13} />}
+                  label="AI credits today"
+                  unlimited={isFull}
+                  uncapped={!isFull && dailyLimit <= 0}
+                  used={usage?.daily_tokens_used ?? 0}
+                  limit={dailyLimit}
+                  left={tokensLeft == null ? "" : `${fmtCredits(tokensLeft)} left`}
+                />
+                <UsageTile
+                  icon={<Cpu size={13} />}
+                  label="AI credits this month"
+                  unlimited={isFull}
+                  uncapped={!isFull && (usage?.monthly_token_limit ?? 0) <= 0}
+                  used={usage?.monthly_tokens_used ?? 0}
+                  limit={usage?.monthly_token_limit ?? 0}
+                  left={`${fmtCredits(Math.max(0, (usage?.monthly_token_limit ?? 0) - (usage?.monthly_tokens_used ?? 0)))} left`}
+                />
               </div>
+              <p className="settings-tab-intro">
+                One allowance pays for scoring jobs, chatting about a job, reading your CV and
+                writing tailored CVs. Spend it however you like.
+                {((usage as any)?.topup_credits_remaining ?? 0) > 0 &&
+                  ` You also have ${fmtCredits((usage as any).topup_credits_remaining)} recharged credits, used once the daily ones run out.`}
+              </p>
             </Section>
 
             <div className="settings-disclosure">
@@ -1149,7 +1188,7 @@ export function SettingsPage() {
               {/* Experience level */}
               <Section
                 title="Experience level"
-                subtitle="Helps the rating engine catch seniority mismatches (e.g. a role requiring 'lead a team' when you're IC)."
+                subtitle="Helps us spot jobs that are too senior or too junior for you."
               >
                 <div className="settings-exp-levels">
                   {EXPERIENCE_LEVELS.map((lvl) => {
@@ -1196,7 +1235,7 @@ export function SettingsPage() {
               {/* Nationality + visa status */}
               <Section
                 title="Nationality & visa status"
-                subtitle="Lets the rating engine reason about whether you can legally work in a job's country and auto-reject listings that need sponsorship you don't have. Nationality and visa country/type also print on your generated CV and cover letter."
+                subtitle="Your answer to the sponsorship question below decides whether a job that says 'no sponsorship' is rejected. Everything else here is context and a note. Visa country and type also print on your generated CV."
               >
                 <div style={{ marginBottom: "var(--space-3)" }}>
                   <label className="label">Nationality</label>
@@ -1215,6 +1254,34 @@ export function SettingsPage() {
                     value={localPrefs.visa_status}
                     onChange={(e) => update({ visa_status: e.target.value })}
                   />
+                </div>
+                <div style={{ marginBottom: "var(--space-3)" }}>
+                  <label className="label">
+                    Can you work in {localPrefs.visa_country || "that country"} without sponsorship?
+                  </label>
+                  <div className="radio-row" role="radiogroup">
+                    {(
+                      [
+                        ["yes", "Yes"],
+                        ["no", "No"],
+                        ["complicated", "It's complicated"],
+                      ] as const
+                    ).map(([v, label]) => (
+                      <label key={v} className="radio-pill">
+                        <input
+                          type="radio"
+                          name="can_work_without_sponsorship"
+                          checked={(localPrefs.can_work_without_sponsorship || "") === v}
+                          onChange={() => update({ can_work_without_sponsorship: v })}
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="work-rights-help">
+                    Only "No" can reject a job, and only when the posting itself says it offers no
+                    sponsorship. Other answers just add a note to the rating.
+                  </p>
                 </div>
                 <div
                   style={{ display: "flex", gap: "var(--space-3)", marginBottom: "var(--space-2)" }}
@@ -1267,42 +1334,44 @@ export function SettingsPage() {
               </Section>
 
               {/* Work authorization */}
-              <Section
-                title="Visa exceptions & timing"
-                subtitle="Only for legal nuances your visa status above can't capture by itself, not a place to repeat it."
-              >
-                <input
-                  className="input"
-                  placeholder="e.g. Stamp 1G expires March 2027, need renewal before start date"
-                  value={localPrefs.work_authorization}
-                  onChange={(e) => update({ work_authorization: e.target.value })}
-                />
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: "var(--space-2)",
-                    marginTop: "var(--space-2)",
-                  }}
+              <MoreOptions label="Visa details">
+                <Section
+                  title="Visa exceptions & timing"
+                  subtitle="Only for legal nuances your visa status above can't capture by itself, not a place to repeat it."
                 >
-                  <Info
-                    size={13}
-                    style={{ color: "var(--text-muted)", flexShrink: 0, marginTop: 1 }}
+                  <input
+                    className="input"
+                    placeholder="e.g. Stamp 1G expires March 2027, need renewal before start date"
+                    value={localPrefs.work_authorization}
+                    onChange={(e) => update({ work_authorization: e.target.value })}
                   />
-                  <p
+                  <div
                     style={{
-                      fontSize: "var(--text-xs)",
-                      color: "var(--text-muted)",
-                      margin: 0,
-                      lineHeight: 1.5,
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: "var(--space-2)",
+                      marginTop: "var(--space-2)",
                     }}
                   >
-                    Most people leave this blank. Use it only for something with an expiry date or a
-                    contract-type restriction (e.g. "full-time only, can't contract") that your visa
-                    status above doesn't already say.
-                  </p>
-                </div>
-              </Section>
+                    <Info
+                      size={13}
+                      style={{ color: "var(--text-muted)", flexShrink: 0, marginTop: 1 }}
+                    />
+                    <p
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        color: "var(--text-muted)",
+                        margin: 0,
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      Most people leave this blank. Use it only for something with an expiry date or
+                      a contract-type restriction (e.g. "full-time only, can't contract") that your
+                      visa status above doesn't already say.
+                    </p>
+                  </div>
+                </Section>
+              </MoreOptions>
 
               {/* Locations */}
               <Section
@@ -1376,56 +1445,58 @@ export function SettingsPage() {
                 </div>
               </Section>
 
-              <Section
-                title="Company career boards"
-                subtitle="Optional. Paste Greenhouse / Lever / Ashby careers URLs (or greenhouse:stripe). Searched with Jooble + Indeed - free public feeds, no API key."
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    gap: "var(--space-2)",
-                    marginBottom: "var(--space-2)",
-                  }}
+              <MoreOptions label="Company career pages">
+                <Section
+                  title="Company career boards"
+                  subtitle="Optional. Paste Greenhouse / Lever / Ashby careers URLs (or greenhouse:stripe). Searched with Jooble + Indeed - free public feeds, no API key."
                 >
-                  {(localPrefs.ats_boards || []).map((b) => (
-                    <Tag
-                      key={b}
-                      label={b}
-                      onRemove={() =>
-                        update({
-                          ats_boards: (localPrefs.ats_boards || []).filter((x) => x !== b),
-                        })
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: "var(--space-2)",
+                      marginBottom: "var(--space-2)",
+                    }}
+                  >
+                    {(localPrefs.ats_boards || []).map((b) => (
+                      <Tag
+                        key={b}
+                        label={b}
+                        onRemove={() =>
+                          update({
+                            ats_boards: (localPrefs.ats_boards || []).filter((x) => x !== b),
+                          })
+                        }
+                      />
+                    ))}
+                  </div>
+                  <TagInput
+                    value={newAtsBoard}
+                    onChange={setNewAtsBoard}
+                    onAdd={() => {
+                      const v = newAtsBoard.trim();
+                      if (!v) return;
+                      if ((localPrefs.ats_boards || []).includes(v)) {
+                        setNewAtsBoard("");
+                        return;
                       }
-                    />
-                  ))}
-                </div>
-                <TagInput
-                  value={newAtsBoard}
-                  onChange={setNewAtsBoard}
-                  onAdd={() => {
-                    const v = newAtsBoard.trim();
-                    if (!v) return;
-                    if ((localPrefs.ats_boards || []).includes(v)) {
+                      if ((localPrefs.ats_boards || []).length >= 40) return;
+                      update({ ats_boards: [...(localPrefs.ats_boards || []), v] });
                       setNewAtsBoard("");
-                      return;
-                    }
-                    if ((localPrefs.ats_boards || []).length >= 40) return;
-                    update({ ats_boards: [...(localPrefs.ats_boards || []), v] });
-                    setNewAtsBoard("");
-                  }}
-                  placeholder="https://boards.greenhouse.io/stripe"
-                />
-                <p
-                  style={{
-                    fontSize: "var(--text-xs)",
-                    color: "var(--text-muted)",
-                    margin: "8px 0 0",
-                  }}
-                >
-                  Examples: boards.greenhouse.io/… · jobs.lever.co/… · jobs.ashbyhq.com/…
-                </p>
-              </Section>
+                    }}
+                    placeholder="https://boards.greenhouse.io/stripe"
+                  />
+                  <p
+                    style={{
+                      fontSize: "var(--text-xs)",
+                      color: "var(--text-muted)",
+                      margin: "8px 0 0",
+                    }}
+                  >
+                    Examples: boards.greenhouse.io/… · jobs.lever.co/… · jobs.ashbyhq.com/…
+                  </p>
+                </Section>
+              </MoreOptions>
 
               {/* Work mode */}
               <Section
@@ -1660,146 +1731,154 @@ export function SettingsPage() {
               </Section>
 
               {/* Skill overrides */}
-              <Section
-                title="Skill overrides"
-                subtitle="Skills you have that aren't on your CV. Injected into every rating call so the LLM stops flagging them as gaps."
-              >
-                {overrides.length > 0 && (
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "var(--space-2)",
-                      marginBottom: "var(--space-4)",
-                    }}
-                  >
-                    {overrides.map((o) => (
-                      <div
-                        key={o.skill}
+              <MoreOptions label="Skills not on your CV">
+                <Section
+                  title="Skill overrides"
+                  subtitle="Skills you have that are not on your CV. We count them when scoring jobs, so they stop showing as gaps."
+                >
+                  {overrides.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "var(--space-2)",
+                        marginBottom: "var(--space-4)",
+                      }}
+                    >
+                      {overrides.map((o) => (
+                        <div
+                          key={o.skill}
+                          style={{
+                            display: "flex",
+                            alignItems: "flex-start",
+                            gap: "var(--space-3)",
+                            background: "var(--purple-bg)",
+                            borderRadius: "var(--radius-sm)",
+                            padding: "10px 12px",
+                            border: "1px solid var(--border)",
+                          }}
+                        >
+                          <Brain
+                            size={13}
+                            style={{
+                              color: "var(--purple)",
+                              flexShrink: 0,
+                              marginTop: 1,
+                            }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontSize: "var(--text-xs)",
+                                fontWeight: 600,
+                                color: "var(--purple)",
+                                marginBottom: 2,
+                              }}
+                            >
+                              {o.skill}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: "var(--text-xs)",
+                                color: "var(--text-secondary)",
+                                lineHeight: 1.5,
+                              }}
+                            >
+                              {o.context}
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => deleteOverrideMutation.mutate(o.skill)}
+                            style={{
+                              background: "none",
+                              border: "none",
+                              cursor: "pointer",
+                              color: "var(--text-muted)",
+                              display: "flex",
+                              padding: 2,
+                              flexShrink: 0,
+                            }}
+                            title="Remove override"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {!addingOverride ? (
+                    <button
+                      onClick={() => setAddingOverride(true)}
+                      className="btn btn-ghost"
+                      style={{ fontSize: "var(--text-xs)" }}
+                    >
+                      <Plus size={13} /> Add skill override
+                    </button>
+                  ) : (
+                    <div
+                      style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}
+                    >
+                      <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                        <input
+                          className="input"
+                          placeholder="Skill (e.g. plotly)"
+                          value={newOverrideSkill}
+                          onChange={(e) => setNewOverrideSkill(e.target.value)}
+                          style={{ maxWidth: 160 }}
+                          autoFocus
+                        />
+                        <input
+                          className="input"
+                          placeholder="Your experience with it..."
+                          value={newOverrideContext}
+                          onChange={(e) => setNewOverrideContext(e.target.value)}
+                          onKeyDown={(e) =>
+                            e.key === "Enter" &&
+                            newOverrideSkill &&
+                            newOverrideContext &&
+                            addOverrideMutation.mutate()
+                          }
+                        />
+                      </div>
+                      <p
                         style={{
-                          display: "flex",
-                          alignItems: "flex-start",
-                          gap: "var(--space-3)",
-                          background: "var(--purple-bg)",
-                          borderRadius: "var(--radius-sm)",
-                          padding: "10px 12px",
-                          border: "1px solid var(--border)",
+                          fontSize: "var(--text-xs)",
+                          color: "var(--text-muted)",
+                          margin: 0,
                         }}
                       >
-                        <Brain
-                          size={13}
-                          style={{
-                            color: "var(--purple)",
-                            flexShrink: 0,
-                            marginTop: 1,
-                          }}
-                        />
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div
-                            style={{
-                              fontSize: "var(--text-xs)",
-                              fontWeight: 600,
-                              color: "var(--purple)",
-                              marginBottom: 2,
-                            }}
-                          >
-                            {o.skill}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: "var(--text-xs)",
-                              color: "var(--text-secondary)",
-                              lineHeight: 1.5,
-                            }}
-                          >
-                            {o.context}
-                          </div>
-                        </div>
+                        e.g. "plotly" → "used in BEng for ML model visualisation across 3 projects"
+                      </p>
+                      <div style={{ display: "flex", gap: "var(--space-2)" }}>
                         <button
-                          onClick={() => deleteOverrideMutation.mutate(o.skill)}
-                          style={{
-                            background: "none",
-                            border: "none",
-                            cursor: "pointer",
-                            color: "var(--text-muted)",
-                            display: "flex",
-                            padding: 2,
-                            flexShrink: 0,
-                          }}
-                          title="Remove override"
+                          onClick={() => addOverrideMutation.mutate()}
+                          disabled={
+                            !newOverrideSkill.trim() ||
+                            !newOverrideContext.trim() ||
+                            addOverrideMutation.isPending
+                          }
+                          className="btn btn-primary"
+                          style={{ fontSize: "var(--text-xs)" }}
                         >
-                          <Trash2 size={13} />
+                          {addOverrideMutation.isPending ? "Saving..." : "Save override"}
+                        </button>
+                        <button
+                          onClick={() => {
+                            setAddingOverride(false);
+                            setNewOverrideSkill("");
+                            setNewOverrideContext("");
+                          }}
+                          className="btn btn-ghost"
+                          style={{ fontSize: "var(--text-xs)" }}
+                        >
+                          Cancel
                         </button>
                       </div>
-                    ))}
-                  </div>
-                )}
-
-                {!addingOverride ? (
-                  <button
-                    onClick={() => setAddingOverride(true)}
-                    className="btn btn-ghost"
-                    style={{ fontSize: "var(--text-xs)" }}
-                  >
-                    <Plus size={13} /> Add skill override
-                  </button>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
-                    <div style={{ display: "flex", gap: "var(--space-2)" }}>
-                      <input
-                        className="input"
-                        placeholder="Skill (e.g. plotly)"
-                        value={newOverrideSkill}
-                        onChange={(e) => setNewOverrideSkill(e.target.value)}
-                        style={{ maxWidth: 160 }}
-                        autoFocus
-                      />
-                      <input
-                        className="input"
-                        placeholder="Your experience with it..."
-                        value={newOverrideContext}
-                        onChange={(e) => setNewOverrideContext(e.target.value)}
-                        onKeyDown={(e) =>
-                          e.key === "Enter" &&
-                          newOverrideSkill &&
-                          newOverrideContext &&
-                          addOverrideMutation.mutate()
-                        }
-                      />
                     </div>
-                    <p
-                      style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", margin: 0 }}
-                    >
-                      e.g. "plotly" → "used in BEng for ML model visualisation across 3 projects"
-                    </p>
-                    <div style={{ display: "flex", gap: "var(--space-2)" }}>
-                      <button
-                        onClick={() => addOverrideMutation.mutate()}
-                        disabled={
-                          !newOverrideSkill.trim() ||
-                          !newOverrideContext.trim() ||
-                          addOverrideMutation.isPending
-                        }
-                        className="btn btn-primary"
-                        style={{ fontSize: "var(--text-xs)" }}
-                      >
-                        {addOverrideMutation.isPending ? "Saving..." : "Save override"}
-                      </button>
-                      <button
-                        onClick={() => {
-                          setAddingOverride(false);
-                          setNewOverrideSkill("");
-                          setNewOverrideContext("");
-                        }}
-                        className="btn btn-ghost"
-                        style={{ fontSize: "var(--text-xs)" }}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </Section>
+                  )}
+                </Section>
+              </MoreOptions>
             </SectionGroup>
 
             <SectionGroup id="notifications" icon={Bell} label="Notifications">
@@ -1848,8 +1927,7 @@ export function SettingsPage() {
                         lineHeight: 1.5,
                       }}
                     >
-                      Requires SMTP on the server. Lists your top matches with scores and links.
-                      Disable anytime here.
+                      Lists your top matches with scores and links. Disable anytime here.
                     </span>
                   </span>
                 </label>
@@ -2027,6 +2105,27 @@ export function SettingsPage() {
                   </p>
                 </div>
               </Section>
+              <Section
+                title="Two-step sign-in"
+                subtitle="Ask for a 6-digit code from an authenticator app after your password."
+              >
+                <MfaCard />
+              </Section>
+            </SectionGroup>
+
+            <SectionGroup id="help" icon={MessageSquare} label="Help">
+              <Section
+                title="Contact us"
+                subtitle="Report a problem, ask a question, or ask for more credits. We reply to your account email."
+              >
+                <SupportForm />
+              </Section>
+              <Section
+                title="Email preferences"
+                subtitle="Choose what we may send you besides account and service notices."
+              >
+                <MarketingToggle />
+              </Section>
             </SectionGroup>
 
             <SectionGroup id="data" icon={DatabaseZap} label="Data & privacy">
@@ -2035,7 +2134,9 @@ export function SettingsPage() {
                 summary={dataSummary}
                 onExport={handleExportData}
                 onDeleteCv={() => {
-                  if (window.confirm("Delete your CV from JobRadar? You can upload again later.")) {
+                  if (
+                    window.confirm(`Delete your CV from ${APP_NAME}? You can upload again later.`)
+                  ) {
                     deleteCvMutation.mutate();
                   }
                 }}
@@ -2319,11 +2420,14 @@ function AiModelPicker({
                     key={m.id}
                     active={currentProvider === m.provider && currentModel === m.model}
                     label={m.label}
-                    hint={
-                      m.cost_multiplier > 1
-                        ? `uses ${m.cost_multiplier}x quota`
-                        : "standard quota use"
-                    }
+                    hint={[
+                      m.est_credits != null
+                        ? `about ${m.est_credits} credits per ${purpose === "apply_pack" ? "CV pack" : "rating"}`
+                        : "",
+                      m.data_note || "",
+                    ]
+                      .filter(Boolean)
+                      .join(". ")}
                     onClick={() => handleSelect(`${m.provider}::${m.model}`)}
                   />
                 ))}
@@ -2988,6 +3092,87 @@ function DataPrivacySection({
   );
 }
 
+// Technical settings most people never need: collapsed until opened.
+function TemplatePicker({
+  selected,
+  onSelect,
+}: {
+  selected: string;
+  onSelect: (id: string) => void;
+}) {
+  const { data } = useQuery({ queryKey: ["cv-templates"], queryFn: userApi.getCvTemplates });
+  const [shown, setShown] = useState(selected);
+  const { data: prev, isFetching } = useQuery({
+    queryKey: ["cv-preview", shown],
+    queryFn: () => userApi.getCvPreview(shown),
+    staleTime: 5 * 60_000,
+  });
+  const templates = data?.templates ?? [];
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+        {templates.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`btn ${shown === t.id ? "btn-primary" : "btn-secondary"}`}
+            title={t.blurb}
+            onClick={() => setShown(t.id)}
+          >
+            <FileText size={14} /> {t.label}
+            {selected === t.id ? " (in use)" : ""}
+          </button>
+        ))}
+      </div>
+      <p style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginBottom: 8 }}>
+        {templates.find((t) => t.id === shown)?.blurb} Single column, real text, standard headings:
+        readable by applicant tracking systems.
+        {prev?.sample ? " Preview uses sample data until you upload a CV." : ""}
+      </p>
+      <div
+        style={{
+          border: "1px solid var(--border)",
+          borderRadius: "var(--radius-md)",
+          background: "#fff",
+          minHeight: 160,
+          opacity: isFetching ? 0.5 : 1,
+        }}
+      >
+        {prev && (
+          <img
+            src={prev.url}
+            alt={`${shown} CV preview`}
+            style={{ width: "100%", display: "block" }}
+          />
+        )}
+      </div>
+      <button
+        type="button"
+        className="btn btn-primary"
+        style={{ marginTop: 10 }}
+        disabled={selected === shown}
+        onClick={() => onSelect(shown)}
+      >
+        {selected === shown ? "Using this template" : "Use this template"}
+      </button>
+      {data?.has_custom && (
+        <p style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: 8 }}>
+          Your own template ({data.custom_name || "custom"}) is saved and overrides these.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function MoreOptions({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <details className="settings-more">
+      <summary>More options: {label}</summary>
+      <div className="settings-more-body">{children}</div>
+    </details>
+  );
+}
+
 function LatexTemplateSection() {
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -3017,7 +3202,7 @@ function LatexTemplateSection() {
   return (
     <Section
       title="Your LaTeX template"
-      subtitle="Bring your own .tex. Apply-pack fills the placeholders from your MASTER CV. Download the sample first."
+      subtitle="Bring your own .tex. We fill the placeholders from your CV. Download the sample first."
     >
       <p
         style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 12, lineHeight: 1.5 }}

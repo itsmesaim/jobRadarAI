@@ -28,6 +28,9 @@ dependencies = [
     "faiss-cpu>=1.9.0",
     "apscheduler>=3.11.2",
     "langgraph>=1.2.5",
+    "pyotp>=2.12.4",
+    "cryptography>=51.0.1",
+    "segno>=1.6.6",
 ]
 
 [tool.uv]
@@ -35,5 +38,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.8.0",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

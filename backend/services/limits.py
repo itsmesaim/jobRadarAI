@@ -8,6 +8,7 @@ Freemium limits + usage tracking.
   usage.ai_daily, usage.ai_month
 """
 
+import re
 from datetime import datetime, timezone, timedelta
 from bson import ObjectId
 from pymongo import ReturnDocument
@@ -50,15 +51,29 @@ def _has_unlimited_access(user: dict) -> bool:
     return False
 
 
-def _get_token_limits(user: dict) -> tuple[int, int]:
+async def _free_units() -> tuple[int, int]:
+    """The admin-set free tier in quota units (falls back to config if the DB cannot be read)."""
+    try:
+        from services import ai_credits
+
+        t = await ai_credits.get_free_tier()
+        return t["daily_units"], t["monthly_units"]
+    except Exception:
+        return settings.free_daily_token_limit, settings.free_monthly_token_limit
+
+
+def _get_token_limits(
+    user: dict, free: tuple[int, int] | None = None
+) -> tuple[int, int]:
     """Return (daily_limit, monthly_limit). 0 means unlimited."""
-    overrides = user.get("admin_overrides", {})
+    overrides = (user or {}).get("admin_overrides", {})
     daily = overrides.get("daily_token_limit")
     monthly = overrides.get("monthly_token_limit")
+    free = free or (settings.free_daily_token_limit, settings.free_monthly_token_limit)
     if daily is None:
-        daily = settings.free_daily_token_limit
+        daily = free[0]
     if monthly is None:
-        monthly = settings.free_monthly_token_limit
+        monthly = free[1]
     return int(daily or 0), int(monthly or 0)
 
 
@@ -70,12 +85,180 @@ def _effective_monthly_tokens(usage: dict) -> int:
     return int(ai_month.get("total_tokens", 0) or 0)
 
 
+def to_credits(tokens: int | None) -> int:
+    """Tokens shown to people as credits (1 credit = settings.credit_tokens)."""
+    return int((tokens or 0) // max(1, settings.credit_tokens))
+
+
 def ai_token_limit_message(kind: str, limit: int) -> str:
-    period = "day" if kind == "daily" else "month"
+    when = "today. They reset at midnight" if kind == "daily" else "this month"
     return (
-        f"AI token limit reached ({limit:,} tokens/{period}). "
-        "Contact us for more access."
+        f"You have used all your AI credits {when} "
+        f"({to_credits(limit):,} credit{'' if to_credits(limit) == 1 else 's'}). Contact us for more."
     )
+
+
+async def _pack_estimate_credits(user: dict) -> int | None:
+    """Credits one pack is expected to use on THIS user's model at its real price.
+    None when no estimate exists (the callers then use the old fixed figures)."""
+    try:
+        from services import ai_credits
+        from services.ai_models import chosen_model
+
+        provider, model = await chosen_model(user, "apply_pack")
+        est = await ai_credits.estimate_credits("pack", provider, model)
+        if est:
+            return est["credits"]
+    except Exception:
+        pass
+    return None
+
+
+async def pack_cost_note(user: dict) -> str:
+    """Plain-words cost of a tailored CV with what the user really has left."""
+    if _has_unlimited_access(user):
+        return "This is free for you."
+    if not settings.credits_only:
+        left = await get_remaining_apply_packs(user)
+        return f"This uses 1 of your CV packs. You have {left} left today."
+    typical = await _pack_estimate_credits(user) or to_credits(
+        settings.apply_pack_typical_tokens
+    )
+    quota = await get_ai_token_quota(user)
+    left = [
+        r
+        for r in (quota["daily_tokens_remaining"], quota["monthly_tokens_remaining"])
+        if r is not None
+    ]
+    if not left:
+        return f"This uses about {typical} of your AI credits."
+    have = min(left) + quota.get("topup_tokens_remaining", 0)
+    return (
+        f"This uses about {typical} of your AI credits. "
+        f"You have {to_credits(have):,} left."
+    )
+
+
+async def revise_rounds_allowed(user: dict) -> int:
+    """How many revise passes a pack may use. At least 1 (the first fix is the point of
+    the ATS check); each extra round costs about a third of a pack, so it is only
+    allowed when the user has that much left on top of the pack itself."""
+    cap = max(1, settings.apply_pack_max_revise_rounds)
+    if cap == 1 or _has_unlimited_access(user) or not settings.credits_only:
+        return cap
+    quota = await get_ai_token_quota(user)
+    left = [
+        r
+        for r in (quota["daily_tokens_remaining"], quota["monthly_tokens_remaining"])
+        if r is not None
+    ]
+    if not left:
+        return cap
+    have = min(left) + quota.get("topup_tokens_remaining", 0)
+    est = await _pack_estimate_credits(user)
+    pack = est * settings.credit_tokens if est else settings.apply_pack_typical_tokens
+    per_round = max(1, int(pack * 0.35))
+    return max(1, min(cap, 1 + max(0, have - pack) // per_round))
+
+
+async def check_apply_pack_credits(user: dict) -> tuple[bool, str]:
+    """A tailored CV needs room to finish. Peek at what is left before starting."""
+    if _has_unlimited_access(user):
+        return True, ""
+    quota = await get_ai_token_quota(user)
+    left = [
+        r
+        for r in (quota["daily_tokens_remaining"], quota["monthly_tokens_remaining"])
+        if r is not None
+    ]
+    have = (min(left) if left else 0) + quota.get("topup_tokens_remaining", 0)
+    est = await _pack_estimate_credits(user)
+    # Room to finish: the estimate for this user's model (a pro model needs more than a cheap one).
+    need = (
+        est * settings.credit_tokens if est else max(settings.apply_pack_min_tokens, 0)
+    )
+    if left and have < need:
+        return False, (
+            f"A tailored CV and cover letter needs about "
+            f"{to_credits(need)} credits and you have "
+            f"{to_credits(have)} left. Credits reset at midnight, or contact us for more."
+        )
+    return True, ""
+
+
+def topup_remaining(user: dict) -> int:
+    """Tokens left on a bought/granted top-up (lifetime or until expires_at)."""
+    top = (user or {}).get("credits_topup") or {}
+    exp = top.get("expires_at")
+    if exp:
+        try:
+            if datetime.now(timezone.utc) >= datetime.fromisoformat(
+                str(exp).replace("Z", "+00:00")
+            ):
+                return 0
+        except ValueError:
+            return 0
+    return max(0, int(top.get("tokens", 0) or 0) - int(top.get("used", 0) or 0))
+
+
+def topup_charge(
+    user: dict, tokens: int, free_units: tuple[int, int] | None = None
+) -> int:
+    """How many of `tokens` this call must be charged to the top-up: only the part
+    the free daily/monthly allowance cannot cover."""
+    left = topup_remaining(user)
+    if left <= 0 or tokens <= 0:
+        return 0
+    usage = (user or {}).get("usage", {})
+    daily_limit, monthly_limit = _get_token_limits(user, free_units)
+    free = []
+    if daily_limit > 0:
+        free.append(
+            daily_limit - int(usage.get("ai_daily", {}).get("total_tokens", 0) or 0)
+        )
+    if monthly_limit > 0:
+        free.append(monthly_limit - _effective_monthly_tokens(usage))
+    free_left = (
+        max(0, min(free)) if free else tokens
+    )  # no cap at all: nothing to top up
+    return min(left, max(0, tokens - free_left))
+
+
+async def add_topup(user_id: str, tokens: int, months: int | None = None) -> dict:
+    """Admin recharge. months=None is lifetime; otherwise valid for N x 30 days
+    (extends an existing expiry, never shortens it)."""
+    if tokens <= 0:
+        raise ValueError("Credits must be positive.")
+    db = get_database()
+    user = await db.users.find_one({"_id": ObjectId(user_id)}, {"credits_topup": 1})
+    top = (user or {}).get("credits_topup") or {}
+    expires = None
+    if months:
+        base = datetime.now(timezone.utc)
+        old = top.get("expires_at")
+        live = topup_remaining(user) > 0
+        if live and not old:
+            base = None  # a lifetime balance stays lifetime
+        elif old and live:
+            try:
+                base = max(
+                    base, datetime.fromisoformat(str(old).replace("Z", "+00:00"))
+                )
+            except ValueError:
+                pass
+        expires = (
+            None if base is None else (base + timedelta(days=30 * months)).isoformat()
+        )
+    elif topup_remaining(user) > 0 and top.get("expires_at"):
+        expires = None  # lifetime grant removes the expiry
+    await db.users.update_one(
+        {"_id": ObjectId(user_id)},
+        {
+            "$inc": {"credits_topup.tokens": tokens},
+            "$set": {"credits_topup.expires_at": expires},
+        },
+    )
+    return await get_user_usage(user_id)
 
 
 async def check_ai_token_quota(user: dict) -> tuple[bool, str]:
@@ -93,8 +276,10 @@ async def check_ai_token_quota(user: dict) -> tuple[bool, str]:
     usage = user.get("usage", {})
     daily_used = int(usage.get("ai_daily", {}).get("total_tokens", 0) or 0)
     monthly_used = _effective_monthly_tokens(usage)
-    daily_limit, monthly_limit = _get_token_limits(user)
+    daily_limit, monthly_limit = _get_token_limits(user, await _free_units())
 
+    if topup_remaining(user) > 0:
+        return True, ""  # free allowance spent, but they have recharged credits
     if daily_limit > 0 and daily_used >= daily_limit:
         return False, ai_token_limit_message("daily", daily_limit)
     if monthly_limit > 0 and monthly_used >= monthly_limit:
@@ -121,10 +306,12 @@ async def get_ai_token_quota(user: dict) -> dict:
             "monthly_token_limit": 0,
             "daily_tokens_remaining": None,
             "monthly_tokens_remaining": None,
+            "topup_tokens_remaining": 0,
+            "topup_expires_at": None,
             "unlimited": True,
         }
 
-    daily_limit, monthly_limit = _get_token_limits(user or {})
+    daily_limit, monthly_limit = _get_token_limits(user or {}, await _free_units())
     daily_remaining = None if daily_limit == 0 else max(0, daily_limit - daily_used)
     monthly_remaining = (
         None if monthly_limit == 0 else max(0, monthly_limit - monthly_used)
@@ -137,6 +324,8 @@ async def get_ai_token_quota(user: dict) -> dict:
         "monthly_token_limit": monthly_limit,
         "daily_tokens_remaining": daily_remaining,
         "monthly_tokens_remaining": monthly_remaining,
+        "topup_tokens_remaining": topup_remaining(user or {}),
+        "topup_expires_at": ((user or {}).get("credits_topup") or {}).get("expires_at"),
         "unlimited": False,
     }
 
@@ -160,14 +349,25 @@ async def _reset_if_new_day(user: dict) -> dict:
             last_reset = last_reset.astimezone(timezone.utc)
 
     if last_reset is None or last_reset < today:
-        await db.users.update_one(
-            {"_id": ObjectId(user["_id"])},
+        # Conditional reset: only while last_reset is still before today (or
+        # missing / not a date). Parallel first-of-day requests all read the
+        # old last_reset; without this guard a late one re-zeroed counters
+        # that earlier ones had already reserved (5 of 6 got through, limit 3).
+        res = await db.users.update_one(
+            {
+                "_id": ObjectId(user["_id"]),
+                "$or": [
+                    {"usage.last_reset": {"$not": {"$type": "date"}}},
+                    {"usage.last_reset": {"$lt": today}},
+                ],
+            },
             {
                 "$set": {
                     "usage.searches": 0,
                     "usage.ratings": 0,
                     "usage.cv_uploads": 0,
                     "usage.apply_packs": 0,
+                    "usage.chat_messages": 0,
                     "usage.reminder_emails": 0,
                     "usage.last_reset": today,
                     "usage.ai_daily": {
@@ -182,10 +382,14 @@ async def _reset_if_new_day(user: dict) -> dict:
                 }
             },
         )
+        if res.matched_count == 0:
+            # Another request already reset today and may have taken slots.
+            return await _get_fresh_user(str(user["_id"]))
         user.setdefault("usage", {})["searches"] = 0
         user["usage"]["ratings"] = 0
         user["usage"]["cv_uploads"] = 0
         user["usage"]["apply_packs"] = 0
+        user["usage"]["chat_messages"] = 0
         user["usage"]["reminder_emails"] = 0
         user["usage"]["last_reset"] = today
         user["usage"]["ai_daily"] = {
@@ -198,6 +402,28 @@ async def _reset_if_new_day(user: dict) -> dict:
             "estimated_cost_usd": 0.0,
         }
     return user
+
+
+async def _reserve_slot(user_id, field: str, limit: int) -> int | None:
+    """Atomically +1 a daily counter only while it is under limit. Returns the new
+    count, or None when full. One guarded update, so parallel clicks (double-click,
+    two tabs) can't all pass a separate read-then-$inc check."""
+    db = get_database()
+    doc = await db.users.find_one_and_update(
+        {
+            "_id": ObjectId(user_id),
+            "$or": [{field: {"$exists": False}}, {field: {"$lt": limit}}],
+        },
+        {"$inc": {field: 1}},
+        return_document=ReturnDocument.AFTER,
+        projection={field: 1},
+    )
+    if not doc:
+        return None
+    value = doc
+    for part in field.split("."):
+        value = value.get(part, {})
+    return int(value or 0)
 
 
 async def check_and_increment_search(user: dict) -> tuple[bool, str, int]:
@@ -228,13 +454,22 @@ async def check_and_increment_search(user: dict) -> tuple[bool, str, int]:
             0,
         )
 
-    # Increment
-    db = get_database()
-    await db.users.update_one(
-        {"_id": ObjectId(user["_id"])}, {"$inc": {"usage.searches": 1}}
-    )
-    remaining = limit - (current + 1)
-    return True, "", remaining
+    used = await _reserve_slot(user["_id"], "usage.searches", limit)
+    if used is None:
+        return (
+            False,
+            f"Free search limit reached ({limit}/day). Contact us for more access.",
+            0,
+        )
+    return True, "", limit - used
+
+
+# Mirrors services.rating (RATING_IN_PROGRESS, _NON_BILLABLE_VERDICT_PREFIXES);
+# rating imports this module, so they cannot be imported here.
+RATING_IN_PROGRESS = "__rating_in_progress__"
+_NON_BILLABLE_VERDICT = re.compile(
+    r"^(Rating failed|No CV uploaded|JD text too short|Hard filter:)"
+)
 
 
 def rating_limit_message(limit: int) -> str:
@@ -248,7 +483,15 @@ async def count_ratings_today(user: dict) -> int:
     user_id = str(user.get("_id", ""))
     today = user_day_start_utc(user)
     return await db.jobs.count_documents(
-        {f"ratings.{user_id}.rated_at": {"$gte": today}}
+        {
+            f"ratings.{user_id}.rated_at": {"$gte": today},
+            # In-flight placeholders and refunded failures carry rated_at too;
+            # counting them made a batch of 5 look like 10 used.
+            f"ratings.{user_id}.verdict": {
+                "$ne": RATING_IN_PROGRESS,
+                "$not": _NON_BILLABLE_VERDICT,
+            },
+        }
     )
 
 
@@ -256,7 +499,8 @@ async def _sync_ratings_counter(user_id: str, actual: int) -> None:
     db = get_database()
     await db.users.update_one(
         {"_id": ObjectId(user_id)},
-        {"$set": {"usage.ratings": actual}},
+        # $max, not $set: never lower a counter parallel requests already raised.
+        {"$max": {"usage.ratings": actual}},
     )
 
 
@@ -276,7 +520,7 @@ async def get_remaining_ratings(user: dict) -> int:
     user_id = str(user.get("_id", ""))
     if user_id:
         user = await _get_fresh_user(user_id)
-    if _has_unlimited_access(user):
+    if _has_unlimited_access(user) or settings.credits_only:
         return 9999
 
     user = await _reset_if_new_day(user)
@@ -300,6 +544,8 @@ async def check_and_increment_rating(
     token_ok, token_msg = await check_ai_token_quota(user)
     if not token_ok:
         return False, token_msg, 0
+    if settings.credits_only:
+        return True, "", -1
 
     user_id = str(user.get("_id", ""))
     if user_id:
@@ -353,7 +599,7 @@ def apply_pack_limit_message(limit: int) -> str:
 
 
 async def get_remaining_apply_packs(user: dict) -> int:
-    if _has_unlimited_access(user):
+    if _has_unlimited_access(user) or settings.credits_only:
         return 9999
     user_id = str(user.get("_id", ""))
     if user_id:
@@ -375,6 +621,9 @@ async def check_and_increment_apply_pack(user: dict) -> tuple[bool, str, int]:
     token_ok, token_msg = await check_ai_token_quota(user)
     if not token_ok:
         return False, token_msg, 0
+    if settings.credits_only:
+        ok, msg = await check_apply_pack_credits(user)
+        return (True, "", -1) if ok else (False, msg, 0)
 
     user_id = str(user.get("_id", ""))
     if user_id:
@@ -391,17 +640,15 @@ async def check_and_increment_apply_pack(user: dict) -> tuple[bool, str, int]:
     if current >= limit:
         return False, apply_pack_limit_message(limit), 0
 
-    db = get_database()
-    await db.users.update_one(
-        {"_id": ObjectId(user["_id"])}, {"$inc": {"usage.apply_packs": 1}}
-    )
-    remaining = limit - (current + 1)
-    return True, "", remaining
+    used = await _reserve_slot(user["_id"], "usage.apply_packs", limit)
+    if used is None:
+        return False, apply_pack_limit_message(limit), 0
+    return True, "", limit - used
 
 
 async def refund_apply_pack(user_id: str) -> None:
     """Refund quota if generation failed after increment."""
-    if not user_id:
+    if not user_id or settings.credits_only:
         return
     db = get_database()
     user = await db.users.find_one({"_id": ObjectId(user_id)}, {"usage.apply_packs": 1})
@@ -413,9 +660,105 @@ async def refund_apply_pack(user_id: str) -> None:
         )
 
 
+def chat_limit_message(limit: int) -> str:
+    return f"Daily job chat limit reached ({limit} AI replies/day). It resets tomorrow."
+
+
+async def check_and_increment_chat(user: dict) -> tuple[bool, str]:
+    """Reserve one AI chat reply for today. Refund with refund_chat on failure."""
+    if _has_unlimited_access(user):
+        return True, ""
+    token_ok, token_msg = await check_ai_token_quota(user)
+    if not token_ok:
+        return False, token_msg
+    if settings.credits_only:
+        return True, ""
+    user_id = str(user.get("_id", ""))
+    fresh = await _get_fresh_user(user_id) if user_id else None
+    if not fresh:
+        return True, ""
+    user = await _reset_if_new_day(fresh)
+    overrides = user.get("admin_overrides", {})
+    limit = int(
+        overrides.get("chat_message_limit", settings.free_chat_message_limit) or 0
+    )
+    if limit <= 0:
+        return True, ""  # 0 = no message cap; the token cap still applies
+    if await _reserve_slot(user["_id"], "usage.chat_messages", limit) is None:
+        return False, chat_limit_message(limit)
+    return True, ""
+
+
+CRAWL_STALE_SECONDS = (
+    600  # a crawl that never released its lock is forgotten after 10 min
+)
+
+
+async def claim_task(user_id: str, name: str, stale_seconds: int) -> bool:
+    """Atomically mark one background job as running for this user. False means
+    one is already running (survives refreshes, other tabs and other workers)."""
+    now = datetime.now(timezone.utc)
+    field = f"tasks.{name}"
+    got = await get_database().users.find_one_and_update(
+        {
+            "_id": ObjectId(user_id),
+            "$or": [
+                {field: {"$exists": False}},
+                {field: None},
+                {field: {"$lt": now - timedelta(seconds=stale_seconds)}},
+            ],
+        },
+        {"$set": {field: now}},
+    )
+    return got is not None
+
+
+async def release_task(user_id: str, name: str) -> None:
+    await get_database().users.update_one(
+        {"_id": ObjectId(user_id)}, {"$unset": {f"tasks.{name}": ""}}
+    )
+
+
+def task_running(user: dict, name: str, stale_seconds: int) -> bool:
+    started = ((user or {}).get("tasks") or {}).get(name)
+    if not started:
+        return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - started).total_seconds() < stale_seconds
+
+
+async def refund_search(user_id: str) -> None:
+    """A search that crashed must not cost one of the day's searches."""
+    if not user_id:
+        return
+    await get_database().users.update_one(
+        {"_id": ObjectId(user_id), "usage.searches": {"$gt": 0}},
+        {"$inc": {"usage.searches": -1}},
+    )
+
+
+async def _refund_slot(user_id: str, field: str) -> None:
+    """Give back one daily slot whose AI call failed (never below zero)."""
+    if not user_id or settings.credits_only:
+        return
+    await get_database().users.update_one(
+        {"_id": ObjectId(user_id), field: {"$gt": 0}}, {"$inc": {field: -1}}
+    )
+
+
+async def refund_chat(user_id: str) -> None:
+    await _refund_slot(user_id, "usage.chat_messages")
+
+
+async def refund_cv_upload(user_id: str) -> None:
+    """A parse that failed (bad file, provider down) must not cost an upload."""
+    await _refund_slot(user_id, "usage.cv_uploads")
+
+
 async def refund_rating(user_id: str, count: int = 1) -> None:
     """Undo a rating quota increment when a reserved slot did not produce a billable rating."""
-    if not user_id or count <= 0:
+    if not user_id or count <= 0 or settings.credits_only:
         return
     db = get_database()
     user = await db.users.find_one({"_id": ObjectId(user_id)}, {"usage.ratings": 1})
@@ -446,11 +789,34 @@ async def get_user_usage(user_id: str) -> dict:
         "searches_used": usage.get("searches", 0),
         "ratings_used": ratings_used,
         "search_limit": overrides.get("search_limit", settings.free_search_limit),
-        "rating_limit": overrides.get("rating_limit", settings.free_rating_limit),
-        "apply_packs_used": usage.get("apply_packs", 0),
-        "apply_pack_limit": overrides.get(
-            "apply_pack_limit", settings.free_apply_pack_limit
+        "rating_limit": (
+            9999
+            if settings.credits_only
+            else overrides.get("rating_limit", settings.free_rating_limit)
         ),
+        "apply_packs_used": usage.get("apply_packs", 0),
+        "apply_pack_limit": (
+            9999
+            if settings.credits_only
+            else overrides.get("apply_pack_limit", settings.free_apply_pack_limit)
+        ),
+        "credits_only": settings.credits_only,
+        "credit_tokens": settings.credit_tokens,
+        "daily_credits_used": to_credits(token_quota["daily_tokens_used"]),
+        "daily_credits_limit": to_credits(token_quota["daily_token_limit"]),
+        "daily_credits_remaining": (
+            None
+            if token_quota["daily_tokens_remaining"] is None
+            else to_credits(token_quota["daily_tokens_remaining"])
+        ),
+        "monthly_credits_remaining": (
+            None
+            if token_quota["monthly_tokens_remaining"] is None
+            else to_credits(token_quota["monthly_tokens_remaining"])
+        ),
+        "apply_pack_min_credits": to_credits(settings.apply_pack_min_tokens),
+        "topup_credits_remaining": to_credits(token_quota["topup_tokens_remaining"]),
+        "topup_expires_at": token_quota["topup_expires_at"],
         "full_access": bool(overrides.get("full_access")) or _is_admin(user),
         "full_access_until": overrides.get("full_access_until"),
         "is_admin": _is_admin(user),
@@ -525,8 +891,8 @@ async def admin_update_user_limits(
 
 async def check_and_increment_cv_upload(user: dict) -> tuple[bool, str]:
     """Prevent CV upload spam - each upload triggers an LLM parse. Returns (allowed, message)."""
-    if _has_unlimited_access(user):
-        return True, ""
+    if _has_unlimited_access(user) or settings.credits_only:
+        return True, ""  # credits mode: the parse is paid for from the AI allowance
 
     user_id = str(user.get("_id", ""))
     if user_id:
@@ -542,10 +908,8 @@ async def check_and_increment_cv_upload(user: dict) -> tuple[bool, str]:
             f"CV upload limit reached ({limit}/day). Try again tomorrow.",
         )
 
-    db = get_database()
-    await db.users.update_one(
-        {"_id": ObjectId(user["_id"])}, {"$inc": {"usage.cv_uploads": 1}}
-    )
+    if await _reserve_slot(user["_id"], "usage.cv_uploads", limit) is None:
+        return False, f"CV upload limit reached ({limit}/day). Try again tomorrow."
     return True, ""
 
 

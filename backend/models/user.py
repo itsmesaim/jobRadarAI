@@ -28,6 +28,8 @@ class UserPublic(BaseModel):
     created_at: datetime
     isAdmin: bool = False
     adminBasePath: str | None = None  # only sent to admins
+    mfaEnabled: bool = False
+    mfaRequired: bool = False  # admins must have it
     usage: dict | None = None  # full usage for admin self-view
 
     class Config:
@@ -35,7 +37,11 @@ class UserPublic(BaseModel):
 
 
 class Token(BaseModel):
-    access_token: str
+    access_token: str = ""
+    mfa_required: bool = (
+        False  # password was right; send the code with mfa_token to /auth/mfa/verify
+    )
+    mfa_token: str | None = None
     token_type: str = "bearer"
 
 

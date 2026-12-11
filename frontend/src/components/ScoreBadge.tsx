@@ -92,7 +92,7 @@ export function ScoreBadge({ score, size = "sm", loading = false }: Props) {
         padding,
         borderRadius: "var(--radius-sm)",
         fontFamily: "var(--font-mono)",
-        fontWeight: 700,
+        fontWeight: 600,
         fontSize: Math.max(TEXT_XS, dims),
         whiteSpace: "nowrap",
       }}

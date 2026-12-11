@@ -1,77 +1,59 @@
-import { AlertCircle, Mail } from "lucide-react";
+import { useState } from "react";
+import { AlertCircle, Send } from "lucide-react";
+import { toast } from "react-hot-toast";
+import { supportApi } from "../api";
 import { Overlay } from "./Modal";
+import { APP_NAME } from "../config";
 
-export type LimitKind = "rating" | "search" | "token_daily" | "token_monthly" | "apply_pack";
+export type LimitKind =
+  "rating" | "search" | "token_daily" | "token_monthly" | "apply_pack" | "cv_upload" | "chat";
 
-const ADMIN_EMAIL = "saimkaskar1@gmail.com";
+type Copy = { title: string; subtitle: string; body: React.ReactNode; subject: string };
 
-const COPY: Record<
-  LimitKind,
-  { title: string; subtitle: string; body: React.ReactNode; subject: string }
-> = {
+const TOMORROW = "It resets at midnight your time. Email us if you need more today.";
+
+const COPY: Record<LimitKind, Copy> = {
   rating: {
-    title: "Rating limit reached",
-    subtitle: "You've used all your free job ratings for today.",
-    body: (
-      <>
-        <strong>Free accounts can rate a limited number of jobs per day.</strong>
-        <br />
-        To rate more jobs and unlock full access, contact the admin for extra credits.
-      </>
-    ),
-    subject: "JobRadar - Request more rating access",
+    title: "You have scored today's jobs",
+    subtitle: "Free accounts can score a set number of jobs each day.",
+    body: TOMORROW,
+    subject: `${APP_NAME}: more job scores`,
   },
   search: {
-    title: "Search limit reached",
-    subtitle: "You've used all your free job searches for today.",
-    body: (
-      <>
-        <strong>Free accounts have a daily search cap.</strong>
-        <br />
-        Contact the admin if you need more searches, or wait until your quota resets.
-      </>
-    ),
-    subject: "JobRadar - Request more search access",
+    title: "You have searched enough for today",
+    subtitle: "Free accounts can run a few job searches each day.",
+    body: TOMORROW,
+    subject: `${APP_NAME}: more searches`,
   },
   token_daily: {
-    title: "Daily AI limit reached",
-    subtitle: "You've used today's AI token allowance.",
-    body: (
-      <>
-        <strong>Your daily AI credit resets at midnight in your local timezone.</strong>
-        <br />
-        Ratings, searches, and CV parsing all use AI tokens. Come back tomorrow, or email the admin
-        if you need more credits sooner.
-      </>
-    ),
-    subject: "JobRadar - Request more AI credits",
+    title: "You have used your AI credits for today",
+    subtitle: "Scoring jobs, reading CVs, chat and tailored CVs all use them.",
+    body: "They reset at midnight your time. Need more now? Email us to buy credits and we will set it up.",
+    subject: `${APP_NAME}: buy more AI credits`,
   },
   token_monthly: {
-    title: "Monthly AI limit reached",
-    subtitle: "You've used this month's AI token allowance.",
-    body: (
-      <>
-        <strong>Your monthly AI credit resets on the 1st of next month.</strong>
-        <br />
-        Contact the admin if you need a higher cap before then.
-      </>
-    ),
-    subject: "JobRadar - Request more AI credits",
+    title: "You have used this month's AI credits",
+    subtitle: "Scoring jobs, reading CVs and chat all use it.",
+    body: "They reset on the 1st of next month. Email us to buy more credits before then.",
+    subject: `${APP_NAME}: buy more AI credits`,
   },
   apply_pack: {
-    title: "Apply pack: Pro feature",
-    subtitle: "You've used your free apply pack for today (or need premium access).",
-    body: (
-      <>
-        <strong>Apply pack</strong> generates ATS keywords, Google XYZ bullets, a cover note opener,
-        and a LaTeX snippet tailored to each job.
-        <br />
-        <br />
-        Free accounts get <strong>1 apply pack per day</strong>. Premium (full access) is unlimited,
-        email the admin to upgrade.
-      </>
-    ),
-    subject: "JobRadar - Request Apply pack / premium access",
+    title: "You have made today's CV and cover letter",
+    subtitle: "Free accounts can make one tailored CV and cover letter a day.",
+    body: TOMORROW,
+    subject: `${APP_NAME}: more tailored CVs`,
+  },
+  cv_upload: {
+    title: "CV uploads used for today",
+    subtitle: "Each upload is read by AI, so free accounts get a few a day.",
+    body: <>Uploads that failed to read did not count. {TOMORROW}</>,
+    subject: `${APP_NAME}: more CV uploads`,
+  },
+  chat: {
+    title: "Job chat limit reached",
+    subtitle: "Free accounts get a set number of AI replies a day.",
+    body: TOMORROW,
+    subject: `${APP_NAME}: more chat replies`,
   },
 };
 
@@ -83,13 +65,33 @@ export function parseLimitKindFromDetail(detail: string): LimitKind {
   if (lower.includes("apply pack") || lower.includes("premium feature")) {
     return "apply_pack";
   }
+  if (lower.includes("cv upload")) return "cv_upload";
+  if (lower.includes("chat limit")) return "chat";
   if (lower.includes("search")) return "search";
   return "rating";
 }
 
 export function LimitContactModal({ kind, onClose }: { kind: LimitKind; onClose: () => void }) {
   const copy = COPY[kind];
-  const mailto = `mailto:${ADMIN_EMAIL}?subject=${encodeURIComponent(copy.subject)}&body=${encodeURIComponent(`Hi,\n\nI've reached my ${kind.replace("_", " ")} limit on JobRadar and would like more access.\n\nThank you!`)}`;
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const send = async () => {
+    setSending(true);
+    try {
+      await supportApi.send(
+        "more_credits",
+        `${copy.subject}
+
+${text.trim() || "I would like more access."}`,
+      );
+      toast.success("Sent. We will reply by email.");
+      onClose();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || "Could not send. Try again.");
+    } finally {
+      setSending(false);
+    }
+  };
 
   return (
     <Overlay
@@ -177,20 +179,25 @@ export function LimitContactModal({ kind, onClose }: { kind: LimitKind; onClose:
         </div>
 
         <div style={{ display: "flex", gap: "var(--space-3)", flexWrap: "wrap" }}>
-          <a
-            href={mailto}
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            maxLength={1500}
+            rows={3}
+            placeholder="Tell us what you need (optional)"
+            aria-label="Message to the team"
+            className="input"
+            style={{ flex: "1 1 100%", resize: "vertical" }}
+          />
+          <button
+            type="button"
+            onClick={send}
+            disabled={sending}
             className="btn btn-primary"
-            style={{
-              flex: "1 1 180px",
-              textDecoration: "none",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: "var(--space-2)",
-            }}
+            style={{ flex: "1 1 180px", gap: "var(--space-2)" }}
           >
-            <Mail size={16} /> Email for more access
-          </a>
+            <Send size={16} /> {sending ? "Sending..." : "Ask for more access"}
+          </button>
           <button
             type="button"
             onClick={onClose}
@@ -215,7 +222,7 @@ export function LimitContactModal({ kind, onClose }: { kind: LimitKind; onClose:
             midnight in your local timezone
           </strong>
           <br />
-          Email: <strong style={{ color: "var(--text-secondary)" }}>{ADMIN_EMAIL}</strong>
+          We reply to the email on your account.
         </div>
       </div>
     </Overlay>

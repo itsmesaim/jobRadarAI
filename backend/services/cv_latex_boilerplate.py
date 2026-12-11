@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-# Geometry skins for cv_template_preset (classic | compact | technical).
+from services import keyword_coverage
+
+# Geometry skins for cv_template_preset (slate | classic | compact | technical).
+# "slate" is the default and has its own template (CV_LATEX_SLATE), geometry included.
 _TEMPLATE_GEOMETRY = {
+    "slate": "",
     "classic": r"\usepackage[a4paper, top=1.1cm, bottom=1.1cm, left=1.35cm, right=1.35cm]{geometry}",
     "compact": r"\usepackage[a4paper, top=0.85cm, bottom=0.85cm, left=1.1cm, right=1.1cm]{geometry}",
     "technical": r"\usepackage[a4paper, top=1.0cm, bottom=1.0cm, left=1.2cm, right=1.2cm]{geometry}",
 }
 _TEMPLATE_TITLE_SPACING = {
+    "slate": "",
     "classic": r"\titlespacing{\section}{0pt}{6pt}{4pt}",
     "compact": r"\titlespacing{\section}{0pt}{4pt}{2pt}",
     "technical": r"\titlespacing{\section}{0pt}{5pt}{3pt}",
 }
+DEFAULT_PRESET = "slate"
 _DEFAULT_SECTIONS = (
     "summary",
     "skills",
@@ -41,6 +48,46 @@ _SECTION_PLACEHOLDERS = {
 
 # Default structure, external LLM tailors body sections from MASTER CV; keep preamble intact.
 # {{{GEOMETRY}}} / {{{TITLE_SPACING}}} / {{{BODY_SECTIONS}}} filled by _boilerplate_for_user.
+CV_LATEX_SLATE = r"""\documentclass[10pt, a4paper]{article}
+\usepackage[a4paper, top=10.3mm, bottom=16mm, left=16mm, right=16mm]{geometry}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{xcolor}
+\definecolor{accent}{HTML}{2C4A5E}
+\definecolor{ink}{HTML}{1B1B1B}
+\usepackage{hyperref}
+\usepackage{fontspec}
+\IfFontExistsTF{Latin Modern Sans}{\setmainfont{Latin Modern Sans}[Ligatures={NoCommon,NoDiscretionary}]}{\setmainfont{DejaVu Sans}[Ligatures={NoCommon,NoDiscretionary}]}
+\usepackage{microtype}
+\clubpenalty=10000
+\widowpenalty=10000
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+
+\hypersetup{colorlinks=true, urlcolor=accent, linkcolor=accent}
+
+\titleformat{\section}{\bfseries\color{accent}}{}{0em}{}[{\color{accent}\titlerule[0.4pt]}]
+\titlespacing{\section}{0pt}{8pt}{3pt}
+
+\pagestyle{empty}
+
+\setlist[itemize]{leftmargin=0.9em, topsep=1pt, itemsep=0.5pt, parsep=0pt, partopsep=0pt}
+\renewcommand{\labelitemi}{\tiny\textbullet}
+
+\AtBeginDocument{\color{ink}}
+
+\begin{document}
+
+{\LARGE\bfseries\color{accent} NAME_PLACEHOLDER\par}
+\vspace{2pt}
+{\small {{{CONTACT_LINE}}}\par}
+{\small {{{LINKS_LINE}}}\par}
+
+{{{BODY_SECTIONS}}}
+
+\end{document}
+"""
+
 CV_LATEX_BOILERPLATE = r"""\documentclass[10pt, a4paper]{article}
 {{{GEOMETRY}}}
 \usepackage{enumitem}
@@ -82,9 +129,9 @@ CV_LATEX_BOILERPLATE = r"""\documentclass[10pt, a4paper]{article}
 
 def _normalize_template_prefs(user: dict) -> tuple[str, list[str]]:
     """Return (preset, ordered visible section keys)."""
-    preset = (user.get("cv_template_preset") or "classic").strip().lower()
+    preset = (user.get("cv_template_preset") or DEFAULT_PRESET).strip().lower()
     if preset not in _TEMPLATE_GEOMETRY:
-        preset = "classic"
+        preset = DEFAULT_PRESET
     raw = user.get("cv_sections") or {}
     # Technical defaults to skills-forward unless user set an order.
     if preset == "technical":
@@ -109,6 +156,16 @@ def _normalize_template_prefs(user: dict) -> tuple[str, list[str]]:
     return preset, visible
 
 
+def _is_slate(user: dict) -> bool:
+    """True when the built-in slate template is what will render (not a custom upload)."""
+    if (user.get("cv_latex_template") or "").strip():
+        return False
+    return _normalize_template_prefs(user)[0] == "slate"
+
+
+_GAP = "\n\\vspace{3pt}\n"  # between entries, slate only
+
+
 _EMPTY_ITEM_RE = re.compile(r"^[ \t]*\\item[ \t]*$\n?", re.M)
 
 
@@ -116,12 +173,29 @@ def _strip_empty_items(tex: str) -> str:
     return _EMPTY_ITEM_RE.sub("", tex)
 
 
+# A heading followed only by blank lines or % comments before the next
+# heading (or the end) printed as an empty "Key Projects" on the PDF.
+_EMPTY_SECTION_RE = re.compile(
+    r"\\section\{[^}]*\}\s*(?:%[^\n]*\s*)*(?=\\section\{|\\end\{document\})"
+)
+
+
+def _drop_empty_sections(tex: str) -> str:
+    return _EMPTY_SECTION_RE.sub("", tex)
+
+
 def _boilerplate_for_user(user: dict) -> str:
     custom = (user.get("cv_latex_template") or "").strip()
     if custom:
-        # User-uploaded .tex (already validated on save). Keep as-is; placeholders
+        # User-uploaded .tex. Re-validated here, not only on save, so templates
+        # stored before a validator fix can't reach the compiler. Placeholders
         # are filled in personalize_boilerplate.
-        return custom
+        from services.latex_template_safe import sanitize_and_validate_latex
+
+        try:
+            return sanitize_and_validate_latex(custom)
+        except ValueError:
+            pass  # fall through to the built-in template
 
     preset, sections = _normalize_template_prefs(user)
     body_parts = []
@@ -129,7 +203,7 @@ def _boilerplate_for_user(user: dict) -> str:
         title = _SECTION_TITLES[key]
         ph = _SECTION_PLACEHOLDERS[key]
         body_parts.append(f"\\section{{{title}}}\n\n{ph}\n")
-    tex = CV_LATEX_BOILERPLATE
+    tex = CV_LATEX_SLATE if preset == "slate" else CV_LATEX_BOILERPLATE
     tex = tex.replace("{{{GEOMETRY}}}", _TEMPLATE_GEOMETRY[preset])
     tex = tex.replace("{{{TITLE_SPACING}}}", _TEMPLATE_TITLE_SPACING[preset])
     tex = tex.replace("{{{BODY_SECTIONS}}}", "\n".join(body_parts))
@@ -144,22 +218,31 @@ def _de_emdash(text: str) -> str:
     return text.replace("\u2014", "-")
 
 
-def _latex_escape(text: str) -> str:
-    if not text:
+_LATEX_SPECIALS = {
+    "\\": r"\textbackslash{}",
+    "%": r"\%",
+    "&": r"\&",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "$": r"\$",
+    # ^^5c is TeX's input-level spelling of a backslash: unescaped, CV/LLM text
+    # like ^^5cinput^^7b/etc/x^^7d reads server files into the PDF.
+    "^": r"\textasciicircum{}",
+    "~": r"\textasciitilde{}",
+}
+_LATEX_SPECIALS_RE = re.compile("|".join(re.escape(c) for c in _LATEX_SPECIALS))
+
+
+def _latex_escape(text) -> str:
+    if text is None or text == "":
         return ""
-    replacements = [
-        ("\\", r"\textbackslash{}"),
-        ("%", r"\%"),
-        ("&", r"\&"),
-        ("#", r"\#"),
-        ("_", r"\_"),
-        ("{", r"\{"),
-        ("}", r"\}"),
-    ]
-    out = _de_emdash(text)
-    for old, new in replacements:
-        out = out.replace(old, new)
-    return out
+    text = str(text)  # parsed CV JSON can hold numbers (year 2021, grade 3.8)
+    # Single pass, so the braces of an inserted \textbackslash{} are not escaped again.
+    return _LATEX_SPECIALS_RE.sub(
+        lambda m: _LATEX_SPECIALS[m.group()], _de_emdash(text)
+    )
 
 
 _MEASURED_BY_RE = re.compile(
@@ -206,22 +289,43 @@ def _slug_part(text: str, max_len: int = 24) -> str:
     return (s[:max_len] or "Role").rstrip("_")
 
 
-def suggested_tex_filename(user: dict, job: dict) -> str:
-    """First_Last_Company_Role.tex, same stem convention as the PDF."""
+_PLACEHOLDER_NAMES = {"company", "role", "unknown", "none", "n_a", "na"}
+
+
+def _real_part(text, max_len: int) -> str:
+    """The slug, or "" when there is nothing real to name (never a placeholder word)."""
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", str(text or "").strip()).strip("_")[:max_len]
+    slug = slug.rstrip("_")
+    return "" if slug.lower() in _PLACEHOLDER_NAMES else slug
+
+
+def _filename_parts(user: dict, job: dict) -> tuple[str, str, str]:
     structured = (user.get("cv") or {}).get("structured") or {}
     words = (structured.get("name") or user.get("name") or "Candidate").split()
     name_part = _slug_part(
         "_".join(words[:1] + words[-1:] if len(words) > 1 else words), 30
     )
-    company = _slug_part(job.get("company") or "Company", 20)
-    role = _slug_part(job.get("title") or "Role", 40)
-    return f"{name_part}_{company}_{role}.tex"
+    return (
+        name_part,
+        _real_part(job.get("company"), 20),
+        _real_part(job.get("title"), 40),
+    )
+
+
+def suggested_tex_filename(user: dict, job: dict) -> str:
+    """First_Last_Company_Role.tex; a missing company or role is left out, never faked."""
+    name, company, role = _filename_parts(user, job)
+    return "_".join(p for p in (name, company, role) if p) + ".tex"
 
 
 def suggested_pdf_filename(user: dict, job: dict, suffix: str = "") -> str:
-    """Same stem as the .tex name (First_Last_Company_Role), plus optional suffix."""
+    """Same stem as the .tex name, plus optional suffix. A cover letter for a job with no
+    company is named First_Last_Role_CoverLetter.pdf."""
+    name, company, role = _filename_parts(user, job)
+    if suffix == "cover_letter" and not company:
+        suffix = "CoverLetter"
     tail = f"_{suffix}" if suffix else ""
-    return suggested_tex_filename(user, job)[: -len(".tex")] + f"{tail}.pdf"
+    return "_".join(p for p in (name, company, role) if p) + f"{tail}.pdf"
 
 
 def _display_url(url: str, *, host_only: bool = False) -> str:
@@ -232,6 +336,10 @@ def _display_url(url: str, *, host_only: bool = False) -> str:
     if host_only or not path:
         return host or url
     return f"{host}{path}"
+
+
+# A bare "|" becomes an em dash under microtype; \textbar{} is safe.
+_SEP = " \\textbar{} "
 
 
 def _contact_line(user: dict) -> str:
@@ -249,7 +357,7 @@ def _contact_line(user: dict) -> str:
         parts.append(
             f"\\href{{mailto:{_latex_escape(email)}}}{{{_latex_escape(email)}}}"
         )
-    return " \\quad\\textbar\\quad ".join(parts)
+    return _SEP.join(parts)
 
 
 def _header_links_line(user: dict) -> str:
@@ -257,22 +365,22 @@ def _header_links_line(user: dict) -> str:
     structured = (user.get("cv") or {}).get("structured") or {}
     links = structured.get("links") or {}
     parts = []
+    website = _safe_url(links.get("website"))
+    if website:
+        label = _latex_escape(_display_url(website, host_only=True))
+        parts.append(f"\\href{{{website}}}{{{label}}}")
     linkedin = _safe_url(links.get("linkedin"))
     if linkedin:
         parts.append(f"\\href{{{linkedin}}}{{LinkedIn}}")
     github = _safe_url(links.get("github"))
     if github:
         parts.append(f"\\href{{{github}}}{{GitHub}}")
-    website = _safe_url(links.get("website"))
-    if website:
-        label = _latex_escape(_display_url(website, host_only=True))
-        parts.append(f"\\href{{{website}}}{{{label}}}")
     auth = _work_auth_line(user)
     if auth:
         parts.append(auth)
     if not parts:
         return ""
-    return " \\quad\\textbar\\quad ".join(parts)
+    return _SEP.join(parts)
 
 
 def _work_auth_line(user: dict) -> str:
@@ -293,7 +401,7 @@ def _work_auth_line(user: dict) -> str:
         elig = ""
 
     line = " - ".join(p for p in (lead, elig) if p)
-    return _latex_escape(line) if line else ""
+    return _latex_escape(line[:1].upper() + line[1:]) if line else ""
 
 
 _CATEGORY_TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -318,7 +426,7 @@ def _closest_real_category(
     return best_name
 
 
-def _render_skills(skills_data: list) -> str:
+def _render_skills(skills_data: list, paragraphs: bool = False) -> str:
     if not skills_data:
         return "% Add skills from MASTER CV"
     if isinstance(skills_data[0], dict):
@@ -328,7 +436,8 @@ def _render_skills(skills_data: list) -> str:
             for g in skills_data
             if g.get("items")
         ]
-        return "\\\\\n".join(lines) if lines else "% Add skills from MASTER CV"
+        sep = "\n\n" if paragraphs else "\\\\\n"  # slate: one paragraph per category
+        return sep.join(lines) if lines else "% Add skills from MASTER CV"
     # Legacy flat-list shape, CVs parsed before categorization was added.
     return (
         "\\begin{itemize}\n  \\item "
@@ -338,7 +447,7 @@ def _render_skills(skills_data: list) -> str:
 
 
 def _project_links_line(p: dict) -> str:
-    """jobradar.saimjs.com | github.com/user/repo, not the words Live/Code.
+    """candour.saimjs.com | github.com/user/repo, not the words Live/Code.
     p["url"] is the legacy pre-live_url/repo_url field."""
     live = _safe_url(p.get("live_url") or p.get("url"))
     repo = _safe_url(p.get("repo_url"))
@@ -349,17 +458,41 @@ def _project_links_line(p: dict) -> str:
     if repo:
         label = _latex_escape(_display_url(repo))
         links.append(f"\\href{{{repo}}}{{{label}}}")
-    return " \\quad\\textbar\\quad ".join(links)
+    return _SEP.join(links)
+
+
+def _join(entries: list[str], slate: bool) -> str:
+    return (_GAP if slate else "\n").join(entries)
+
+
+def _italic(tex: str) -> str:
+    return f"\\textit{{{tex}}}"
+
+
+def _role_head(title, company_tex: str, date_line: str) -> str:
+    """Bold role, dates right, italic company below. No title on the CV: the company
+    takes the bold line and nothing is invented (never "Role" or "None")."""
+    t = _latex_escape(str(title or "").strip())
+    if not t:
+        return f"\\textbf{{{company_tex}}}{date_line}"
+    return f"\\textbf{{{t}}}{date_line}\\\\\n\\textit{{{company_tex}}}"
 
 
 def _date_range_line(start: str | None, end: str | None) -> str:
     """A one-off event with no real duration (both start and end empty/null) renders
     with no date segment at all, rather than defaulting a missing end to "Present" and
     making a hackathon look like an ongoing job."""
-    start = (start or "").strip()
-    end = (end or "").strip()
+
+    def clean(v) -> str:
+        t = str(v or "").strip()
+        return "" if t.lower() in {"none", "null", "n/a", "na", "-", "--", "nan"} else t
+
+    # CV/LLM text: escape like every other field
+    start, end = _latex_escape(clean(start)), _latex_escape(clean(end))
     if not start and not end:
         return ""
+    if not start:
+        return f" \\hfill {end}"  # never "--2021"
     return f" \\hfill {start}--{end or 'Present'}"
 
 
@@ -377,6 +510,7 @@ def personalize_boilerplate(
     the already-tailored LLM output instead of the raw, untailored MASTER CV dump.
     """
     structured = (user.get("cv") or {}).get("structured") or {}
+    slate = _is_slate(user)
     name = structured.get("name") or user.get("name") or "Your Name"
     if summary_override is not None:
         summary = summary_override
@@ -389,17 +523,15 @@ def personalize_boilerplate(
     skills = (
         skills_override
         if skills_override is not None
-        else _render_skills(structured.get("skills", []))
+        else _render_skills(structured.get("skills", []), slate)
     )
 
     exp_lines = []
     for exp in structured.get("experience", []):
-        title = _latex_escape(exp.get("title") or "Role")
         company = _latex_escape(exp.get("company") or "Company")
         date_line = _date_range_line(exp.get("start"), exp.get("end"))
         exp_lines.append(
-            f"\\textbf{{{title}}}{date_line}\\\\\n"
-            f"\\textit{{{company}}}\n\n"
+            _role_head(exp.get("title"), company, date_line) + "\n\n"
             f"\\begin{{itemize}}\n"
             + "\n".join(
                 f"  \\item {_latex_escape(b)}" for b in exp.get("bullets", [])[:6]
@@ -409,7 +541,9 @@ def personalize_boilerplate(
     experience = (
         experience_override
         if experience_override is not None
-        else ("\n".join(exp_lines) if exp_lines else "% Add experience from MASTER CV")
+        else (
+            _join(exp_lines, slate) if exp_lines else "% Add experience from MASTER CV"
+        )
     )
 
     proj_lines = []
@@ -419,7 +553,7 @@ def personalize_boilerplate(
         date_line = _date_range_line(p.get("start"), p.get("end"))
         head = f"\\textbf{{{name_p}}}{date_line}"
         if url_line:
-            head += f"\\\\\n{{\\small {url_line}}}"
+            head += f"\\\\\n{{\\small {_italic(url_line) if slate else url_line}}}"
         proj_lines.append(
             f"{head}\n\n"
             f"\\begin{{itemize}}\n"
@@ -431,19 +565,23 @@ def personalize_boilerplate(
     projects = (
         projects_override
         if projects_override is not None
-        else ("\n".join(proj_lines) if proj_lines else "% Add projects from MASTER CV")
+        else (
+            _join(proj_lines, slate) if proj_lines else "% Add projects from MASTER CV"
+        )
     )
 
     edu_lines = []
     for edu in structured.get("education", []):
         degree = _latex_escape(edu.get("degree") or "Degree")
         inst = _latex_escape(edu.get("institution") or "Institution")
-        start = edu.get("start") or ""
-        end = edu.get("end") or ""
-        grade = edu.get("grade")
+        start = _latex_escape(str(edu.get("start") or "").strip())
+        end = _latex_escape(str(edu.get("end") or "").strip())
+        grade = _latex_escape(edu.get("grade") or "")
         grade_part = f" \\textbar{{}} {grade}" if grade else ""
+        # "2020" alone is a finish year; never print a dangling "2020--".
+        when = f"{start}--{end}" if start and end else (end or start)
         edu_lines.append(
-            f"\\textbf{{{degree}}} \\hfill {start}--{end}\\\\\n"
+            f"\\textbf{{{degree}}} \\hfill {when}\\\\\n"
             f"{inst}{grade_part}\n\n\\vspace{{3pt}}"
         )
     education = "\n".join(edu_lines) if edu_lines else "% Add education from MASTER CV"
@@ -461,7 +599,7 @@ def personalize_boilerplate(
     }
     for key, val in replacements.items():
         tex = tex.replace(key, val)
-    return _strip_empty_items(tex)
+    return _drop_empty_sections(_strip_empty_items(tex))
 
 
 COVER_LETTER_LATEX_BOILERPLATE = r"""\documentclass[11pt, a4paper]{article}
@@ -502,6 +640,48 @@ NAME_PLACEHOLDER
 """
 
 
+# Same font, accent colour and left header as CV_LATEX_SLATE, so letter and CV read as one set.
+COVER_LETTER_LATEX_SLATE = r"""\documentclass[11pt, a4paper]{article}
+\usepackage[a4paper, top=14mm, bottom=18mm, left=20mm, right=20mm]{geometry}
+\usepackage{xcolor}
+\definecolor{accent}{HTML}{2C4A5E}
+\definecolor{ink}{HTML}{1B1B1B}
+\usepackage{hyperref}
+\usepackage{fontspec}
+\IfFontExistsTF{Latin Modern Sans}{\setmainfont{Latin Modern Sans}[Ligatures={NoCommon,NoDiscretionary}]}{\setmainfont{DejaVu Sans}[Ligatures={NoCommon,NoDiscretionary}]}
+\usepackage{microtype}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+\hypersetup{colorlinks=true, urlcolor=accent, linkcolor=accent}
+\pagestyle{empty}
+\AtBeginDocument{\color{ink}}
+
+\begin{document}
+
+{\LARGE\bfseries\color{accent} NAME_PLACEHOLDER\par}
+\vspace{2pt}
+{\small {{{CONTACT_LINE}}}\par}
+{\small {{{LINKS_LINE}}}\par}
+\vspace{4pt}
+{\color{accent}\rule{\linewidth}{0.4pt}}
+
+\setlength{\parskip}{0.8em}
+\vspace{0.4em}
+{{{DATE_PLACEHOLDER}}}
+
+{\bfseries\color{accent} Re: {{{ROLE_PLACEHOLDER}}} at {{{COMPANY_PLACEHOLDER}}}}
+
+Dear Hiring Team,
+
+{{{BODY_PLACEHOLDER}}}
+
+Best regards,\\
+NAME_PLACEHOLDER
+
+\end{document}
+"""
+
+
 def assemble_cover_letter_tex(user: dict, job: dict, parsed) -> str:
     """Letter-shell template around the already-generated 4-part cover_letter (strongest
     match, concrete example, gaps named, close), no LLM call here, the writing already
@@ -511,10 +691,13 @@ def assemble_cover_letter_tex(user: dict, job: dict, parsed) -> str:
     name = structured.get("name") or user.get("name") or "Your Name"
 
     cl = parsed.cover_letter
-    parts = [cl.strongest_match, cl.concrete_example, *cl.gaps_named, cl.close]
-    body = "\n\n".join(p.strip() for p in parts if p and str(p).strip())
+    from services.cover_letter import paragraphs
 
-    tex = COVER_LETTER_LATEX_BOILERPLATE
+    body = "\n\n".join(paragraphs(cl))
+
+    tex = (
+        COVER_LETTER_LATEX_SLATE if _is_slate(user) else COVER_LETTER_LATEX_BOILERPLATE
+    )
     replacements = {
         "NAME_PLACEHOLDER": _latex_escape(name),
         "{{{CONTACT_LINE}}}": _contact_line(user),
@@ -547,6 +730,7 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
     entries are skipped rather than fabricated into the PDF.
     """
     structured = (user.get("cv") or {}).get("structured") or {}
+    slate = _is_slate(user)
     real_projects_by_name = {
         (p.get("name") or "").strip().lower(): p
         for p in structured.get("projects", [])
@@ -566,19 +750,17 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
         if not real_role:
             dropped.append(role.company)
             continue
-        title = _latex_escape(real_role.get("title") or "Role")
         company = _latex_escape(real_role.get("company") or "")
         date_line = _date_range_line(real_role.get("start"), real_role.get("end"))
         bullets_tex = "\n".join(
             f"  \\item {_latex_escape(_clean_bullet(b))}" for b in role.bullets
         )
         exp_lines.append(
-            f"\\textbf{{{title}}}{date_line}\\\\\n"
-            f"\\textit{{{company}}}\n\n"
+            _role_head(real_role.get("title"), company, date_line) + "\n\n"
             f"\\begin{{itemize}}\n{bullets_tex}\n\\end{{itemize}}\n"
         )
     experience_tex = (
-        "\n".join(exp_lines) if exp_lines else "% No matching experience selected"
+        _join(exp_lines, slate) if exp_lines else "% No matching experience selected"
     )
 
     proj_lines = []
@@ -591,7 +773,7 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
         date_line = _date_range_line(real_project.get("start"), real_project.get("end"))
         head = f"\\textbf{{{_latex_escape(real_project['name'])}}}{date_line}"
         if url_line:
-            head += f"\\\\\n{{\\small {url_line}}}"
+            head += f"\\\\\n{{\\small {_italic(url_line) if slate else url_line}}}"
         proj_lines.append(
             f"{head}\n\n"
             "\\begin{itemize}\n"
@@ -599,7 +781,7 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
             + "\n\\end{itemize}\n"
         )
     projects_tex = (
-        "\n".join(proj_lines) if proj_lines else "% No matching projects selected"
+        _join(proj_lines, slate) if proj_lines else "% No matching projects selected"
     )
 
     summary_tex = _latex_escape((parsed.tailored_summary or "").strip()) or (
@@ -611,17 +793,25 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
         for g in structured.get("skills", [])
         if isinstance(g, dict) and g.get("category")
     }
+    # A skill the master CV never names does not reach the PDF, even from an old stored pack.
+    master_blob = json.dumps(structured, default=str)
     valid_skill_groups = []
     for sg in parsed.selected_skills:
-        if not sg.items:
+        sg_items = [
+            c
+            for c in (keyword_coverage.clean_skill(i, master_blob) for i in sg.items)
+            if c
+        ]
+        if not sg_items:
             continue
+        sg = sg.model_copy(update={"items": sg_items})
         real_category = real_categories.get(
             sg.category.strip().lower()
         ) or _closest_real_category(sg.category, real_categories)
         if not real_category:
             continue
         valid_skill_groups.append({"category": real_category, "items": sg.items})
-    skills_tex = _render_skills(valid_skill_groups)
+    skills_tex = _render_skills(valid_skill_groups, slate)
 
     tex = personalize_boilerplate(
         user,
@@ -688,10 +878,20 @@ def compile_apply_pack_cv_pdf(
     # Once every role is at its bullet floor and it still doesn't fit, ship it as a
     # (flagged) 2-page PDF with every selected project intact rather than silently
     # dropping below the stated minimum to force a single page.
-    from services.apply_pack_backstops import check_pdf_bytes, find_bare_pipes
+    from services.apply_pack_backstops import (
+        check_pdf_bytes,
+        find_bare_pipes,
+        find_source_issues,
+    )
 
-    pdf_warns = check_pdf_bytes(pdf_bytes, page_count=page_count)
-    latex_warns = find_bare_pipes(tex)
+    structured = (user.get("cv") or {}).get("structured") or {}
+    _, sections = _normalize_template_prefs(user)
+    expect = {
+        "contact": [c for c in (structured.get("email"), structured.get("phone")) if c],
+        "headings": [_SECTION_TITLES[k] for k in sections],
+    }
+    pdf_warns = check_pdf_bytes(pdf_bytes, page_count=page_count, expect=expect)
+    latex_warns = find_bare_pipes(tex) + find_source_issues(tex)
     warns = pdf_warns + latex_warns
     if warns:
         print(f"[apply_pack] pdf/latex checks: {warns}", flush=True)

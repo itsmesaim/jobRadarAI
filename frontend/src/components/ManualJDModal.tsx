@@ -1,8 +1,7 @@
-import { useRef, useState } from "react";
-import { X, Link, FileText, Loader } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { X, Link, FileText, Loader, Check } from "lucide-react";
 import toast from "react-hot-toast";
 import { jobsApi, scrapeApi } from "../api/index";
-import { ScoreBadge } from "./ScoreBadge";
 import { Overlay } from "./Modal";
 import { parseLimitKindFromDetail, type LimitKind } from "./LimitContactModal";
 
@@ -57,6 +56,13 @@ export function ManualJDModal({
   }>({ location: "", salary_text: "", visa: "" });
   const lastRead = useRef("");
 
+  // Escape closes it, like a click outside the card.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   // Fill title/company/etc. from the pasted page. Once per distinct text, and only
   // empty fields, so nothing the user typed gets overwritten.
   const readPasted = async (text: string) => {
@@ -92,7 +98,7 @@ export function ManualJDModal({
       setTab("paste");
       toast.success("Job details fetched, review and rate");
     } catch {
-      toast.error("Could not fetch URL. Paste the JD manually.");
+      toast.error("Could not open that link. Paste the job description instead.");
       setTab("paste");
     } finally {
       setScraping(false);
@@ -109,7 +115,7 @@ export function ManualJDModal({
       return;
     }
     if (!form.title || !form.company || !form.jd_text) {
-      toast.error("Title, company, and JD text are required");
+      toast.error("Add the job title, company and job description");
       return;
     }
     if (form.url.trim() && !/^https?:\/\//i.test(form.url.trim())) {
@@ -163,346 +169,252 @@ export function ManualJDModal({
     }
   };
 
+  const tag = (g: string) => g.replace(/^\s*\[(Essential|Preferred)\]\s*/i, "");
+
   return (
-    <Overlay dim={0.5}>
-      <div
-        className="card"
-        style={{
-          width: "100%",
-          maxWidth: 560,
-          maxHeight: "90dvh",
-          overflow: "auto",
-        }}
-      >
-        {/* Header */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "var(--space-4) var(--space-5)",
-            borderBottom: "1px solid var(--border)",
-          }}
-        >
-          <span style={{ fontWeight: 600, fontSize: "var(--text-base)" }}>Add a job</span>
-          <button
-            onClick={onClose}
-            style={{
-              background: "none",
-              border: "none",
-              cursor: "pointer",
-              color: "var(--text-muted)",
-              display: "flex",
-            }}
-          >
-            <X size={16} />
+    <Overlay
+      dim={0.45}
+      blur
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mj-title"
+      onClick={onClose}
+    >
+      <div className="mj" onClick={(e) => e.stopPropagation()}>
+        <header className="mj-head">
+          <div>
+            <h2 id="mj-title" className="mj-title">
+              {result ? "Your score" : "Add a job"}
+            </h2>
+            {!result && <p className="mj-sub">Paste a posting and we score it against your CV.</p>}
+          </div>
+          <button type="button" className="mj-close" onClick={onClose} aria-label="Close">
+            <X size={18} />
           </button>
-        </div>
+        </header>
 
-        <div style={{ padding: "var(--space-5)" }}>
-          {!result ? (
-            <>
-              {/* Tab toggle */}
-              <div
-                style={{
-                  display: "flex",
-                  background: "var(--bg-secondary)",
-                  borderRadius: "var(--radius)",
-                  padding: "var(--space-1)",
-                  marginBottom: "var(--space-4)",
-                }}
-              >
-                {[
-                  { id: "url", icon: Link, label: "Paste URL" },
-                  { id: "paste", icon: FileText, label: "Paste JD text" },
-                ].map(({ id, icon: Icon, label }) => (
+        {!result ? (
+          <div className="mj-body">
+            <div className="mj-tabs" role="tablist">
+              {[
+                { id: "paste", icon: FileText, label: "Paste the posting" },
+                { id: "url", icon: Link, label: "From a link" },
+              ].map(({ id, icon: Icon, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === id}
+                  className={`mj-tab${tab === id ? " is-on" : ""}`}
+                  onClick={() => setTab(id as "url" | "paste")}
+                >
+                  <Icon size={15} />
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {tab === "url" ? (
+              <div className="mj-field">
+                <label className="label" htmlFor="mj-url">
+                  Link to the job
+                </label>
+                <div className="mj-row">
+                  <input
+                    id="mj-url"
+                    className="input"
+                    placeholder="https://irishjobs.ie/job/..."
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleScrape()}
+                  />
                   <button
-                    key={id}
-                    onClick={() => setTab(id as "url" | "paste")}
-                    style={{
-                      flex: 1,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: "var(--space-2)",
-                      padding: "var(--space-2) var(--space-3)",
-                      borderRadius: "var(--radius-sm)",
-                      fontSize: "var(--text-xs)",
-                      fontWeight: 500,
-                      border: "none",
-                      cursor: "pointer",
-                      transition: "all 0.15s",
-                      background: tab === id ? "var(--bg-card)" : "transparent",
-                      color: tab === id ? "var(--text)" : "var(--text-muted)",
-                      boxShadow: tab === id ? "var(--shadow)" : "none",
-                    }}
+                    type="button"
+                    onClick={handleScrape}
+                    disabled={scraping}
+                    className="btn btn-primary"
                   >
-                    <Icon size={13} />
-                    {label}
+                    {scraping ? <Loader size={14} className="animate-spin" /> : "Fetch"}
                   </button>
-                ))}
+                </div>
+                <p className="mj-hint">We read the description from the page for you.</p>
               </div>
-
-              {tab === "url" ? (
-                <div style={{ marginBottom: "var(--space-4)" }}>
-                  <label className="label">Job posting URL</label>
-                  <div style={{ display: "flex", gap: "var(--space-2)" }}>
-                    <input
-                      className="input"
-                      placeholder="https://irishjobs.ie/job/..."
-                      value={url}
-                      onChange={(e) => setUrl(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handleScrape()}
-                    />
-                    <button
-                      onClick={handleScrape}
-                      disabled={scraping}
-                      className="btn btn-primary"
-                      style={{ flexShrink: 0 }}
-                    >
-                      {scraping ? <Loader size={13} className="animate-spin" /> : "Fetch"}
-                    </button>
-                  </div>
-                  <p
-                    style={{
-                      fontSize: "var(--text-xs)",
-                      color: "var(--text-muted)",
-                      marginTop: "var(--space-2)",
+            ) : (
+              <>
+                <div className="mj-field">
+                  <label className="label" htmlFor="mj-text">
+                    The whole job page
+                  </label>
+                  <textarea
+                    id="mj-text"
+                    className="input mj-text"
+                    placeholder="Copy everything from the posting and paste it here. We pick out the role, company, pay and visa details."
+                    value={form.jd_text}
+                    maxLength={40000}
+                    onChange={(e) => setForm({ ...form, jd_text: e.target.value })}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData.getData("text");
+                      if (pasted) window.setTimeout(() => void readPasted(pasted), 0);
                     }}
-                  >
-                    We'll extract the job description automatically
+                    onBlur={() => void readPasted(form.jd_text)}
+                  />
+                  <p className="mj-hint">
+                    {reading ? "Reading the posting..." : `${form.jd_text.length} characters`}
                   </p>
                 </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
-                  <div>
-                    <label className="label">Paste the whole job page *</label>
-                    <textarea
-                      className="input"
-                      placeholder="Copy everything from the job posting and paste it here. We read the role, company, pay and visa details for you."
-                      value={form.jd_text}
-                      maxLength={40000}
-                      onChange={(e) => setForm({ ...form, jd_text: e.target.value })}
-                      onPaste={(e) => {
-                        const pasted = e.clipboardData.getData("text");
-                        if (pasted) window.setTimeout(() => void readPasted(pasted), 0);
-                      }}
-                      onBlur={() => void readPasted(form.jd_text)}
-                      style={{ height: 160, resize: "vertical" }}
-                    />
-                    <p
-                      style={{
-                        fontSize: "var(--text-xs)",
-                        color: "var(--text-muted)",
-                        marginTop: "var(--space-1)",
-                      }}
-                    >
-                      {reading ? "Reading the posting..." : `${form.jd_text.length} characters`}
-                    </p>
-                  </div>
-                  {(hints.salary_text || hints.location || hints.visa) && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
-                      {hints.location && <span className="badge">{hints.location}</span>}
-                      {hints.salary_text && <span className="badge">{hints.salary_text}</span>}
-                      {hints.visa === "not_offered" && (
-                        <span className="badge">Says no visa sponsorship</span>
-                      )}
-                      {hints.visa === "offered" && (
-                        <span className="badge">Mentions visa sponsorship</span>
-                      )}
-                    </div>
-                  )}
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr",
-                      gap: "var(--space-3)",
-                    }}
-                  >
-                    <div>
-                      <label className="label">Role title *</label>
-                      <input
-                        className="input"
-                        placeholder="Found automatically"
-                        maxLength={120}
-                        value={form.title}
-                        onChange={(e) => setForm({ ...form, title: e.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <label className="label">Company *</label>
-                      <input
-                        className="input"
-                        placeholder="Found automatically"
-                        maxLength={100}
-                        value={form.company}
-                        onChange={(e) => setForm({ ...form, company: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="label">Job URL (optional, used for the Apply button)</label>
-                    <input
-                      className="input"
-                      placeholder="https://..."
-                      maxLength={2000}
-                      value={form.url}
-                      onChange={(e) => setForm({ ...form, url: e.target.value })}
-                    />
-                  </div>
-                  {!canRate && (
-                    <p
-                      style={{
-                        margin: "0 0 var(--space-3)",
-                        fontSize: "var(--text-xs)",
-                        color: "#b91c1c",
-                        lineHeight: 1.5,
-                      }}
-                    >
-                      Daily rating limit reached
-                      {ratingsRemaining != null ? ` (${ratingsRemaining} left)` : ""}. Your job can
-                      be saved but won&apos;t be rated until tomorrow UTC or you get more access
-                      from admin.
-                    </p>
-                  )}
-                  <button
-                    onClick={handleRate}
-                    disabled={loading || !canRate}
-                    className="btn btn-primary"
-                    style={{
-                      width: "100%",
-                      justifyContent: "center",
-                      padding: "var(--space-3)",
-                      opacity: canRate ? 1 : 0.55,
-                    }}
-                  >
-                    {loading ? (
-                      <>
-                        <Loader size={13} className="animate-spin" /> Rating with AI...
-                      </>
-                    ) : canRate ? (
-                      "Rate this job"
-                    ) : (
-                      "Rating limit reached"
+
+                {(hints.salary_text || hints.location || hints.visa) && (
+                  <div className="mj-chips">
+                    {hints.location && <span className="mj-chip">{hints.location}</span>}
+                    {hints.salary_text && <span className="mj-chip">{hints.salary_text}</span>}
+                    {hints.visa === "not_offered" && (
+                      <span className="mj-chip">Says no visa sponsorship</span>
                     )}
-                  </button>
-                </div>
-              )}
-            </>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <span style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>
-                  {form.title} · {form.company}
-                </span>
-                <ScoreBadge score={result.score} size="md" />
-              </div>
-
-              <p
-                style={{
-                  fontSize: "var(--text-sm)",
-                  color: "var(--text-secondary)",
-                  lineHeight: 1.6,
-                  margin: 0,
-                }}
-              >
-                {result.verdict}
-              </p>
-
-              {result.matched_strengths.length > 0 && (
-                <div>
-                  <div
-                    style={{
-                      fontSize: "var(--text-xs)",
-                      fontWeight: 600,
-                      color: "var(--success)",
-                      marginBottom: "var(--space-2)",
-                      textTransform: "uppercase",
-                      letterSpacing: "0.06em",
-                    }}
-                  >
-                    Strengths
+                    {hints.visa === "offered" && (
+                      <span className="mj-chip">Mentions visa sponsorship</span>
+                    )}
                   </div>
-                  {result.matched_strengths.map((s, i) => (
-                    <div
-                      key={i}
-                      style={{
-                        display: "flex",
-                        gap: "var(--space-2)",
-                        marginBottom: "var(--space-1)",
-                      }}
-                    >
-                      <span style={{ color: "var(--success)", fontWeight: 700 }}>+</span>
-                      <span style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
-                        {s}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+                )}
 
-              {result.gaps.length > 0 && (
-                <div>
-                  <div
-                    style={{
-                      fontSize: "var(--text-xs)",
-                      fontWeight: 600,
-                      color: "#f97316",
-                      marginBottom: "var(--space-2)",
-                      textTransform: "uppercase",
-                      letterSpacing: "0.06em",
-                    }}
-                  >
-                    Gaps to address
+                <div className="mj-grid">
+                  <div className="mj-field">
+                    <label className="label" htmlFor="mj-role">
+                      Role
+                    </label>
+                    <input
+                      id="mj-role"
+                      className="input"
+                      placeholder="Filled in from the posting"
+                      maxLength={120}
+                      value={form.title}
+                      onChange={(e) => setForm({ ...form, title: e.target.value })}
+                    />
                   </div>
-                  {result.gaps.map((g, i) => (
-                    <div
-                      key={i}
-                      style={{
-                        display: "flex",
-                        gap: "var(--space-2)",
-                        marginBottom: "var(--space-1)",
-                      }}
-                    >
-                      <span style={{ color: "#f97316", fontWeight: 700 }}>−</span>
-                      <span style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
-                        {g}
-                      </span>
-                    </div>
-                  ))}
+                  <div className="mj-field">
+                    <label className="label" htmlFor="mj-company">
+                      Company
+                    </label>
+                    <input
+                      id="mj-company"
+                      className="input"
+                      placeholder="Filled in from the posting"
+                      maxLength={100}
+                      value={form.company}
+                      onChange={(e) => setForm({ ...form, company: e.target.value })}
+                    />
+                  </div>
                 </div>
-              )}
 
-              <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                <div className="mj-field">
+                  <label className="label" htmlFor="mj-joburl">
+                    Link to the job{" "}
+                    <span className="mj-opt">(optional, powers the Apply button)</span>
+                  </label>
+                  <input
+                    id="mj-joburl"
+                    className="input"
+                    placeholder="https://..."
+                    maxLength={2000}
+                    value={form.url}
+                    onChange={(e) => setForm({ ...form, url: e.target.value })}
+                  />
+                </div>
+
+                {!canRate && (
+                  <p className="mj-warn" role="alert">
+                    You have used today's scores
+                    {ratingsRemaining != null && ratingsRemaining < 9000
+                      ? ` (${ratingsRemaining} left)`
+                      : ""}
+                    . Save the job now and score it when your allowance resets.
+                  </p>
+                )}
+
                 <button
-                  onClick={onClose}
-                  className="btn btn-primary"
-                  style={{ flex: 1, justifyContent: "center" }}
+                  type="button"
+                  onClick={handleRate}
+                  disabled={loading || !canRate}
+                  className="btn btn-primary mj-go"
                 >
-                  Done
+                  {loading ? (
+                    <>
+                      <Loader size={15} className="animate-spin" /> Scoring...
+                    </>
+                  ) : canRate ? (
+                    "Score this job"
+                  ) : (
+                    "Out of scores for today"
+                  )}
                 </button>
-                <button
-                  onClick={() => {
-                    setResult(null);
-                    setForm({ title: "", company: "", url: "", jd_text: "" });
-                    setHints({ location: "", salary_text: "", visa: "" });
-                    lastRead.current = "";
-                  }}
-                  className="btn btn-ghost"
-                  style={{ flex: 1, justifyContent: "center" }}
-                >
-                  Add another
-                </button>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="mj-body">
+            <div className="mj-job">
+              <strong>{form.title}</strong>
+              {form.company && <span>{form.company}</span>}
+            </div>
+            <div className="mj-score">
+              <span className="mj-num">{result.score}</span>
+              <span className="mj-of">/10</span>
+              <div className="job-fit-meter" aria-hidden>
+                {Array.from({ length: 10 }, (_, i) => (
+                  <i key={i} className={i < result.score ? "is-on" : ""} />
+                ))}
               </div>
             </div>
-          )}
-        </div>
+            <p className="mj-verdict">{result.verdict}</p>
+
+            {result.matched_strengths.length > 0 && (
+              <section className="mj-group">
+                <h3>What fits</h3>
+                <ul>
+                  {result.matched_strengths.map((s, i) => (
+                    <li key={i}>
+                      <Check size={16} className="mj-ok" aria-hidden />
+                      <span>{s}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {result.gaps.length > 0 && (
+              <section className="mj-group">
+                <h3>Worth checking</h3>
+                <ul>
+                  {result.gaps.map((g, i) => (
+                    <li key={i}>
+                      <span className="mj-dash" aria-hidden>
+                        !
+                      </span>
+                      <span>{tag(g)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            <div className="mj-actions">
+              <button type="button" onClick={onClose} className="btn btn-primary">
+                Done
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setResult(null);
+                  setForm({ title: "", company: "", url: "", jd_text: "" });
+                  setHints({ location: "", salary_text: "", visa: "" });
+                  lastRead.current = "";
+                }}
+                className="btn btn-secondary"
+              >
+                Add another
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </Overlay>
   );

@@ -5,6 +5,7 @@ Docs: rapidapi.com/Pat92/api/jobs-api14
 """
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -12,9 +13,17 @@ from bson import ObjectId
 
 from config import settings
 from database import get_database
+from services import search_cache
+from services import source_errors as se
 from services.cv_parser import flatten_skills, search_skills_from_cv
+from services.jooble_crawler import _mentions
 from services.jd_text import MIN_JD_LENGTH, is_incomplete_jd
-from services.job_dedup import content_fingerprint, find_duplicate_job, hash_url
+from services.job_dedup import (
+    content_fingerprint,
+    find_duplicate_job,
+    hash_url,
+    insert_job_if_new,
+)
 
 BASE_URL = "https://jobs-api14.p.rapidapi.com"
 MIN_CONTENT_LENGTH = MIN_JD_LENGTH
@@ -50,12 +59,14 @@ def _build_search_terms(user: dict) -> list[str]:
 
 
 def _detect_country_code(location: str) -> str:
-    """Auto-detect Indeed countryCode from free-text location string."""
-    loc = location.lower()
-    if any(x in loc for x in ["ireland", "dublin"]):
+    """Auto-detect Indeed countryCode from free-text location string.
+    Whole words only: "Milwaukee" must not hit "uk", "Indiana" not "india"."""
+    words = " ".join(re.findall(r"[a-z]+", location.lower()))
+    loc = f" {words} "
+    if any(f" {x} " in loc for x in ["ireland", "dublin"]):
         return "ie"
     if any(
-        x in loc
+        f" {x} " in loc
         for x in [
             "india",
             "bangalore",
@@ -68,10 +79,10 @@ def _detect_country_code(location: str) -> str:
         ]
     ):
         return "in"
-    if any(x in loc for x in ["uae", "dubai", "abu dhabi", "sharjah"]):
+    if any(f" {x} " in loc for x in ["uae", "dubai", "abu dhabi", "sharjah"]):
         return "ae"
     if any(
-        x in loc
+        f" {x} " in loc
         for x in [
             "uk",
             "london",
@@ -84,7 +95,7 @@ def _detect_country_code(location: str) -> str:
     ):
         return "gb"
     if any(
-        x in loc
+        f" {x} " in loc
         for x in [
             "germany",
             "berlin",
@@ -96,17 +107,19 @@ def _detect_country_code(location: str) -> str:
         ]
     ):
         return "de"
-    if any(x in loc for x in ["netherlands", "amsterdam", "rotterdam"]):
+    if any(f" {x} " in loc for x in ["netherlands", "amsterdam", "rotterdam"]):
         return "nl"
-    if any(x in loc for x in ["canada", "toronto", "vancouver", "montreal"]):
+    if any(f" {x} " in loc for x in ["canada", "toronto", "vancouver", "montreal"]):
         return "ca"
-    if any(x in loc for x in ["australia", "sydney", "melbourne", "brisbane"]):
+    if any(f" {x} " in loc for x in ["australia", "sydney", "melbourne", "brisbane"]):
         return "au"
-    if any(x in loc for x in ["singapore"]):
+    if any(f" {x} " in loc for x in ["singapore"]):
         return "sg"
-    if any(x in loc for x in ["france", "paris"]):
+    if any(f" {x} " in loc for x in ["france", "paris"]):
         return "fr"
-    if any(x in loc for x in ["remote", "worldwide", "global", "anywhere", "europe"]):
+    if any(
+        f" {x} " in loc for x in ["remote", "worldwide", "global", "anywhere", "europe"]
+    ):
         return "us"  # Indeed's remote/global jobs indexed under US
     return "us"  # safe default
 
@@ -132,15 +145,22 @@ def _jobsapi_headers() -> dict:
 def _skip_jobsapi(max_stored: int | None, label: str) -> dict | None:
     if not settings.jobsapi_key:
         print(f"[{label}] SKIPPED - JOBSAPI_KEY not set in server .env")
-        return {"found": 0, "stored": 0, "skipped": 0}
+        return {
+            "found": 0,
+            "stored": 0,
+            "skipped": 0,
+            "errors": [{"source": "indeed", "kind": "missing_key"}],
+        }
     if max_stored is not None and max_stored <= 0:
         print(f"[{label}] SKIPPED - storage cap already reached this cycle")
-        return {"found": 0, "stored": 0, "skipped": 0}
+        return {"found": 0, "stored": 0, "skipped": 0, "errors": []}
     return None
 
 
 async def crawl_jobs_for_user_jobsapi(
-    user: dict, max_stored: int | None = None
+    user: dict,
+    max_stored: int | None = None,
+    cache_max_age: int = search_cache.AUTO_MAX_AGE,
 ) -> dict:
     skipped_early = _skip_jobsapi(max_stored, "jobsapi-indeed")
     if skipped_early:
@@ -163,9 +183,11 @@ async def crawl_jobs_for_user_jobsapi(
     found = 0
     stored = 0
     skipped = 0
+    errors: list[dict] = []
+    dead = False  # quota / rate limit / auth: stop calling this source
 
     def _at_cap() -> bool:
-        return max_stored is not None and stored >= max_stored
+        return dead or (max_stored is not None and stored >= max_stored)
 
     async with httpx.AsyncClient(timeout=15) as client:
         for term in search_terms:
@@ -176,9 +198,11 @@ async def crawl_jobs_for_user_jobsapi(
                     break
                 country_code = _detect_country_code(raw_location)
                 location_str = _detect_location_string(raw_location)
-                await asyncio.sleep(1.5)
 
-                try:
+                async def _fetch(
+                    term=term, location_str=location_str, country_code=country_code
+                ):
+                    await asyncio.sleep(1.5)
                     resp = await client.get(
                         f"{BASE_URL}/v2/indeed/search",
                         headers=headers,
@@ -192,18 +216,32 @@ async def crawl_jobs_for_user_jobsapi(
                         },
                     )
                     resp.raise_for_status()
-                    data = resp.json()
+                    return resp.json()
+
+                try:
+                    data = await search_cache.cached_fetch(
+                        "indeed",
+                        (term, location_str, country_code),
+                        _fetch,
+                        cache_max_age,
+                    )
                 except httpx.HTTPStatusError as e:
                     body = e.response.text[:200] if e.response is not None else ""
                     print(
                         f"[jobsapi-indeed] HTTP {e.response.status_code} for "
                         f"'{term}' @ '{raw_location}' ({country_code}): {body}"
                     )
+                    kind = se.classify_exception(e)
+                    se.add_error(errors, "indeed", kind)
+                    dead = kind in se.STOP_KINDS
+                    if dead:
+                        break
                     continue
                 except Exception as e:
                     print(
                         f"[jobsapi-indeed] Error for '{term}' @ '{raw_location}' ({country_code}): {e}"
                     )
+                    se.add_error(errors, "indeed", se.NETWORK)
                     continue
 
                 jobs = data.get("data", [])
@@ -316,13 +354,17 @@ async def crawl_jobs_for_user_jobsapi(
                         "ratings": {},
                     }
 
-                    await db.jobs.insert_one(doc)
+                    if not await insert_job_if_new(
+                        db, doc
+                    ):  # another scraper stored it
+                        skipped += 1
+                        continue
                     stored += 1
                     print(
                         f"[jobsapi-indeed] Stored: {doc['title']} @ {doc['company']} ({raw_location})"
                     )
 
-    return {"found": found, "stored": stored, "skipped": skipped}
+    return {"found": found, "stored": stored, "skipped": skipped, "errors": errors}
 
 
 def _is_relevant_job(full_text: str, user: dict) -> bool:
@@ -338,9 +380,9 @@ def _is_relevant_job(full_text: str, user: dict) -> bool:
         key_skills = [s for s in all_skills if s not in skip][:5]
 
     if key_skills:
-        matches = sum(1 for sk in key_skills if sk.lower() in text)
+        matches = sum(1 for sk in key_skills if _mentions(sk, text))
         primary = user.get("primary_role", "").lower()
-        if matches == 0 and primary and primary.split()[0] not in text:
+        if matches == 0 and primary and not _mentions(primary.split()[0], text):
             return False
 
     return True

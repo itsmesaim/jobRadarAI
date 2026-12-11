@@ -1,8 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Search,
+  AlertTriangle,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -12,11 +13,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Briefcase,
+  Clock,
 } from "lucide-react";
 import toast from "react-hot-toast";
-import { JobCard } from "../components/JobCard";
+import { JobCard, FitSegments, shortWhy } from "../components/JobCard";
+import { timeAgo } from "../utils/time";
+import { CREDITS_REFETCH, creditGate, fmtCredits, scoreRestLabel } from "../utils/credits";
 import { ManualJDModal } from "../components/ManualJDModal";
-import { StatTile } from "../components/StatTile";
 import {
   LimitContactModal,
   parseLimitKindFromDetail,
@@ -72,7 +75,7 @@ const SCORE_FILTER_OPTS: {
   {
     id: "unrated",
     label: "Unrated",
-    hint: "Waiting for AI score",
+    hint: "Not scored yet",
     score_min: 0,
     score_max: 10,
     rating: "unrated",
@@ -103,15 +106,10 @@ const SOURCE_OPTS: { label: string; value: string | undefined }[] = [
   { label: "All sources", value: undefined },
   { label: "Jooble", value: "jooble" },
   { label: "Indeed", value: "jobsapi-indeed" },
+  { label: "JSearch", value: "jsearch" },
   { label: "LinkedIn", value: "jobsapi-linkedin" },
   { label: "Manual", value: "manual" },
 ];
-
-function formatTokens(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(0)}k`;
-  return String(n);
-}
 
 function timeGreeting(): string {
   const h = new Date().getHours();
@@ -268,14 +266,16 @@ function FilterChip({
 
 export function Dashboard() {
   const { user } = useAuthStore();
-  const [isCrawling, setIsCrawling] = useState(false);
-  const [scoreFilter, setScoreFilter] = useState<ScoreFilterId>("6plus");
+  const [localCrawling, setLocalCrawling] = useState(false);
+  const [scoreFilter, setScoreFilter] = useState<ScoreFilterId>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("active");
   const [statusFilter, setStatusFilter] = useState<string | undefined>(undefined);
   const [sourceFilter, setSourceFilter] = useState<string | undefined>(undefined);
   const [page, setPage] = useState(1);
   const [showManual, setShowManual] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [sortBy, setSortBy] = useState<"score" | "newest">("score");
+  const [showWeak, setShowWeak] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const navigate = useNavigate();
   const location = useLocation();
@@ -305,7 +305,7 @@ export function Dashboard() {
   const queryClient = useQueryClient();
 
   const rateMutation = useMutation({
-    mutationFn: jobsApi.rateAll,
+    mutationFn: () => jobsApi.rateAll(),
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ["crawl-status"] });
 
@@ -314,7 +314,7 @@ export function Dashboard() {
       const ratingsRemaining = res?.ratings_remaining ?? 0;
 
       if (queued === 0 || res?.message?.includes("No unrated")) {
-        toast("No unrated jobs to rate.", { duration: 3000 });
+        toast("Every job is already scored.", { duration: 3000 });
         return;
       }
 
@@ -332,7 +332,10 @@ export function Dashboard() {
       });
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
       [2000, 4000, 7000, 10000, 15000, 20000, 30000].forEach((delay) => {
-        setTimeout(() => queryClient.invalidateQueries({ queryKey: ["jobs"] }), delay);
+        setTimeout(() => {
+          queryClient.invalidateQueries({ queryKey: ["jobs"] });
+          queryClient.invalidateQueries({ queryKey: ["crawl-status"] });
+        }, delay);
       });
     },
     onError: (err: any) => {
@@ -354,14 +357,14 @@ export function Dashboard() {
   const excludeTerminal = viewMode === "active" && !statusFilter;
 
   const hasActiveFilters =
-    scoreFilter !== "6plus" ||
+    scoreFilter !== "all" ||
     !!statusFilter ||
     !!sourceFilter ||
     !!debouncedQuery ||
     viewMode !== "active";
 
   const activeFilterCount = [
-    scoreFilter !== "6plus",
+    scoreFilter !== "all",
     !!statusFilter,
     !!sourceFilter,
     !!debouncedQuery,
@@ -378,6 +381,7 @@ export function Dashboard() {
       debouncedQuery,
       viewMode,
       jobIdFilter,
+      sortBy,
     ],
     enabled: !!user,
     queryFn: () =>
@@ -392,6 +396,7 @@ export function Dashboard() {
         q: debouncedQuery || undefined,
         exclude_terminal: excludeTerminal,
         job_id: jobIdFilter,
+        sort: sortBy,
       }),
     refetchInterval: 30000,
   });
@@ -399,11 +404,17 @@ export function Dashboard() {
   const crawlMutation = useMutation({
     mutationFn: async () => {
       if (isCrawling) throw new Error("already_crawling");
-      setIsCrawling(true);
+      setLocalCrawling(true);
       return crawlerApi.search();
     },
     onSuccess: async (res) => {
-      toast.success(`Found ${res.found} jobs, ${res.stored} new`);
+      if (res.warning) {
+        // A source failed: say so, never a bare "Found 0 jobs".
+        const got = res.stored > 0 ? `${res.stored} new jobs added. ` : "";
+        toast(`${got}${res.warning}`, { duration: 7000 });
+      } else {
+        toast.success(`Found ${res.found} jobs, ${res.stored} new`);
+      }
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
       queryClient.invalidateQueries({ queryKey: ["kanban"] });
       queryClient.invalidateQueries({ queryKey: ["crawl-status"] });
@@ -438,14 +449,17 @@ export function Dashboard() {
           return;
         }
 
-        const r = await jobsApi.rateAll();
+        const r = await jobsApi.rateAll({ auto: true });
         const willRate = r?.will_rate_up_to ?? r?.queued ?? 0;
         if (willRate > 0) {
           toast(`Rating up to ${willRate} new job${willRate === 1 ? "" : "s"}...`, {
             duration: 3000,
           });
           [2000, 4000, 7000, 10000, 15000, 20000, 30000].forEach((delay) => {
-            setTimeout(() => queryClient.invalidateQueries({ queryKey: ["jobs"] }), delay);
+            setTimeout(() => {
+              queryClient.invalidateQueries({ queryKey: ["jobs"] });
+              queryClient.invalidateQueries({ queryKey: ["crawl-status"] });
+            }, delay);
           });
         }
       } catch (err: any) {
@@ -459,11 +473,11 @@ export function Dashboard() {
           toast.error(detail);
         }
       }
-      setIsCrawling(false);
+      setLocalCrawling(false);
     },
     onError: (err: any) => {
       if (err.message === "already_crawling") return;
-      setIsCrawling(false);
+      setLocalCrawling(false);
       const detail = err.response?.data?.detail || "Search failed";
       if (detail.toLowerCase().includes("limit")) {
         toast.error(detail, { duration: 6000 });
@@ -477,8 +491,20 @@ export function Dashboard() {
   const statusQ = useQuery({
     queryKey: ["crawl-status"],
     queryFn: crawlerApi.status,
-    refetchInterval: 45000,
+    // Poll fast while a search runs on the server, so a refreshed page keeps
+    // showing "Searching..." and picks the new jobs up when it finishes.
+    refetchInterval: (q) => (q.state.data?.crawl_in_progress ? 4000 : 45000),
+    ...CREDITS_REFETCH,
   });
+  const crawlingOnServer = !!statusQ.data?.crawl_in_progress;
+  const isCrawling = localCrawling || crawlingOnServer;
+  const wasCrawlingOnServer = useRef(false);
+  useEffect(() => {
+    if (wasCrawlingOnServer.current && !crawlingOnServer) {
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
+    }
+    wasCrawlingOnServer.current = crawlingOnServer;
+  }, [crawlingOnServer, queryClient]);
 
   // 404 (no CV uploaded yet) is a valid, expected state here, don't retry it.
   const cvQ = useQuery({ queryKey: ["cv"], queryFn: cvApi.get, retry: false });
@@ -513,21 +539,14 @@ export function Dashboard() {
   const ratingsRemaining = isFull ? 999 : Math.max(0, ratingsLimit - ratingsUsed);
   const isRatingsLimited = !isFull && ratingsUsed >= ratingsLimit;
 
-  const dailyTokensUsed = usage?.daily_tokens_used ?? 0;
+  const gate = creditGate(usage, isFull);
   const dailyTokenLimit = usage?.daily_token_limit ?? 0;
-  const monthlyTokensUsed = usage?.monthly_tokens_used ?? 0;
-  const monthlyTokenLimit = usage?.monthly_token_limit ?? 0;
-  const tokensUnlimited =
-    isFull || usage?.token_quota_unlimited || (dailyTokenLimit <= 0 && monthlyTokenLimit <= 0);
-  const dailyTokensRemaining =
-    dailyTokenLimit > 0 ? Math.max(0, dailyTokenLimit - dailyTokensUsed) : null;
-  const monthlyTokensRemaining =
-    monthlyTokenLimit > 0 ? Math.max(0, monthlyTokenLimit - monthlyTokensUsed) : null;
-  const isDailyTokensLimited =
-    !tokensUnlimited && dailyTokenLimit > 0 && dailyTokensRemaining === 0;
-  const isMonthlyTokensLimited =
-    !tokensUnlimited && monthlyTokenLimit > 0 && monthlyTokensRemaining === 0;
-  const isTokensLimited = isDailyTokensLimited || isMonthlyTokensLimited;
+  const tokensUnlimited = gate.unlimited;
+  const dailyTokensRemaining = gate.dailyLeft;
+  const hasTopup = gate.hasTopup;
+  const isDailyTokensLimited = gate.dailyOut;
+  const isMonthlyTokensLimited = gate.monthlyOut;
+  const isTokensLimited = gate.blocked;
   const tokenLimitKind: LimitKind = isMonthlyTokensLimited ? "token_monthly" : "token_daily";
 
   const searchesUsed = usage?.searches_used ?? 0;
@@ -540,9 +559,27 @@ export function Dashboard() {
   const jobs = data?.jobs ?? [];
   const totalPages = data?.pages ?? 1;
 
-  const applySoonCount = usage?.apply_soon_count ?? 0;
-  const strongMatchesCount = usage?.strong_matches_count ?? 0;
+  // "Do this next": the best strong match not yet applied to.
+  const nextQ = useQuery({
+    queryKey: ["jobs", userId, "next-step"],
+    enabled: !!user,
+    queryFn: () =>
+      jobsApi.list({
+        score_min: 7,
+        score_max: 10,
+        rating: "rated",
+        exclude_terminal: true,
+        limit: 1,
+        sort: "score",
+      }),
+  });
+  const nextJob = nextQ.data?.jobs?.[0];
+  const hasCv = cvQ.isSuccess && !!cvQ.data;
+  const followUps: number = usage?.stale_followup_count ?? 0;
+
   const unratedCount = usage?.unrated_count ?? 0;
+  const restCredits: number | null = (usage as any)?.score_rest_credits ?? null;
+  const restLabel = scoreRestLabel(unratedCount, restCredits);
   const activeAccountCount = usage?.active_count ?? data?.account_total ?? 0;
   const lastCrawlLabel = formatLastCrawl(usage?.last_crawl_at);
   const firstName = user?.name?.trim().split(/\s+/)[0] || "there";
@@ -557,31 +594,10 @@ export function Dashboard() {
   };
 
   const clearAllFilters = () => {
-    setScoreFilter("6plus");
+    setScoreFilter("all");
     setStatusFilter(undefined);
     setSourceFilter(undefined);
     setSearchQuery("");
-    setViewMode("active");
-    setPage(1);
-  };
-
-  const showApplySoon = () => {
-    setScoreFilter("8plus");
-    setStatusFilter("NEW");
-    setViewMode("all");
-    setPage(1);
-  };
-
-  const showUnrated = () => {
-    setScoreFilter("unrated");
-    setStatusFilter(undefined);
-    setViewMode("all");
-    setPage(1);
-  };
-
-  const showStrongMatches = () => {
-    setScoreFilter("7plus");
-    setStatusFilter(undefined);
     setViewMode("active");
     setPage(1);
   };
@@ -595,83 +611,181 @@ export function Dashboard() {
   const dailyTokensLeft = dailyTokensRemaining ?? 0;
   const searchesNearLimit = !isFull && searchesRemaining <= 1;
   const ratingsNearLimit = !isFull && (isRatingsLimited || ratingsRemaining <= 2);
-  const tokensNearLimit =
-    !tokensUnlimited &&
-    dailyTokenLimit > 0 &&
-    (isTokensLimited || dailyTokensLeft <= dailyTokenLimit * 0.2);
-  const packsNearLimit = !packsUnlimited && packsRemaining <= 1;
+  const tokensNearLimit = gate.nearLimit;
+  const packsNearLimit = !packsUnlimited && packsRemaining <= 0;
   const showLimitWarning =
     !!usage &&
     !user?.isAdmin &&
     !isFull &&
     (searchesNearLimit || ratingsNearLimit || tokensNearLimit || packsNearLimit);
 
+  const nextWhere = nextJob
+    ? [
+        nextJob.company,
+        nextJob.location,
+        nextJob.salary_text,
+        (nextJob.posted_at_actual || nextJob.crawled_at) &&
+          `${nextJob.posted_at_actual ? "posted" : "found"} ${timeAgo(nextJob.posted_at_actual || nextJob.crawled_at)}`,
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : "";
+  const nextMet = nextJob?.matched_strengths?.length ?? 0;
+  const nextTotal = nextMet + (nextJob?.gaps?.length ?? 0);
+  const goodJobs = jobs.filter((j) => j.score == null || j.score >= 5);
+  const weakJobs = jobs.filter((j) => j.score != null && j.score < 5);
+  const invalidateJobs = () => {
+    queryClient.invalidateQueries({ queryKey: ["jobs"] });
+    queryClient.invalidateQueries({ queryKey: ["kanban"] });
+  };
+
   return (
-    <div className="page-shell dash-page">
-      <div className="dash-hero">
-        <div className="dash-header">
-          <p className="dash-greeting">
-            {timeGreeting()}, {firstName}
-          </p>
-          <h1 className="page-title text-display">Your jobs</h1>
-          <p className="page-subtitle">
-            {viewMode === "active"
-              ? "Active opportunities. Applied and rejected stay in Track unless you show All."
-              : "Everything you have saved. Filter by score, status, or keyword."}
-            {lastCrawlLabel && <span className="dash-last-crawl"> · {lastCrawlLabel}</span>}
-          </p>
-        </div>
-
-        {usage && (
-          <div className="dash-metrics">
-            <StatTile
-              label={hasActiveFilters ? "Matching" : "Active"}
-              value={hasActiveFilters ? (data?.total ?? "-") : activeAccountCount}
-              hint={
-                hasActiveFilters
-                  ? `of ${activeAccountCount} active`
-                  : `${usage.my_jobs ?? 0} total saved`
-              }
-            />
-            <StatTile
-              label="Strong matches"
-              value={strongMatchesCount}
-              hint="Score 7+ · tap to filter"
-              tone="success"
-              onClick={showStrongMatches}
-            />
-            <StatTile
-              label="Apply soon"
-              value={applySoonCount}
-              hint="8+ still New · tap to view"
-              tone={applySoonCount > 0 ? "warning" : undefined}
-              highlight={applySoonCount > 0}
-              onClick={showApplySoon}
-            />
-            <StatTile
-              label="Needs rating"
-              value={unratedCount}
-              hint="Waiting for AI · tap to filter"
-              tone={unratedCount > 0 ? "accent" : undefined}
-              onClick={showUnrated}
-            />
+    <div className="page-shell dash-page dn-page">
+      <section className="dn-next" aria-labelledby="dn-next-h">
+        <p className="dn-greet">
+          {timeGreeting()}, {firstName}. Here is what to do next.
+        </p>
+        <div className="dn-card">
+          <div className="dn-card-main">
+            {profileCheckReady && !hasCv ? (
+              <>
+                <h1 id="dn-next-h" className="dn-title">
+                  Upload your CV
+                </h1>
+                <p className="dn-lead">
+                  We read every job against it, so you see the good ones first and why they fit.
+                </p>
+                <div className="dn-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => navigate("/settings")}
+                  >
+                    Upload your CV
+                  </button>
+                </div>
+              </>
+            ) : nextJob ? (
+              <>
+                <h1 id="dn-next-h" className="dn-title">
+                  Apply to {nextJob.title}
+                  {nextJob.company ? ` at ${nextJob.company}` : ""}
+                </h1>
+                {nextWhere && <p className="dn-muted">{nextWhere}</p>}
+                {shortWhy(nextJob.verdict) && (
+                  <p className="dn-lead">{shortWhy(nextJob.verdict)}</p>
+                )}
+                <div className="dn-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => navigate(`/jobs/${nextJob.id}`)}
+                  >
+                    {nextJob.apply_pack_ready ? "Download my CV" : "Make my CV and cover letter"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => navigate(`/jobs/${nextJob.id}`)}
+                  >
+                    Read the job
+                  </button>
+                </div>
+              </>
+            ) : unratedCount > 0 ? (
+              <>
+                <h1 id="dn-next-h" className="dn-title">
+                  Score your {unratedCount} new job{unratedCount === 1 ? "" : "s"}
+                </h1>
+                <p className="dn-lead">
+                  We scored the closest matches for you. The rest wait here, so you only spend
+                  credits on the jobs you want scored.
+                </p>
+                <div className="dn-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={rateMutation.isPending}
+                    onClick={() =>
+                      canRate
+                        ? rateMutation.mutate()
+                        : openLimitModal(isTokensLimited ? tokenLimitKind : "rating")
+                    }
+                  >
+                    {rateMutation.isPending ? "Scoring..." : restLabel}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h1 id="dn-next-h" className="dn-title">
+                  Look for new jobs
+                </h1>
+                <p className="dn-lead">No strong matches are waiting right now.</p>
+                <div className="dn-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isCrawling}
+                    onClick={() => {
+                      if (!requireCompleteProfile()) return;
+                      if (!canSearch) {
+                        openLimitModal(isTokensLimited ? tokenLimitKind : "search");
+                        return;
+                      }
+                      crawlMutation.mutate();
+                    }}
+                  >
+                    {isCrawling ? "Searching..." : "Look for new jobs"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
-        )}
-
-        {applySoonCount > 0 && (
-          <div className="dash-apply-banner" role="status">
-            <div className="dash-apply-banner-copy">
-              <strong>Apply soon</strong>
-              <span>
-                {applySoonCount} role{applySoonCount === 1 ? "" : "s"} scoring 8+ still marked New
-              </span>
+          {nextJob && nextJob.score != null && (
+            <div
+              className="dn-meter"
+              role="img"
+              aria-label={`Fit ${nextJob.score} out of 10${nextTotal ? `. Matches ${nextMet} of ${nextTotal} things the job asks for.` : ""}`}
+            >
+              <div className="dn-meter-num">
+                <span>{nextJob.score}</span> out of 10
+              </div>
+              <FitSegments job={nextJob} size="lg" />
+              {nextTotal > 0 && (
+                <p className="dn-muted">
+                  You match {nextMet} of the {nextTotal} things this job asks for.
+                </p>
+              )}
             </div>
-            <button type="button" className="btn btn-primary" onClick={showApplySoon}>
-              View top matches
+          )}
+        </div>
+      </section>
+
+      {statusQ.data?.last_crawl_message && !isCrawling && (
+        <p className="dn-source-note" role="status">
+          <AlertTriangle size={16} aria-hidden="true" />
+          Your last search had a problem. {statusQ.data.last_crawl_message}
+        </p>
+      )}
+
+      {followUps > 0 && (
+        <section className="dn-today" aria-labelledby="dn-today-h">
+          <h2 id="dn-today-h" className="dn-h2">
+            Today
+          </h2>
+          <div className="dn-today-row">
+            <Clock size={20} aria-hidden="true" className="dn-today-icon" />
+            <p>
+              {followUps} application{followUps === 1 ? " has" : "s have"} had no reply for{" "}
+              {usage?.stale_followup_days ?? 7} days or more. A short follow-up often gets one.
+            </p>
+            <button type="button" className="dn-btn" onClick={() => navigate("/kanban")}>
+              Write a follow-up
             </button>
           </div>
-        )}
-      </div>
+        </section>
+      )}
 
       {showLimitWarning && (
         <div
@@ -691,12 +805,10 @@ export function Dashboard() {
                   : null,
                 tokensNearLimit
                   ? isTokensLimited
-                    ? "AI tokens used up"
-                    : `${formatTokens(dailyTokensLeft)} AI tokens left`
+                    ? "AI credits used up"
+                    : `${fmtCredits(dailyTokensLeft)} left`
                   : null,
-                packsNearLimit
-                  ? `${packsRemaining} CV pack${packsRemaining === 1 ? "" : "s"} left`
-                  : null,
+                packsNearLimit ? "Not enough credits for a tailored CV" : null,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -722,13 +834,32 @@ export function Dashboard() {
         </div>
       )}
 
-      {/* Toolbar */}
-      <div className="dash-toolbar">
-        <button onClick={() => setShowManual(true)} className="btn btn-ghost">
-          <Plus size={14} /> Paste JD
-        </button>
-
+      <div className="dn-list-head">
+        <div className="dn-list-title">
+          <h2 className="dn-h2">Your matches</h2>
+          <p className="dn-muted">
+            {data?.total ?? 0} job{data?.total === 1 ? "" : "s"}
+            {hasActiveFilters ? " match your filters" : " in your list"}
+            {lastCrawlLabel ? `. ${lastCrawlLabel}.` : "."}
+          </p>
+        </div>
+        <label className="dn-sort">
+          Sort by
+          <select
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value as "score" | "newest");
+              setPage(1);
+            }}
+          >
+            <option value="score">Best match</option>
+            <option value="newest">Newest</option>
+          </select>
+        </label>
         <button
+          type="button"
+          className="dn-btn"
+          disabled={isCrawling}
           onClick={() => {
             if (!requireCompleteProfile()) return;
             if (!canSearch) {
@@ -737,276 +868,132 @@ export function Dashboard() {
             }
             crawlMutation.mutate();
           }}
-          disabled={isCrawling}
-          className="btn btn-primary"
         >
-          <Search size={14} />
-          {isCrawling
-            ? "Searching..."
-            : isFull
-              ? "Search jobs"
-              : `Search jobs (${searchesRemaining} left)`}
+          {isCrawling ? "Searching..." : "Look for new jobs"}
         </button>
+      </div>
 
-        <button
-          onClick={() => {
-            if (!canRate) {
-              openLimitModal(isTokensLimited ? tokenLimitKind : "rating");
-              return;
-            }
-            rateMutation.mutate();
-          }}
-          disabled={rateMutation.isPending}
-          className="btn btn-secondary"
-          style={!canRate ? { opacity: 0.6 } : {}}
-        >
-          {rateMutation.isPending ? (
-            <>
-              <Loader size={14} className="animate-spin" /> Rating...
-            </>
-          ) : canRate ? (
-            <>{isFull ? "Rate now" : `Rate now (${ratingsRemaining} left)`}</>
-          ) : isTokensLimited ? (
-            <>AI limit reached</>
-          ) : (
-            <>Rate limit reached</>
-          )}
-        </button>
-
+      <div className="dn-tools">
         <input
-          type="text"
-          placeholder="Search title, company, location, or JD keyword..."
-          title="Search narrows within the score/status filters below, set them first, then search"
+          type="search"
+          placeholder="Search your jobs"
+          aria-label="Search your jobs by title, company, place or word"
           value={searchQuery}
           onChange={(e) => {
             setSearchQuery(e.target.value);
             setJobIdFilter(undefined);
             setPage(1);
           }}
-          className="input dash-search-input"
+          className="input dn-search"
         />
-
-        <div className="dash-toolbar-spacer" />
-
-        <button onClick={() => setShowFilters(!showFilters)} className="btn btn-ghost">
-          <SlidersHorizontal size={13} />
-          Filters
-          {activeFilterCount > 0 && (
-            <span
-              style={{
-                background: "var(--accent)",
-                color: "#fff",
-                borderRadius: "50%",
-                width: 18,
-                height: 18,
-                fontSize: "var(--text-xs)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              {activeFilterCount}
-            </span>
-          )}
+        <button type="button" onClick={() => setShowManual(true)} className="dn-link">
+          <Plus size={14} /> Add a job by hand
         </button>
-
+        {unratedCount > 0 && (
+          <button
+            type="button"
+            className="dn-link"
+            disabled={rateMutation.isPending}
+            onClick={() =>
+              canRate
+                ? rateMutation.mutate()
+                : openLimitModal(isTokensLimited ? tokenLimitKind : "rating")
+            }
+          >
+            {rateMutation.isPending ? "Scoring..." : restLabel}
+          </button>
+        )}
         <button
-          onClick={() => refetch()}
-          className="btn btn-ghost"
-          style={{ padding: "var(--space-2) var(--space-3)" }}
+          type="button"
+          onClick={() => setShowFilters(!showFilters)}
+          className="dn-link"
+          aria-expanded={showFilters}
         >
-          <RefreshCw size={14} />
+          <SlidersHorizontal size={14} /> Filters
+          {activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
         </button>
       </div>
 
-      {/* Always-visible filter bar: score chips + Active/All toggle, two rows so mobile never overlaps */}
-      <div
-        style={{
-          marginBottom: "var(--space-4)",
-          paddingBottom: "var(--space-4)",
-          borderBottom: "1px solid var(--border)",
-        }}
-      >
-        {/* Row 1: score chips */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "var(--space-2)",
-            flexWrap: "wrap",
-            marginBottom: "var(--space-3)",
-          }}
-        >
-          <span
-            style={{
-              fontSize: "var(--text-xs)",
-              color: "var(--text-muted)",
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: "0.05em",
-              whiteSpace: "nowrap",
-            }}
-          >
-            Score
-          </span>
-          {SCORE_FILTER_OPTS.map((o) => (
-            <FilterChip
-              key={o.id}
-              label={o.label}
-              active={scoreFilter === o.id}
-              onClick={() => {
-                setScoreFilter(o.id);
-                setJobIdFilter(undefined);
-                setPage(1);
-              }}
-            />
-          ))}
-        </div>
-
-        {/* Row 2: view mode toggle, always on its own line, right-aligned */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-          }}
-        >
-          <span
-            style={{
-              fontSize: "var(--text-xs)",
-              color: "var(--text-muted)",
-              marginRight: "var(--space-2)",
-            }}
-          >
-            Show:
-          </span>
-          <div
-            style={{
-              display: "flex",
-              gap: "var(--space-1)",
-              background: "var(--bg-secondary)",
-              borderRadius: "var(--radius-pill)",
-              padding: "var(--space-1)",
-              border: "1px solid var(--border)",
-            }}
-          >
-            <button
-              onClick={() => {
-                setViewMode("active");
-                setStatusFilter(undefined);
-                setJobIdFilter(undefined);
-                setPage(1);
-              }}
-              style={{
-                padding: "var(--space-1) var(--space-4)",
-                borderRadius: "var(--radius-pill)",
-                border: "none",
-                fontSize: "var(--text-xs)",
-                cursor: "pointer",
-                background: viewMode === "active" ? "var(--bg-card)" : "transparent",
-                color: viewMode === "active" ? "var(--text)" : "var(--text-muted)",
-                fontWeight: viewMode === "active" ? 600 : 400,
-                boxShadow: viewMode === "active" ? "var(--shadow-sm)" : "none",
-                transition: "all 0.15s",
-              }}
-            >
-              Active
-            </button>
-            <button
-              onClick={() => {
-                setViewMode("all");
-                setJobIdFilter(undefined);
-                setPage(1);
-              }}
-              style={{
-                padding: "var(--space-1) var(--space-4)",
-                borderRadius: "var(--radius-pill)",
-                border: "none",
-                fontSize: "var(--text-xs)",
-                cursor: "pointer",
-                background: viewMode === "all" ? "var(--bg-card)" : "transparent",
-                color: viewMode === "all" ? "var(--text)" : "var(--text-muted)",
-                fontWeight: viewMode === "all" ? 600 : 400,
-                boxShadow: viewMode === "all" ? "var(--shadow-sm)" : "none",
-                transition: "all 0.15s",
-              }}
-            >
-              All
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Expandable filter panel, status + source */}
       {showFilters && (
-        <div
-          className="card"
-          style={{
-            padding: "var(--space-4)",
-            marginBottom: "var(--space-5)",
-            display: "flex",
-            flexDirection: "column",
-            gap: "var(--space-4)",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "var(--space-3)",
-              flexWrap: "wrap",
-            }}
-          >
-            <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
-              Advanced filters, applied on top of score and view mode above.
-            </p>
-            {hasActiveFilters && (
+        <div className="card dn-fpanel">
+          <div className="dn-frow">
+            <span className="dn-flabel">Score</span>
+            <div className="dn-fchips">
+              {SCORE_FILTER_OPTS.map((o) => (
+                <FilterChip
+                  key={o.id}
+                  label={o.label}
+                  active={scoreFilter === o.id}
+                  onClick={() => {
+                    setScoreFilter(o.id);
+                    setJobIdFilter(undefined);
+                    setPage(1);
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="dn-frow">
+            <span className="dn-flabel">Status</span>
+            <div className="dn-fchips">
+              {STATUS_OPTS.map((o) => (
+                <FilterChip
+                  key={o.label}
+                  label={o.label}
+                  active={statusFilter === o.value}
+                  onClick={() => handleStatusFilter(o.value)}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="dn-frow">
+            <span className="dn-flabel">Source</span>
+            <div className="dn-fchips">
+              {SOURCE_OPTS.map((o) => (
+                <FilterChip
+                  key={o.label}
+                  label={o.label}
+                  active={sourceFilter === o.value}
+                  onClick={() => {
+                    setSourceFilter(o.value);
+                    setPage(1);
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="dn-frow">
+            <span className="dn-flabel">Show</span>
+            <div className="dn-fseg" role="group" aria-label="Which jobs to show">
               <button
-                onClick={clearAllFilters}
-                className="btn btn-ghost"
-                style={{ fontSize: "var(--text-xs)", padding: "var(--space-2) var(--space-3)" }}
+                type="button"
+                className={viewMode === "active" ? "on" : ""}
+                onClick={() => {
+                  setViewMode("active");
+                  setStatusFilter(undefined);
+                  setJobIdFilter(undefined);
+                  setPage(1);
+                }}
               >
-                Clear all
+                Active
+              </button>
+              <button
+                type="button"
+                className={viewMode === "all" ? "on" : ""}
+                onClick={() => {
+                  setViewMode("all");
+                  setJobIdFilter(undefined);
+                  setPage(1);
+                }}
+              >
+                Everything
+              </button>
+            </div>
+            {hasActiveFilters && (
+              <button type="button" onClick={clearAllFilters} className="dn-fclear">
+                Clear all filters
               </button>
             )}
-          </div>
-
-          <div style={{ display: "flex", gap: "var(--space-5)", flexWrap: "wrap" }}>
-            <div>
-              <p className="label" style={{ marginBottom: "var(--space-2)" }}>
-                Status
-              </p>
-              <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
-                {STATUS_OPTS.map((o) => (
-                  <FilterChip
-                    key={o.label}
-                    label={o.label}
-                    active={statusFilter === o.value}
-                    onClick={() => handleStatusFilter(o.value)}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <p className="label" style={{ marginBottom: "var(--space-2)" }}>
-                Source
-              </p>
-              <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
-                {SOURCE_OPTS.map((o) => (
-                  <FilterChip
-                    key={o.label}
-                    label={o.label}
-                    active={sourceFilter === o.value}
-                    onClick={() => {
-                      setSourceFilter(o.value);
-                      setPage(1);
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
           </div>
         </div>
       )}
@@ -1019,14 +1006,18 @@ export function Dashboard() {
             {hasActiveFilters ? <SlidersHorizontal size={28} /> : <Briefcase size={28} />}
           </div>
           <h2 className="dash-empty-title">
-            {hasActiveFilters ? "No jobs match these filters" : "Your pipeline is empty"}
+            {hasActiveFilters
+              ? activeAccountCount > 0
+                ? `${activeAccountCount} job${activeAccountCount === 1 ? " is" : "s are"} hidden by your filters`
+                : "No jobs match these filters"
+              : "No jobs yet"}
           </h2>
           <p className="dash-empty-text">
             {hasActiveFilters
               ? viewMode === "active"
                 ? "Try switching to All to include applied and rejected roles, or clear filters."
                 : "Broaden the score range or clear filters to see more roles."
-              : "Run a search to crawl Indeed and Jooble against your CV, then rate matches with AI."}
+              : "Search once and we will find jobs on Indeed and Jooble that match your CV, then score each one."}
           </p>
           {!hasActiveFilters ? (
             <button
@@ -1070,22 +1061,62 @@ export function Dashboard() {
           )}
         </div>
       ) : (
-        <div className="jobs-grid">
-          {jobs.map((job) => (
-            <JobCard
-              key={job.id}
-              job={job}
-              onStatusChange={() => {
-                queryClient.invalidateQueries({ queryKey: ["jobs"] });
-                queryClient.invalidateQueries({ queryKey: ["kanban"] });
-              }}
-              onHidden={() => queryClient.invalidateQueries({ queryKey: ["jobs"] })}
-            />
-          ))}
-        </div>
+        <>
+          {goodJobs.length > 0 && (
+            <ol className="dn-list">
+              {goodJobs.map((job) => (
+                <JobCard
+                  key={job.id}
+                  job={job}
+                  variant="row"
+                  onStatusChange={invalidateJobs}
+                  onHidden={invalidateJobs}
+                />
+              ))}
+            </ol>
+          )}
+          {weakJobs.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="dn-weak-toggle"
+                aria-expanded={showWeak || goodJobs.length === 0}
+                onClick={() => setShowWeak(!showWeak)}
+              >
+                {showWeak || goodJobs.length === 0
+                  ? "Hide weaker matches"
+                  : `Show ${weakJobs.length} weaker match${weakJobs.length === 1 ? "" : "es"}`}
+              </button>
+              {(showWeak || goodJobs.length === 0) && (
+                <ol className="dn-list is-weak">
+                  {weakJobs.map((job) => (
+                    <JobCard
+                      key={job.id}
+                      job={job}
+                      variant="row"
+                      onStatusChange={invalidateJobs}
+                      onHidden={invalidateJobs}
+                    />
+                  ))}
+                </ol>
+              )}
+            </>
+          )}
+        </>
       )}
 
       {totalPages > 1 && <Pagination page={page} totalPages={totalPages} onPage={setPage} />}
+
+      {usage && !tokensUnlimited && dailyTokenLimit > 0 && (
+        <p className="dn-credits">
+          AI credits today: {fmtCredits(dailyTokensRemaining ?? 0)} left of{" "}
+          {fmtCredits(dailyTokenLimit)}
+          {hasTopup
+            ? `, plus ${(usage as any).topup_credits_remaining.toLocaleString()} recharged credits`
+            : ""}
+          . Scoring, chat and tailored CVs all use them. They reset at midnight.
+        </p>
+      )}
 
       {showManual && (
         <ManualJDModal

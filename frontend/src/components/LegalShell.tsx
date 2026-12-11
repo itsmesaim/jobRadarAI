@@ -4,7 +4,7 @@ import { Logo } from "./Logo";
 export function LegalSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section style={{ marginBottom: 36 }}>
-      <h2 style={{ fontSize: 20, fontWeight: 700, margin: "0 0 10px", color: "var(--text)" }}>
+      <h2 style={{ fontSize: 20, fontWeight: 600, margin: "0 0 10px", color: "var(--text)" }}>
         {title}
       </h2>
       <div style={{ fontSize: 15, color: "var(--text-secondary)", lineHeight: 1.75 }}>
@@ -38,7 +38,7 @@ export function LegalShell({ title, children }: { title: string; children: React
         <h1
           style={{
             fontSize: "clamp(32px, 5vw, 44px)",
-            fontWeight: 800,
+            fontWeight: 600,
             letterSpacing: "-0.02em",
             margin: "0 0 10px",
             color: "var(--text)",
@@ -47,7 +47,7 @@ export function LegalShell({ title, children }: { title: string; children: React
           {title}
         </h1>
         <p style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 40 }}>
-          Last updated: 2026-09-24
+          Last updated: 2026-12-11
         </p>
         {children}
         <nav

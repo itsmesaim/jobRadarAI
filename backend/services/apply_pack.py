@@ -5,6 +5,7 @@ Apply pack, premium CV tailoring output (ATS keywords, XYZ bullets, LaTeX snippe
 from __future__ import annotations
 
 import asyncio
+from services.tracing import trace
 import json
 import re
 import time
@@ -15,10 +16,15 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from config import settings
+from services import bullet_review, cover_letter, keyword_coverage
+from services.limits import revise_rounds_allowed
+from services.apply_pack_backstops import humanizer_field_failures, validate_notes
+from services.pack_fix import autofix, cv_tells, letter_faults
+from services.pack_quality import banned_phrases, check_pack
 from services.ai_usage import record_from_llm_response
 from services.jd_text import is_incomplete_jd
 from services.llm import get_rating_llm, structured_output_kwargs
-from services.ai_models import get_cost_multiplier, get_default_model_for_provider
+from services.ai_models import pick_llm
 from services.cv_latex_boilerplate import (
     _clean_bullet,
     _de_emdash,
@@ -33,6 +39,7 @@ from services.rating import (
     generate_job_brief,
 )
 from services.prompt_safety import fence
+from services.skill_prompts import humanizer_system_prompt
 from services.user_time import user_local_time
 
 MIN_APPLY_PACK_SCORE = 6
@@ -50,7 +57,7 @@ def _attribution_line(user: dict) -> str:
     name = user.get("name") or "you"
     local = user_local_time(user, datetime.now(timezone.utc))
     when = local.strftime("%Y-%m-%d %H:%M %Z")
-    return f"Built by JobRadarAI ({settings.frontend_url.rstrip('/')}) for {name} on {when}"
+    return f"Built by {settings.app_name.replace(' ', '')} ({settings.frontend_url.rstrip('/')}) for {name} on {when}"
 
 
 DRAFT_SYSTEM_PROMPT = """
@@ -95,33 +102,32 @@ Rules:
   Do not open every single bullet with the same word, e.g. "Accomplished", that reads as an
   obvious template stamped 10+ times in a row, vary rhythm and sentence opening like an actual
   person wrote it, while keeping the underlying XYZ/X-Z measured-by structure intact.
-- cover_letter: four SEPARATE fields, each different content, a real hiring-manager letter not
-  a four-bullet form. Recruiter-readable: lead with match, prove it, name the one stack gap
-  the posting leans on, close on this job's actual work.
+- cover_letter: separate fields, each different content, a real hiring-manager letter, not a
+  form. Lead with the match, prove it, close on this job's actual work. THE LETTER NEVER MENTIONS
+  A MISSING SKILL, TOOL OR EXPERIENCE: no "I have not used X", no "limited experience", no "though I
+  am new to", no "yet", no admission of any kind. If the candidate lacks something, the letter
+  simply does not bring it up and builds on what the candidate does have. Gaps go only in
+  gaps_named, which is a private list the candidate reads and the employer never sees.
     - strongest_match: 1-2 sentences, the single strongest unambiguous match, stated as fact, no
       "excited", no "aligns with"/"aligns directly".
     - concrete_example: 1-2 sentences. Map TWO distinct MASTER CV proof points to the JD's own
       wording when the posting has two themes (e.g. core stack AND a named product/process).
-      Different substance from strongest_match and from gaps_named, do not reuse the same
-      accomplishment or the same sentence you already used elsewhere.
-    - gaps_named:
-        * One sentence per ESSENTIAL gap (same order as listed). NAME the missing tech, then
-          pivot to the closest real transferable evidence in the SAME sentence using TAILORING
-          TIPS, e.g. "My REST API experience is in FastAPI rather than Flask specifically, though
-          the same request/response and middleware patterns apply directly." NOT "My FastAPI
-          experience closely aligns with Flask API development" alone. NO hedging ("my background
-          doesn't include formal X experience" is hedging, banned) and no flat admission with
-          zero reframe when a reframe is already in TAILORING TIPS.
-        * If there are zero Essential gaps: still write ONE sentence for the single Preferred/
-          Desirable gap the JD leans on hardest, especially any gap a TAILORING TIP told you to
-          acknowledge (e.g. "actively working through native AWS managed services"). Empty only
-          when there is no such gap and no such tip. Never claim the missing stack as a skill.
+      Different substance from strongest_match, do not reuse the same accomplishment or the same
+      sentence you already used elsewhere.
+    - gaps_named: PRIVATE "gaps and prep" notes, never part of the letter. One entry per ESSENTIAL
+      gap (same order as listed), each in the form "Gap: <the missing thing>. Prep: <one concrete
+      step, or the closest real evidence to mention in an interview>". If there are zero Essential
+      gaps, add one entry for the single Preferred gap the JD leans on hardest, or for any gap a
+      TAILORING TIP names. Empty only when there is no such gap. Never claim the missing stack as
+      a skill anywhere else.
+    - why_this_job: one sentence naming a concrete responsibility or problem FROM THE POSTING and
+      linking it to the candidate's real work. No flattery ("innovative", "inspiring culture"), no
+      company facts that are not in the JD text. Empty string when the posting is too generic.
     - close: one sentence, specific, tied to this posting's actual work, never generic
       ("I look forward to hearing from you", "I look forward to discussing", "I'm confident I'd be
       a great fit" are all banned, that's the same generic pattern with different wording).
-  This structure applies regardless of FIT SCORE, only the tone of strongest_match shifts: FIT
-  SCORE >= 8 leads with the single strongest technical match as fact; FIT SCORE 6-7 still leads
-  with a real match first, gaps come after, never the reverse.
+  FIT SCORE >= 8 leads with the single strongest technical match as fact; FIT SCORE 6-7 still
+  leads with a real match first.
 - honest_notes: 1-3 caveats (e.g. structural mismatch, thin JD). No invented positives.
 - selected_projects: separately from tailored_experience, pick 3-4 MASTER CV projects for this JD.
   Default 4-5 tailored bullets per project (MASTER CV may have 6-7, trim to the JD-relevant ones).
@@ -162,6 +168,11 @@ Rules:
   relevant to this JD can be omitted entirely.
 
 Keep language concrete. Use only project names, companies, and stack from MASTER CV.
+
+WORDING FOR THE CANDIDATE: everything you write that the candidate will read (honest_notes,
+ats_fixes, issue reasons, summary, bullets, cover letter) calls their background "your CV".
+Never write MASTER CV, MASTER_CV, KEEP_TERMS, backstop, humanizer, drafter, the tier names
+R1, R2 or R3, or any field name.
 """.strip()
 
 
@@ -170,12 +181,18 @@ You are an Applicant Tracking System (ATS) screener. You did NOT write the draft
 different pass did, so read it cold and try to reject it, exactly like a real ATS/recruiter
 scan would. Do not assume the draft is already optimized.
 
-- Extract important terms from the JD (tools, frameworks, certifications, role phrases). Using
-  MASTER CV (the candidate's real, complete background) and the DRAFT text together, split JD
-  terms into matched (the draft's summary/bullets/skills/cover letter actually demonstrate it,
-  or MASTER CV supports it) vs missing (JD asks for it, neither the draft nor MASTER CV shows it).
-- Before listing anything as missing, re-read the FULL MASTER CV Experience, Projects, and Skills
-  text yourself and confirm the term genuinely does not appear anywhere (including inside longer
+- Extract important terms from the JD (tools, frameworks, certifications, role phrases). Use only
+  terms that appear in the JD text itself, copied as the JD writes them. Never list a term that
+  only the MASTER CV or the draft has. Split them into matched vs missing:
+    * matched = the term is in the actual DRAFT text (summary, bullets, skills or cover letter).
+    * missing = the term is not in the DRAFT text. A term that is in MASTER CV but not in the
+      DRAFT is missing, never matched: raise it as an issue (tier R2, owner drafter, direction
+      "add to a CV bullet or the skills list, MASTER CV supports it"). A term MASTER CV does not
+      have is a real gap: list it as missing and do not raise a CV fix.
+  JD keywords belong in CV bullets and the skills list. The cover letter uses a term only when it
+  fits the sentence, so never raise an issue just because a JD term is absent from the letter.
+- Before calling a missing term a real gap, re-read the FULL MASTER CV Experience, Projects, and
+  Skills text yourself and confirm the term genuinely does not appear anywhere (including inside longer
   bullets, e.g. "AWS (EC2, S3)" satisfies "AWS", do not miss keywords buried in a longer phrase).
 - Tier every keyword (Essential vs Desirable / Required vs Preferred) using the JD's OWN section
   headers exactly as written. Never infer or upgrade a tier from wording alone, if the JD lists a
@@ -184,18 +201,17 @@ scan would. Do not assume the draft is already optimized.
   actually satisfies the JD's requirement, not just a similar-sounding one. A CV term that sounds
   related but doesn't cover the JD ask (e.g. "mobile-first responsive web" ≠ "native mobile app
   development"; "LangSmith observability" ≠ "frontend observability tooling like Sentry/Lighthouse")
-  must NOT be listed as matched, put it in missing instead, or if listed as matched, append an
-  inline caveat to the string itself, e.g. "mobile-first development (web only, does not cover
-  native mobile app development)".
+  must NOT be listed as matched, put it in missing instead.
 - Specifically check for named AI/agent protocols or frameworks the JD calls out as core requirements
   (e.g. MCP / Model Context Protocol server experience). If MASTER CV only shows the candidate
   learning or building toward it (not shipped/production experience), list it as missing, do not
   treat "currently learning X" as equivalent to having X.
-- ats_alignment_pct: 0-100 honest keyword alignment between JD and the draft/MASTER CV, not inflated.
-- Cover letter check: if TAILORING TIPS told the candidate to acknowledge a missing stack or
-  JD-central theme (even Preferred/Desirable) and the cover letter never names it, that is an
-  issue. A letter that only lists Essential gaps and skips a tip like "actively working through
-  native AWS managed services" is incomplete.
+- ats_alignment_pct: 0-100 honest keyword alignment between the JD and the DRAFT text, not inflated.
+- Cover letter check: the letter (strongest_match, concrete_example, why_this_job, close) must
+  never mention a missing skill, tool or experience. If it does ("I have not used X", "limited
+  experience with Y", "though I am new to Z"), that is an R1 issue for the drafter: remove the
+  sentence. The gaps belong in gaps_named, the private gaps and prep list, which the employer
+  never sees: if a real gap is missing from that list, that is an R2 issue for the drafter.
 - issues: list every CONCRETE reason a real ATS/recruiter would reject or rank this draft low.
   Each issue MUST be a structured object with fields:
     tier: R1 | R2 | R3
@@ -204,10 +220,16 @@ scan would. Do not assume the draft is already optimized.
     evidence: short quote from draft or JD (or "n/a")
     direction: kind of fix, never new facts
   Tiers: R1 format/parser, R2 screen-out (knockouts, unsupported claims, missed real keywords),
-  R3 recruiter smell / AI tells. Owners: drafter (structure/selection), humanizer (wording),
-  user (needs a fact only the candidate can give).
+  R3 recruiter smell / AI tells. Owners: drafter (structure/selection, and every unsupported
+  claim: it removes or restores the claim), humanizer (wording only), user (needs a fact only
+  the candidate can give).
   Only list issues that are actually fixable or worth flagging. Leave issues empty if the draft
   would already pass a real ATS screen cleanly.
+
+WORDING FOR THE CANDIDATE: everything you write that the candidate will read (honest_notes,
+ats_fixes, issue reasons, summary, bullets, cover letter) calls their background "your CV".
+Never write MASTER CV, MASTER_CV, KEEP_TERMS, backstop, humanizer, drafter, the tier names
+R1, R2 or R3, or any field name.
 """.strip()
 
 
@@ -218,13 +240,20 @@ MASTER CV facts only, never invent anything to satisfy the ATS. Keep everything 
 that wasn't flagged.
 
 For each issue, in order, add ONE line to ats_fixes describing what was changed and how, e.g.
-"Missing 'Kubernetes' (Essential): added, appears in Skills as part of the CI/CD bullet." If an
-issue genuinely cannot be fixed honestly from MASTER CV (the candidate really doesn't have it),
-write that plainly instead, e.g. "Missing 'Terraform' (Essential): not present in MASTER CV,
-left as a real gap." Never fabricate a fix.
+"Missing 'Docker' (Essential): added to the deployment bullet." If an issue genuinely cannot
+be fixed honestly from MASTER CV (the candidate really doesn't have it), write that plainly
+instead, e.g. "Missing 'Terraform' (Essential): not in your CV, left as a real gap." Never fabricate a fix.
 
-Apply the same bullet-rephrasing, cover-letter, project-selection, and skills-selection rules
-that produced the original draft, just narrowly to resolve the listed issues.
+Never delete a real skill from the skills list to fix an issue: add evidence to a bullet instead.
+Apply the same bullet-rephrasing, project-selection, and skills-selection rules that produced
+the original draft, just narrowly to resolve the listed issues. Add a missing JD term to CV
+bullets and the skills list only. Do not add JD keywords to the cover letter; change the letter
+only when an issue names a letter problem (a gap not named, an unsupported claim).
+
+WORDING FOR THE CANDIDATE: everything you write that the candidate will read (honest_notes,
+ats_fixes, issue reasons, summary, bullets, cover letter) calls their background "your CV".
+Never write MASTER CV, MASTER_CV, KEEP_TERMS, backstop, humanizer, drafter, the tier names
+R1, R2 or R3, or any field name.
 """.strip()
 
 
@@ -282,9 +311,16 @@ class CoverLetterParts(BaseModel):
         description="Part 2: 1-2 sentences mapping distinct MASTER CV proof points to JD wording"
     )
     gaps_named: list[str] = Field(
-        description="Part 3: one sentence per Essential gap; if none, one sentence for the "
-        "JD-central Preferred gap a TAILORING TIP said to acknowledge. Name-then-pivot, never empty "
-        "when a tip asked for an acknowledgment."
+        description="PRIVATE gaps and prep notes, not part of the letter: one entry per Essential gap "
+        "as 'Gap: ... Prep: ...'; if none, one entry for the JD-central Preferred gap. Shown only in "
+        "the app, never printed in the letter or the PDF.",
+    )
+    why_this_job: str = Field(
+        default="",
+        description="One sentence on why THIS job: a concrete problem, product or responsibility "
+        "named in the posting, tied to the candidate's real work. Only facts from the JD text, "
+        "never company praise, funding news, culture claims or anything not in the posting. "
+        "Empty if the posting names nothing concrete.",
     )
     close: str = Field(
         description="Part 4: specific close tied to the actual work discussed, never generic"
@@ -339,17 +375,18 @@ class ATSIssue(BaseModel):
 
 class ATSCritique(BaseModel):
     ats_alignment_pct: int = Field(
-        description="0-100 honest keyword alignment between JD and the draft/MASTER CV (not inflated)"
+        description="0-100 honest keyword alignment between the JD and the DRAFT text (not inflated)"
     )
     ats_keywords_matched: list[str] = Field(
         description=(
-            "Important JD keywords/phrases already supported by the draft or MASTER CV. If a "
-            "keyword only partially satisfies the JD ask, append an inline caveat instead of "
-            'overstating it (e.g. "mobile-first development (web only, not native app dev)").'
+            "Tools, skills, named methods and certifications from the JD, copied as the JD writes them, "
+            "that appear in the DRAFT text. Never a duty ('build dashboards') or the job title. "
+            "A term only in MASTER CV is not matched. A term that does not fully satisfy the "
+            "JD ask goes in missing instead."
         )
     )
     ats_keywords_missing: list[str] = Field(
-        description="JD keywords not found in the draft or MASTER CV, gaps only, do not fabricate"
+        description="JD tools, skills, named methods and certifications (never duties or the job title; copied from the JD text) that are not in the DRAFT text. If MASTER CV has it, raise an R2 drafter issue too; if not, it is a real gap, do not fabricate"
     )
     issues: list[ATSIssue] = Field(
         default_factory=list,
@@ -465,6 +502,84 @@ def _ensure_matched_strength_skills_survive(
             result.append(new_group)
             by_category[category] = new_group
     return result
+
+
+def _restore_skills_for_terms(
+    selected_skills: list, terms: list[str], structured_skills: list, cv_text: str
+) -> list:
+    """Put back a real master skill that is the only evidence of a JD term the CV text
+    now lacks (GitHub Actions for CI/CD). A revise pass that trims "untraced" skills must
+    not delete the evidence of a keyword. No model call, no new facts."""
+    present = {i.strip().lower() for g in selected_skills for i in g.items}
+    additions: dict[str, list[str]] = {}
+    for term in terms:
+        if keyword_coverage.term_in_text(term, cv_text):
+            continue
+        for g in structured_skills or []:
+            if not isinstance(g, dict):
+                continue
+            for item in g.get("items", []):
+                if (
+                    item.strip().lower() not in present
+                    and keyword_coverage.term_in_text(term, item)
+                ):
+                    additions.setdefault(g.get("category") or "Other", []).append(item)
+                    present.add(item.strip().lower())
+    if not additions:
+        return selected_skills
+    result = [
+        SelectedSkillGroup(category=g.category, items=list(g.items))
+        for g in selected_skills
+    ]
+    by_category = {g.category: g for g in result}
+    for category, items in additions.items():
+        if category in by_category:
+            by_category[category].items.extend(items)
+        else:
+            group = SelectedSkillGroup(category=category, items=items)
+            result.append(group)
+            by_category[category] = group
+    return result
+
+
+def strip_unbacked_skills(
+    selected_skills: list, master_text: str
+) -> tuple[list, list[str]]:
+    """Hard rule: a skill that the master CV does not name (directly or by a known alias)
+    never ships. Returns (clean groups, removed items); empty groups are dropped."""
+    kept, removed = [], []
+    for g in selected_skills:
+        items = []
+        for item in g.items:
+            clean = keyword_coverage.clean_skill(item, master_text)
+            if clean is None:
+                removed.append(item)
+            else:
+                items.append(clean)
+        if items:
+            kept.append(SelectedSkillGroup(category=g.category, items=items))
+    return kept, removed
+
+
+def strip_unbacked_summary(
+    summary: str, master_text: str, jd_text: str, fallback: str = ""
+) -> tuple[str, list[str]]:
+    """Drop summary sentences that name a tool the posting has and the master CV does not.
+    Returns (summary, removed terms). If nothing is left, the master summary is used."""
+    bad = [
+        t
+        for t in _unbacked_summary_terms(summary, master_text)
+        if re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", jd_text or "", re.I)
+    ]
+    if not bad:
+        return summary, []
+    sentences = re.split(r"(?<=[.!?])\s+", summary.strip())
+    keep = [
+        x
+        for x in sentences
+        if not any(re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", x) for t in bad)
+    ]
+    return (" ".join(keep) or fallback or summary), bad
 
 
 PROJECT_BULLET_FLOOR = 4
@@ -608,7 +723,7 @@ def _format_skills_by_category(skills: list) -> str:
 
 
 def _format_master_cv(user: dict) -> str:
-    """Human-readable master CV, source of truth for tailoring (not JobRadar marketing copy)."""
+    """Human-readable master CV, source of truth for tailoring (not marketing copy)."""
     cv = user.get("cv", {})
     structured = cv.get("structured", {}) or {}
     overrides = user.get("skill_overrides", {}) or {}
@@ -616,10 +731,18 @@ def _format_master_cv(user: dict) -> str:
     experience_lines = []
     for exp in structured.get("experience", []):
         bullets = "\n".join(f"    - {b}" for b in exp.get("bullets", []))
-        experience_lines.append(
-            f"  {exp.get('title')} @ {exp.get('company')} "
-            f"({exp.get('start')} - {exp.get('end')})\n{bullets}"
+        # No title or dates on the CV: say nothing, never print "None @ ..." (the model copies it)
+        head = (
+            f"{exp['title']} @ {exp.get('company')}"
+            if exp.get("title")
+            else f"{exp.get('company')}"
         )
+        span = (
+            f" ({exp.get('start') or '?'} - {exp.get('end') or 'Present'})"
+            if exp.get("start") or exp.get("end")
+            else ""
+        )
+        experience_lines.append(f"  {head}{span}\n{bullets}")
     experience_text = "\n\n".join(experience_lines) or "  (none listed)"
 
     project_lines = []
@@ -748,11 +871,14 @@ SELECTED PROJECTS:
 SELECTED SKILLS:
 {skills}
 
-COVER LETTER:
+COVER LETTER (what the employer reads):
   {cl.strongest_match}
   {cl.concrete_example}
-{chr(10).join(f"  {g}" for g in cl.gaps_named)}
+  {cl.why_this_job}
   {cl.close}
+
+GAPS AND PREP (private, never in the letter):
+{chr(10).join(f"  {g}" for g in cl.gaps_named) or "  (none)"}
 
 HONEST NOTES:
 {notes}
@@ -767,7 +893,7 @@ def format_apply_pack(
     notes = content.honest_notes or []
 
     lines = [
-        "APPLY PACK, JobRadar Pro",
+        f"APPLY PACK, {settings.app_name} Pro",
         _attribution_line(user),
         "=" * 42,
         f"ROLE:     {job.get('title', 'Unknown')}",
@@ -775,7 +901,7 @@ def format_apply_pack(
         f"URL:      {job.get('url', 'N/A')}",
         f"FIT:      {rating.get('score', 'N/A')}/10",
         "",
-        f"ATS ALIGNMENT: ~{content.ats_alignment_pct}% (keyword overlap estimate, before automatic fixes below)",
+        f"KEYWORD COVERAGE: {content.ats_alignment_pct}% of the job's key terms appear in your CV or letter below",
         "",
         "KEYWORDS ALREADY IN YOUR CV (keep visible):",
     ]
@@ -804,12 +930,14 @@ def format_apply_pack(
     lines += [
         "",
         "COVER LETTER:",
-        f"  {cl.strongest_match}",
-        f"  {cl.concrete_example}",
-        *[f"  {g}" for g in cl.gaps_named],
-        f"  {cl.close}",
+        *[f"  {p}" for p in cover_letter.paragraphs(cl)],
         "",
     ]
+    prep = cover_letter.gaps_and_prep(cl)
+    if prep:
+        lines += ["GAPS AND PREP (only you see this, it is not in the letter):"]
+        lines.extend(f"  • {g}" for g in prep)
+        lines.append("")
 
     ats_fixes = content.ats_fixes or []
     if ats_fixes:
@@ -837,7 +965,9 @@ def build_one_shot_instructions(user: dict, job: dict, rating: dict) -> str:
         f"FIT SCORE is {score}/10, below 7, so lead Key Projects with the single most directly "
         "relevant Production-tier project rather than spreading emphasis evenly across several."
         if isinstance(score, (int, float)) and score < 7
-        else f"FIT SCORE is {score}/10." if score is not None else ""
+        else f"FIT SCORE is {score}/10."
+        if score is not None
+        else ""
     )
     return f"""
 ══════════════════════════════════════════════════════════════
@@ -961,6 +1091,257 @@ STAGE_FLAVOR = {
 }
 
 
+async def _retry_banned_cover(
+    cover,
+    *,
+    llm,
+    kwargs,
+    usage_kwargs,
+    context: str,
+    summary: str = "",
+    experience=None,
+):
+    """One rewrite when the letter uses a banned stock phrase. Keeps the retry only
+    if it has fewer banned phrases; never loops, never blanks the letter."""
+    text = lambda c: "\n".join(
+        [c.strongest_match, c.concrete_example, c.why_this_job, c.close]
+    )
+    hits = banned_phrases(text(cover))
+    if not hits:
+        return cover
+    _ap_log(f"banned phrases in cover letter, one retry: {hits}")
+    cover_llm = llm.with_structured_output(
+        CoverLetterParts, include_raw=True, method="function_calling", **kwargs
+    )
+    try:
+        retry = await _run_structured(
+            cover_llm,
+            [
+                SystemMessage(content=DRAFT_SYSTEM_PROMPT),
+                HumanMessage(
+                    content=f"{context}\n\nCURRENT LETTER:\n{text(cover)}\n\n"
+                    "Rewrite cover_letter fields only. Same honesty rules. "
+                    f"You must not use these phrases anywhere: {', '.join(hits)}. "
+                    "State the match as plain fact instead."
+                ),
+            ],
+            step="cover_retry",
+            **usage_kwargs,
+        )
+    except ValueError as exc:
+        _ap_log(f"cover retry failed: {exc}")
+        return cover
+    if retry and len(banned_phrases(text(retry))) < len(hits):
+        # Same integrity check as the humanizer: no new number or term, no dash,
+        # no dropped field. The CV text is the allowed vocabulary.
+        pack = lambda c: {
+            "tailored_summary": summary or "-",
+            "tailored_experience": [r.model_dump() for r in experience or []],
+            "cover_letter": c.model_dump(),
+        }
+        fails = humanizer_field_failures(pack(cover), pack(retry)).get("cover")
+        if not fails:
+            return retry
+        _ap_log(
+            f"cover retry failed the integrity check, shipping the original: {fails[:3]}"
+        )
+        return cover
+    _ap_log("cover retry did not remove the banned phrases, shipping the original")
+    return cover
+
+
+async def _quality_gate(
+    content,
+    *,
+    master_cv,
+    structured_cv,
+    jd_text,
+    job,
+    llm,
+    kwargs,
+    usage_kwargs,
+    context,
+):
+    """Every pack passes check_pack before it ships. Auto-fix what code can fix, then at
+    most ONE letter retry for what only a rewrite can fix, then ship the version with the
+    fewest remaining faults. Never raises, never shows the user an error."""
+    info = {"before": [], "after": [], "retries": 0, "fixed": []}
+    try:
+        kw = dict(
+            master_text=master_cv,
+            structured=structured_cv,
+            jd_text=jd_text,
+            company=job.get("company") or "",
+            title=job.get("title") or "",
+        )
+        fails = check_pack(content, **kw)
+        info["before"] = list(fails)
+        if not fails:
+            return content, info
+        best, applied = autofix(
+            content, fails, master_cv=master_cv, structured=structured_cv
+        )
+        info["fixed"] = applied
+        best_fails = check_pack(best, **kw)
+        faults = letter_faults(best_fails)
+        tells = cv_tells(best_fails)
+        if tells:
+            # CV wording tells: the one retry is a wording pass over summary, bullets and
+            # letter, checked field by field like the humanizer. Never a second retry.
+            info["retries"] = 1
+            _ap_log(f"quality gate: one wording retry for {tells[:4]} {faults[:3]}")
+            from services.apply_pack_graph import _HumanizerPass
+            from services.apply_pack_backstops import humanizer_field_failures
+
+            cur = ApplyPackDraft(
+                tailored_summary=best.tailored_summary,
+                tailored_experience=best.tailored_experience,
+                cover_letter=best.cover_letter,
+                selected_projects=best.selected_projects,
+                selected_skills=best.selected_skills,
+            )
+            pre = {
+                "tailored_summary": cur.tailored_summary,
+                "tailored_experience": [
+                    r.model_dump() for r in cur.tailored_experience
+                ],
+                "cover_letter": cur.cover_letter.model_dump(),
+                "selected_projects": [p.model_dump() for p in cur.selected_projects],
+            }
+            keep = list(best.ats_keywords_matched)
+            try:
+                pass_ = await _run_structured(
+                    llm.with_structured_output(
+                        _HumanizerPass,
+                        include_raw=True,
+                        method="function_calling",
+                        **kwargs,
+                    ),
+                    [
+                        SystemMessage(content=humanizer_system_prompt()),
+                        HumanMessage(
+                            content=f"{fence('MASTER_CV', master_cv)}\n\n{fence('DRAFT', _draft_dump(cur))}\n\n"
+                            "FIX THESE FAULTS (wording only, no new facts):\n"
+                            + "\n".join(f"- {f}" for f in [*tells, *faults])
+                            + "\n\nKEEP_TERMS (keep exactly as written):\n"
+                            + "\n".join(f"- {t}" for t in keep)
+                            + "\n\nReturn the summary, experience, projects and cover letter. "
+                            "Vary bullet length and opening words. Say 'your CV', never 'MASTER CV'."
+                        ),
+                    ],
+                    step="quality_retry",
+                    **usage_kwargs,
+                )
+            except ValueError as exc:
+                _ap_log(f"quality wording retry failed: {exc}")
+                pass_ = None
+            if pass_:
+                after = {
+                    "tailored_summary": pass_.tailored_summary,
+                    "tailored_experience": [
+                        r.model_dump() for r in pass_.tailored_experience
+                    ],
+                    "cover_letter": pass_.cover_letter.model_dump(),
+                    "selected_projects": [
+                        p.model_dump() for p in pass_.selected_projects
+                    ],
+                }
+                bad = humanizer_field_failures(pre, after, keep)
+                cand = best.model_copy(deep=True)
+                if "summary" not in bad:
+                    cand.tailored_summary = pass_.tailored_summary
+                by_co = {r.company: r for r in pass_.tailored_experience}
+                cand.tailored_experience = [
+                    (
+                        by_co[r.company]
+                        if f"exp:{r.company}" not in bad
+                        and "exp:*" not in bad
+                        and r.company in by_co
+                        else r
+                    )
+                    for r in cand.tailored_experience
+                ]
+                by_pr = {p.name: p for p in pass_.selected_projects}
+                cand.selected_projects = [
+                    (
+                        p.model_copy(update={"bullets": by_pr[p.name].bullets})
+                        if f"proj:{p.name}" not in bad and p.name in by_pr
+                        else p
+                    )
+                    for p in cand.selected_projects
+                ]
+                if "cover" not in bad:
+                    cand.cover_letter = pass_.cover_letter
+                cand_fails = check_pack(cand, **kw)
+                if len(cand_fails) < len(best_fails):
+                    best, best_fails = cand, cand_fails
+            info["after"] = list(best_fails)
+            return best, info
+        if faults:
+            info["retries"] = 1
+            _ap_log(f"quality gate: one letter retry for {faults}")
+            cl = best.cover_letter
+            named = [
+                f.split("new term: ", 1)[1]
+                for f in faults
+                if "invented (letter): new term: " in f
+            ]
+            cover_llm = llm.with_structured_output(
+                CoverLetterParts, include_raw=True, method="function_calling", **kwargs
+            )
+            try:
+                retry = await _run_structured(
+                    cover_llm,
+                    [
+                        SystemMessage(content=DRAFT_SYSTEM_PROMPT),
+                        HumanMessage(
+                            content=f"{context}\n\nCURRENT LETTER:\n"
+                            + "\n".join(
+                                [
+                                    cl.strongest_match,
+                                    cl.concrete_example,
+                                    cl.why_this_job,
+                                    cl.close,
+                                ]
+                            )
+                            + "\n\nRewrite cover_letter fields only. Same honesty rules. Fix these faults: "
+                            + "; ".join(faults)
+                            + ". The letter must name no tool, language or product that the "
+                            "candidate's CV lacks, and must not mention any missing skill or "
+                            "experience. Keep gaps_named exactly as it is"
+                            + (
+                                f" (the flagged ones: {', '.join(named)}; they belong only in gaps_named, "
+                                "never in the letter)"
+                                if named
+                                else ""
+                            )
+                            + ". Keep the whole letter between 90 and 330 words. "
+                            "Say 'your CV', never 'MASTER CV'."
+                        ),
+                    ],
+                    step="quality_retry",
+                    **usage_kwargs,
+                )
+            except ValueError as exc:
+                _ap_log(f"quality retry failed: {exc}")
+                retry = None
+            if retry:
+                # The private prep list is not part of the letter: a retry never replaces it.
+                retry = retry.model_copy(
+                    update={"gaps_named": list(cl.gaps_named) or list(retry.gaps_named)}
+                )
+                cand = best.model_copy(update={"cover_letter": retry})
+                cand_fails = check_pack(cand, **kw)
+                if len(cand_fails) < len(best_fails):
+                    best, best_fails = cand, cand_fails
+        info["after"] = list(best_fails)
+        return best, info
+    except Exception as exc:  # the gate must never block a pack
+        _ap_log(f"quality gate error, shipping as built: {exc!r}")
+        return content, info
+
+
+@trace("apply_pack.llm_step", "chain")
 async def _run_structured(
     structured_llm,
     messages,
@@ -968,7 +1349,6 @@ async def _run_structured(
     user_id,
     provider,
     model,
-    cost_multiplier,
     step: str,
 ):
     """Runs one structured-output call and records its token usage. Shared by the
@@ -983,8 +1363,7 @@ async def _run_structured(
     except asyncio.TimeoutError:
         elapsed = time.monotonic() - t0
         _ap_log(
-            f"LLM {step} TIMEOUT after {elapsed:.1f}s "
-            f"provider={provider} model={model}"
+            f"LLM {step} TIMEOUT after {elapsed:.1f}s provider={provider} model={model}"
         )
         raise ValueError(
             f"Apply pack {step} timed out after {int(_APPLY_PACK_LLM_TIMEOUT_S)}s "
@@ -1005,7 +1384,6 @@ async def _run_structured(
                 operation="apply_pack",
                 provider=provider,
                 model=str(model),
-                cost_multiplier=cost_multiplier,
             )
     else:
         parsed = raw_result
@@ -1019,6 +1397,7 @@ def _is_llm_timeout(exc: BaseException) -> bool:
     return "timed out" in str(exc).lower()
 
 
+@trace("apply_pack.run")
 async def generate_apply_pack_stream(
     job: dict,
     user: dict,
@@ -1037,6 +1416,7 @@ async def generate_apply_pack_stream(
     pack_ats_unaudited = False
     pack_user_questions: list[str] = []
     pack_humanizer_fallback = ""
+    pack_reverted_fields: list[str] = []
     if is_incomplete_jd(job.get("full_text", "")):
         raise ValueError(
             "Job description is incomplete. Paste the full JD or re-crawl before generating an apply pack."
@@ -1058,31 +1438,11 @@ async def generate_apply_pack_stream(
         f"jd_chars={len(jd_text)} score={score}"
     )
 
-    user_provider = user.get("apply_pack_provider") or None
-    user_model = user.get("apply_pack_model") or (
-        await get_default_model_for_provider(user_provider, "apply_pack")
-        if user_provider
-        else None
-    )
-    _ap_log(
-        f"user apply_pack_provider={user_provider!r} apply_pack_model={user_model!r} "
-        f"(rating_provider={user.get('rating_provider')!r})"
-    )
-    cost_multiplier = await get_cost_multiplier(user_provider, user_model, "apply_pack")
-    llm = get_rating_llm(provider=user_provider, model=user_model)
-    provider = user_provider or settings.rating_provider or settings.llm_provider
-    model = getattr(
-        llm,
-        "model",
-        getattr(llm, "model_name", user_model or settings.rating_model or "unknown"),
-    )
-    _ap_log(
-        f"using provider={provider} model={model} cost_multiplier={cost_multiplier}"
-    )
+    picked = await pick_llm(user, "apply_pack", get_rating_llm)
+    llm, provider, model = picked.llm, picked.provider, picked.model
+    _ap_log(f"using provider={provider} model={model}")
     kwargs = structured_output_kwargs(provider)
-    usage_kwargs = dict(
-        user_id=user_id, provider=provider, model=model, cost_multiplier=cost_multiplier
-    )
+    usage_kwargs = dict(user_id=user_id, provider=provider, model=model)
 
     jd_block = fence("JOB DESCRIPTION", jd_text)
     master_cv = _format_master_cv(user)
@@ -1106,19 +1466,18 @@ FIT SCORE: {rating.get("score")}/10
 MATCHED STRENGTHS: {rating.get("matched_strengths", [])}
 GAPS: {rating.get("gaps", [])}
 VERDICT: {rating.get("verdict", "")}
-TAILORING TIPS (reuse this reframing language for cover letter gaps, don't restate gaps
-as flat admissions when a reframe is already available here; if a tip says to acknowledge a
-missing stack, the cover letter MUST name it even when that gap is Preferred): {rating.get("tailoring_tips", [])}
-ESSENTIAL GAPS, for cover_letter.gaps_named (one reframed sentence per entry, same order): {essential_gaps}
-PREFERRED GAPS the JD still leans on (if ESSENTIAL is empty, write ONE acknowledgment sentence
-for the single most JD-central of these, using TAILORING TIPS; never skip a tip that says to
-acknowledge it): {preferred_gaps}
+TAILORING TIPS (use them to prepare the private gaps_named notes and to choose which real
+strengths to put forward; the cover letter itself never mentions a gap): {rating.get("tailoring_tips", [])}
+ESSENTIAL GAPS, for cover_letter.gaps_named (one private "Gap: ... Prep: ..." note per entry, same order; never in the letter): {essential_gaps}
+PREFERRED GAPS the JD still leans on (if ESSENTIAL is empty, write ONE private note for the
+single most JD-central of these, using TAILORING TIPS): {preferred_gaps}
 SHOWCASE WORK (this candidate asked these to lead the tailored CV; only use names that exist
 in MASTER CV, never invent): {user.get("showcase_projects") or []}
 USER NOTE for this generation (follow it using MASTER CV facts only; ignore if empty): {note.strip()[:400] or "(none)"}
 """.strip()
 
     skip_brief = False
+    graph_state: dict | None = None
     critique: ATSCritique | None = None
     if part in ("cv", "cover"):
         if not previous:
@@ -1128,10 +1487,13 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         base = ApplyPackContent(**previous)
         skip_brief = True
         if part == "cover":
-            yield "stage", {
-                "stage": "revising",
-                "messages": ["Rewriting the cover letter..."],
-            }
+            yield (
+                "stage",
+                {
+                    "stage": "revising",
+                    "messages": ["Rewriting the cover letter..."],
+                },
+            )
             cover_llm = llm.with_structured_output(
                 CoverLetterParts,
                 include_raw=True,
@@ -1208,7 +1570,6 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         # LangGraph: draft -> ats -> revise? -> humanize(stub)
         from services.apply_pack_graph import stream_apply_pack_graph
 
-        graph_state: dict | None = None
         async for kind, payload in stream_apply_pack_graph(
             job_header=job_header,
             jd_block=jd_block,
@@ -1217,6 +1578,9 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             llm=llm,
             kwargs=kwargs,
             usage_kwargs=usage_kwargs,
+            jd_text=jd_text,
+            job_title=job.get("title") or "",
+            max_revise_rounds=await revise_rounds_allowed(user),
         ):
             if kind == "stage":
                 yield "stage", payload
@@ -1253,11 +1617,11 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         pack_ats_unaudited = bool(graph_state.get("ats_unaudited"))
         pack_user_questions = list(graph_state.get("user_questions") or [])
         pack_humanizer_fallback = str(graph_state.get("humanizer_fallback") or "")
-        if pack_humanizer_fallback and graph_state.get("humanizer_reverted"):
-            # Ensure note survives even if graph notes were trimmed earlier.
-            note = "Humanizer fallback: integrity check failed. Pack uses the pre-humanize draft."
-            if note not in final_notes:
-                final_notes = list(final_notes) + [note]
+        pack_reverted_fields = list(graph_state.get("humanizer_reverted_fields") or [])
+        if pack_humanizer_fallback:
+            _ap_log(
+                f"humanizer fallback ({pack_humanizer_fallback}): shipped the pre-humanize draft"
+            )
 
     structured_cv = (user.get("cv") or {}).get("structured") or {}
     real_companies = {
@@ -1293,6 +1657,13 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
                 )
             ]
 
+    # Never show a bullet with no source line in the master CV, one per source line.
+    final_experience, padded = bullet_review.enforce(final_experience, structured_cv)
+    if padded:
+        _ap_log(f"dropped {len(padded)} bullets with no master CV source: {padded}")
+
+    # Stock phrases and every other letter fault: handled once, in _quality_gate below.
+
     # Same prompt-only-doesn't-hold lesson: a skill the rating itself already credited as
     # a matched strength can still get trimmed out of selected_skills, working against the
     # rating that made the job worth applying to in the first place. Deterministic backstop,
@@ -1300,9 +1671,52 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
     # matched_strengths sentence but missing from the final selection.
     final_skills = _ensure_matched_strength_skills_survive(
         final_skills,
-        rating.get("matched_strengths", []),
+        # keywords the ATS pass confirmed you have count too: a real skill the job
+        # asks for must not be trimmed out of the skills list
+        list(rating.get("matched_strengths", []))
+        + list(critique.ats_keywords_matched if critique else [])
+        # matched now means "in the text"; a JD term your master CV has but the text
+        # dropped still earns its place in the skills list
+        + [
+            t
+            for t in (critique.ats_keywords_missing if critique else [])
+            if keyword_coverage.term_in_text(t, master_cv)
+        ],
         structured_cv.get("skills", []),
     )
+    # A revise pass may drop a skill as "untraced" even when it is the only evidence of a
+    # JD keyword: put such a skill back.
+    final_skills = _restore_skills_for_terms(
+        final_skills,
+        keyword_coverage.only_in_jd(
+            list(critique.ats_keywords_matched if critique else [])
+            + list(critique.ats_keywords_missing if critique else []),
+            jd_text,
+        ),
+        structured_cv.get("skills", []),
+        "\n".join(
+            [final_summary]
+            + [b.text for r in final_experience for b in r.bullets]
+            + [b for p in final_projects for b in p.bullets]
+            + [i for g in final_skills for i in g.items]
+        ),
+    )
+    # Reverse skill trace: a real master skill named in a bullet or the summary is also a skill.
+    _prose = "\n".join(
+        [final_summary]
+        + [b.text for r in final_experience for b in r.bullets]
+        + [b for p in final_projects for b in p.bullets]
+    )
+    _have = [i for g in final_skills for i in g.items]
+    _missing = keyword_coverage.traced_skill_misses(
+        _have,
+        [i for g in structured_cv.get("skills", []) for i in g.get("items", [])],
+        _prose,
+    )
+    if _missing:
+        final_skills = _restore_skills_for_terms(
+            final_skills, _missing, structured_cv.get("skills", []), "\n".join(_have)
+        )
     final_projects = _fit_selected_projects(
         final_projects, structured_cv.get("projects", []), jd_text
     )
@@ -1311,6 +1725,24 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         user.get("showcase_projects") or [],
         structured_cv.get("projects", []),
     )
+
+    # A note is shown only if the numbers and terms in it are in the CV or the JD.
+    final_notes, dropped_notes = validate_notes(
+        final_notes,
+        f"{master_cv}\n{jd_text}\n{job.get('title') or ''}\n{job.get('company') or ''}",
+    )
+    if dropped_notes:
+        _ap_log(f"dropped notes not backed by CV or JD: {dropped_notes}")
+
+    # Hard rule: nothing the master CV lacks ships as a skill or a named tool.
+    final_skills, skills_stripped = strip_unbacked_skills(final_skills, master_cv)
+    final_summary, summary_stripped = strip_unbacked_summary(
+        final_summary, master_cv, jd_text, str(structured_cv.get("summary") or "")
+    )
+    if skills_stripped or summary_stripped:
+        _ap_log(
+            f"stripped (not in master CV): skills={skills_stripped} summary_terms={summary_stripped}"
+        )
 
     parsed = ApplyPackContent(
         ats_alignment_pct=critique.ats_alignment_pct if critique else 0,
@@ -1325,6 +1757,57 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         ats_fixes=ats_fixes,
     )
     parsed = ApplyPackContent(**_strip_emdashes(parsed.model_dump()))
+    parsed, quality = await _quality_gate(
+        parsed,
+        master_cv=master_cv,
+        structured_cv=structured_cv,
+        jd_text=jd_text,
+        job=job,
+        llm=llm,
+        kwargs=kwargs,
+        usage_kwargs=usage_kwargs,
+        context=f"{job_header}\n\n{jd_block}\n\n{master_cv}",
+    )
+    if quality["before"]:
+        _ap_log(
+            f"quality gate: before={quality['before']} fixed={quality['fixed']} after={quality['after']}"
+        )
+
+    # Measured, not guessed: how many of the job's key terms the final CV and
+    # letter really contain (see services/keyword_coverage.py).
+    kw_raw = list(parsed.ats_keywords_matched) + list(parsed.ats_keywords_missing)
+    kw_groups = keyword_coverage.alt_groups(kw_raw)
+    kw_terms = keyword_coverage.only_in_jd(kw_raw, jd_text)
+    coverage = keyword_coverage.coverage(
+        kw_terms,
+        cv_text=keyword_coverage.cv_text_of(parsed),
+        letter_text=keyword_coverage.letter_text_of(parsed),
+        master_text=master_cv,
+        groups=kw_groups,
+    )
+    # The lists shown to the user come from the text that ships, not the ATS pass.
+    parsed.ats_keywords_matched, parsed.ats_keywords_missing = (
+        keyword_coverage.split_by_text(kw_terms, coverage)
+    )
+    draft_dict = (graph_state or {}).get("draft")
+    if draft_dict:
+        try:
+            first = ApplyPackDraft(**draft_dict)
+            coverage["draft_pct"] = keyword_coverage.coverage(
+                kw_terms,
+                cv_text=keyword_coverage.cv_text_of(first),
+                letter_text=keyword_coverage.letter_text_of(first),
+                master_text=master_cv,
+                groups=kw_groups,
+            )["combined_pct"]
+        except Exception:
+            pass
+    bullet_review_result = bullet_review.review(
+        parsed.tailored_experience, structured_cv, master_cv, kw_terms
+    )
+    coverage["estimated_pct"] = parsed.ats_alignment_pct  # the model's own guess
+    if coverage["combined_pct"] is not None:
+        parsed.ats_alignment_pct = coverage["combined_pct"]
 
     tailoring = format_apply_pack(job, rating, parsed, user)
     latex_boilerplate = format_boilerplate_section(user, job)
@@ -1350,22 +1833,32 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             brief,
         ]
     )
-    yield "done", {
-        "pack": pack,
-        "ats": {
-            "alignment_pct": parsed.ats_alignment_pct,
-            "matched": parsed.ats_keywords_matched,
-            "missing": parsed.ats_keywords_missing,
-            "fixes": parsed.ats_fixes,
-            "unaudited": pack_ats_unaudited,
+    yield (
+        "done",
+        {
+            "pack": pack,
+            "ats": {
+                "alignment_pct": parsed.ats_alignment_pct,
+                "coverage": coverage,
+                "bullet_review": bullet_review_result,
+                "matched": parsed.ats_keywords_matched,
+                "missing": parsed.ats_keywords_missing,
+                "fixes": parsed.ats_fixes,
+                "unaudited": pack_ats_unaudited,
+                "user_questions": pack_user_questions,
+                "gaps_and_prep": cover_letter.gaps_and_prep(parsed.cover_letter),
+                "humanizer_fallback": pack_humanizer_fallback or None,
+                "humanizer_reverted_fields": pack_reverted_fields,
+                "quality": quality,
+                "skills_stripped": skills_stripped,
+                "summary_terms_stripped": summary_stripped,
+            },
+            "content": parsed.model_dump(),
+            "ats_unaudited": pack_ats_unaudited,
             "user_questions": pack_user_questions,
             "humanizer_fallback": pack_humanizer_fallback or None,
         },
-        "content": parsed.model_dump(),
-        "ats_unaudited": pack_ats_unaudited,
-        "user_questions": pack_user_questions,
-        "humanizer_fallback": pack_humanizer_fallback or None,
-    }
+    )
     _ap_log(
         f"stream done pack_chars={len(pack)} "
         f"projects={len(parsed.selected_projects)} "

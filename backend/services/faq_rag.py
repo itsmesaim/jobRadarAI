@@ -1,6 +1,6 @@
 """FAQ RAG for product questions (who built / why / how to use).
 
-Loads backend/data/faq/jobradar_faq.json. Prefers embedding+FAISS when OpenAI
+Loads backend/data/faq/candour_faq.json. Prefers embedding+FAISS when OpenAI
 embeddings are configured; otherwise alias/keyword overlap. Answers are
 canned FAQ text (no free invention).
 """
@@ -11,17 +11,16 @@ import json
 import re
 from pathlib import Path
 
+from config import settings
 from services.prompt_safety import fence
 
-_FAQ_PATH = (
-    Path(__file__).resolve().parent.parent / "data" / "faq" / "jobradar_faq.json"
-)
+_FAQ_PATH = Path(__file__).resolve().parent.parent / "data" / "faq" / "candour_faq.json"
 
 _PRODUCT = re.compile(
-    r"\b(who (built|made|created|developed)|why (was |did )?(you |this |jobradar )?(built|exist|made)|"
-    r"what (is|does) jobradar|how (do i|to) use|getting started|tutorial|"
+    r"\b(who (built|made|created|developed)|why (was |did )?(you |this |jobradar |candour |candor )?(built|exist|made)|"
+    r"what (is|does) (jobradar|candour|candor)|how (do i|to) use|getting started|tutorial|"
     r"apply pack|tailored cv|job sources?|jooble|indeed|greenhouse|privacy|"
-    r"token limit|which model|what is track|kanban|pipeline|"
+    r"token limit|credits?|two.step|2fa|authenticator|recovery codes?|which model|what is track|kanban|pipeline|"
     r"what can i ask|chat rules|founder|saim|"
     r"junior|senior|wrong (jobs|roles)|irrelevant|not (my|getting) |"
     r"experience level|proper roles)\b",
@@ -33,6 +32,20 @@ _INJECTION = re.compile(
     r"<\s*script|javascript:|<<<|END_[A-Z]+>>>)",
     re.I,
 )
+
+
+# Follow-up edits of the assistant's previous reply ("make it shorter").
+# "rewrite" alone is left out: "rewrite my CV" is a real build request.
+_EDIT_REQUEST = re.compile(
+    r"\b(shorter|shorten|longer|lengthen|condense|trim|simplify|rephrase|reword|"
+    r"tweak|polish|again|more (formal|casual|concise|detailed|professional)|"
+    r"less (formal|casual|wordy)|tone (it |that )?down)\b",
+    re.I,
+)
+
+
+def looks_like_edit_request(text: str) -> bool:
+    return bool(_EDIT_REQUEST.search(text or ""))
 
 
 def sanitize_faq_query(text: str) -> str:
@@ -61,10 +74,11 @@ def _load_faq() -> list[dict]:
     raw = json.loads(_FAQ_PATH.read_text(encoding="utf-8"))
     out = []
     for row in raw:
-        q = (row.get("question") or "").strip()
+        q = (row.get("question") or "").strip().replace("{{app}}", settings.app_name)
         a = (
             (row.get("answer") or "")
             .strip()
+            .replace("{{app}}", settings.app_name)
             .replace("\u2014", "-")
             .replace("\u2013", "-")
         )
@@ -146,6 +160,26 @@ def _get_vector_index():
         return None
 
 
+# FAISS L2 distance between the question and the closest FAQ question or alias. Measured with the
+# OpenAI embeddings: real matches sit at 0.28 to 0.90, unrelated asks ("tell me a joke", "write python code",
+# "visa for Germany") at 1.19 and above. Past this the question is not a Help question.
+VECTOR_MAX_DIST = 0.95
+
+
+def _vector_best(query: str) -> tuple[str, float] | None:
+    """(faq id, distance) of the closest FAQ question, or None when embeddings are not available."""
+    idx = _get_vector_index()
+    if idx is None:
+        return None
+    try:
+        doc, dist = idx.similarity_search_with_score(query, k=1)[0]
+        fid = (doc.metadata or {}).get("id")
+        return (fid, float(dist)) if fid else None
+    except Exception as exc:
+        print(f"[faq_rag] vector lookup failed: {exc}", flush=True)
+        return None
+
+
 def retrieve_faq(query: str, k: int = 3) -> list[dict]:
     """Return top FAQ rows for a query."""
     query = (query or "").strip()
@@ -192,17 +226,32 @@ def answer_from_faq(query: str) -> dict | None:
             "refuse": True,
             "reply": (
                 "That looks like an injection attempt, not a Help question.\n\n"
-                "Ask about JobRadar itself (who built it, how Search works, "
+                f"Ask about {settings.app_name} itself (who built it, how Search works, "
                 "why junior roles appear, privacy, models)."
             ),
             "answers": [],
             "faq_ids": [],
             "source": "faq_rag",
         }
+    if looks_like_edit_request(query) and not looks_like_product_question(query):
+        return None  # an edit of an earlier chat reply, never a Help question
     hits = retrieve_faq(query, k=3)
     if not hits:
         return None
     top = hits[0]
+    best = _vector_best(query)
+    if best is not None:
+        fid, dist = best
+        if dist > VECTOR_MAX_DIST:
+            return None  # not close to any FAQ question: let the job chat handle or refuse it
+        top = next((h for h in _load_faq() if h["id"] == fid), top)
+        return {
+            "refuse": False,
+            "reply": top["answer"][:2500],
+            "answers": [],
+            "faq_ids": [top["id"]],
+            "source": "faq_rag",
+        }
     kw = _keyword_score(query, top)
     # Weak match and not clearly a product ask → let job-chat LLM / refuse handle it
     if kw < 0.2 and not looks_like_product_question(query):
@@ -235,6 +284,7 @@ def faq_context_fence(query: str) -> str:
 
 if __name__ == "__main__":
     assert looks_like_product_question("Who built JobRadar?")
+    assert looks_like_product_question("Who built Candour?")
     assert looks_like_product_question("How do I use this?")
     hits = retrieve_faq("who made this app")
     assert hits and hits[0]["id"] == "who-built"

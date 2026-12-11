@@ -14,10 +14,22 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from config import settings
 from database import get_database
 from deps import get_current_user
+from services import search_cache
+from services import source_errors as se
 from services.ats_boards_crawler import crawl_jobs_for_user_ats_boards
+from services.job_age import is_open, open_fields, open_job_query
 from services.jooble_crawler import crawl_jobs_for_user_jooble
 from services.jobsapi_indeed_crawler import crawl_jobs_for_user_jobsapi
-from services.limits import check_and_increment_search, get_user_usage
+from services.jsearch_crawler import crawl_jobs_for_user_jsearch
+from services.limits import (
+    CRAWL_STALE_SECONDS,
+    check_and_increment_search,
+    claim_task,
+    get_user_usage,
+    refund_search,
+    release_task,
+    task_running,
+)
 
 
 router = APIRouter(prefix="/crawler", tags=["crawler"])
@@ -34,15 +46,22 @@ async def get_apply_soon_count(db, user_id: str, since: datetime | None = None) 
     hidden_key = f"hidden_{user_id}"
     rating_key = f"ratings.{user_id}.score"
     status_key = f"status_{user_id}"
+    open_q = open_job_query(user_id)
     query = {
         "crawled_by": user_id,
         hidden_key: {"$ne": True},
         rating_key: {"$gte": 8},
-        "$or": [{status_key: {"$exists": False}}, {status_key: "NEW"}],
+        f"closed_{user_id}_at": open_q[f"closed_{user_id}_at"],
+        "$and": [
+            {"$or": [{status_key: {"$exists": False}}, {status_key: "NEW"}]},
+            {"$or": open_q["$or"]},
+        ],
     }
     if since:
         query[f"ratings.{user_id}.rated_at"] = {"$gt": since}
-    return await db.jobs.count_documents(query)
+    # Closed / past-closing / stale jobs are not "apply soon" (Phase 6).
+    docs = await db.jobs.find(query, open_fields(user_id)).to_list(length=None)
+    return sum(1 for d in docs if is_open(d, user_id))
 
 
 def _stale_followup_query(user_id: str, stale_cutoff: datetime) -> dict:
@@ -114,29 +133,75 @@ async def manual_search(user=Depends(get_current_user)):
     db = get_database()
     user_id = str(user["_id"])
 
-    # Freemium check
-    allowed, message, remaining = await check_and_increment_search(user)
-    if not allowed:
+    # One search at a time per user. Claimed before the quota is touched, so a
+    # refresh + click again neither runs twice nor costs a second search.
+    if not await claim_task(user_id, "crawl", CRAWL_STALE_SECONDS):
         raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=message,
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A search is already running. Wait for it to finish, then check your jobs.",
         )
+    charged = False
+    try:
+        # Freemium check
+        allowed, message, remaining = await check_and_increment_search(user)
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=message,
+            )
+        charged = True
 
-    # Jooble + Indeed + optional company ATS boards (Greenhouse/Lever/Ashby).
-    result_jooble, result_jobsapi, result_ats = await asyncio.gather(
-        crawl_jobs_for_user_jooble(user),
-        crawl_jobs_for_user_jobsapi(user),
-        crawl_jobs_for_user_ats_boards(user),
-    )
+        # Jooble + Indeed + optional company ATS boards (Greenhouse/Lever/Ashby).
+        result_jooble, result_jobsapi, result_ats, result_js = await asyncio.gather(
+            crawl_jobs_for_user_jooble(user, cache_max_age=search_cache.MANUAL_MAX_AGE),
+            crawl_jobs_for_user_jobsapi(
+                user, cache_max_age=search_cache.MANUAL_MAX_AGE
+            ),
+            crawl_jobs_for_user_ats_boards(user),
+            crawl_jobs_for_user_jsearch(
+                user, cache_max_age=search_cache.MANUAL_MAX_AGE
+            ),
+        )
+        summary = se.summarize(
+            jooble=result_jooble,
+            indeed=result_jobsapi,
+            ats=result_ats,
+            jsearch=result_js if settings.jsearch_key else None,
+        )
+        stored_now = (
+            result_jooble["stored"]
+            + result_jobsapi["stored"]
+            + result_ats["stored"]
+            + result_js["stored"]
+        )
+        await se.record_crawl_status(user_id, summary["all_errors"], stored_now)
+        await se.alert_admin(summary["all_errors"])
+        if summary["all_failed"]:
+            await refund_search(user_id)
+            charged = False
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=summary["message"],
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        if charged:
+            await refund_search(user_id)
+        raise
+    finally:
+        await release_task(user_id, "crawl")
 
     result = {
-        "found": result_jooble["found"] + result_jobsapi["found"] + result_ats["found"],
-        "stored": result_jooble["stored"]
-        + result_jobsapi["stored"]
-        + result_ats["stored"],
+        "found": result_jooble["found"]
+        + result_jobsapi["found"]
+        + result_ats["found"]
+        + result_js["found"],
+        "stored": stored_now,
         "skipped": result_jooble["skipped"]
         + result_jobsapi["skipped"]
-        + result_ats["skipped"],
+        + result_ats["skipped"]
+        + result_js["skipped"],
         "ats_boards": result_ats.get("boards", 0),
     }
 
@@ -148,6 +213,8 @@ async def manual_search(user=Depends(get_current_user)):
     usage = await get_user_usage(user_id)
     return {
         "message": "Crawl complete.",
+        "warning": summary["message"],
+        "source_errors": summary["errors"],
         "found": result["found"],
         "stored": result["stored"],
         "skipped": result["skipped"],
@@ -155,6 +222,21 @@ async def manual_search(user=Depends(get_current_user)):
         "searches_remaining": usage.get("search_limit", 0)
         - usage.get("searches_used", 0),
     }
+
+
+async def _score_rest_credits(user: dict, jobs: int) -> int | None:
+    """Estimated credits to score `jobs` more jobs on this user's rating model."""
+    if jobs <= 0:
+        return 0
+    try:
+        from services import ai_credits
+        from services.ai_models import chosen_model
+
+        provider, model = await chosen_model(user, "rating")
+        est = await ai_credits.estimate_credits("rating", provider, model)
+        return est["credits"] * jobs if est else None
+    except Exception:
+        return None
 
 
 @router.get("/status")
@@ -205,8 +287,18 @@ async def crawl_status(user=Depends(get_current_user)):
         )
     )
     token_unlimited = is_full or usage.get("unlimited")
+    crawl_doc = (
+        await db.users.find_one(
+            {"_id": ObjectId(user_id)}, {"tasks": 1, "crawl_status": 1}
+        )
+        or {}
+    )
+    last_errors = (crawl_doc.get("crawl_status") or {}).get("errors") or []
     return {
         "last_crawl_at": user.get("last_crawl_at"),
+        "crawl_in_progress": task_running(crawl_doc, "crawl", CRAWL_STALE_SECONDS),
+        "last_crawl_errors": se.visible(last_errors),
+        "last_crawl_message": se.describe(last_errors),
         "searches_used": usage.get("searches_used", 0),
         "search_limit": 9999 if is_full else usage.get("search_limit", 0),
         "ratings_used": usage.get("ratings_used", 0),
@@ -233,6 +325,10 @@ async def crawl_status(user=Depends(get_current_user)):
         "daily_tokens_remaining": usage.get("daily_tokens_remaining"),
         "monthly_tokens_remaining": usage.get("monthly_tokens_remaining"),
         "token_quota_unlimited": token_unlimited,
+        # Recharged credits: the page needs these to know a user with an empty daily
+        # allowance can still spend. Without them the UI showed "used up" after a top-up.
+        "topup_credits_remaining": usage.get("topup_credits_remaining", 0),
+        "topup_expires_at": usage.get("topup_expires_at"),
         "full_access": is_full,
         "full_access_until": usage.get("full_access_until"),
         "my_jobs": total_jobs,
@@ -240,6 +336,8 @@ async def crawl_status(user=Depends(get_current_user)):
         "apply_soon_count": apply_soon_count,
         "strong_matches_count": strong_matches_count,
         "unrated_count": unrated_count,
+        "score_rest_credits": await _score_rest_credits(user, unrated_count),
+        "auto_score_top_n": settings.auto_score_top_n,
         "active_count": active_count,
         "stale_followup_count": stale_followup_count,
         "stale_followup_days": settings.stale_followup_days,

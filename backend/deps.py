@@ -12,9 +12,10 @@ from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
+from config import settings
 from core.security import decode_access_token
 from database import get_database
 
@@ -25,7 +26,19 @@ bearer_scheme = HTTPBearer(auto_error=True)
 _ACTIVITY_UPDATE_INTERVAL = timedelta(hours=1)
 
 
+# An admin without two-step sign-in can reach only these (the MFA setup page and what it needs).
+_MFA_SETUP_PATHS = ("/auth/me", "/auth/mfa/")
+
+
+def is_admin_user(user: dict) -> bool:
+    admin_email = (settings.admin_email or "").strip().lower()
+    return (
+        bool(admin_email) and (user.get("email") or "").strip().lower() == admin_email
+    )
+
+
 async def get_current_user(
+    request: Request,
     creds: HTTPAuthorizationCredentials = Depends(bearer_scheme),
 ):
     decoded = decode_access_token(creds.credentials)
@@ -61,6 +74,14 @@ async def get_current_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account has been paused by an admin.",
         )
+
+    if is_admin_user(user) and not (user.get("mfa") or {}).get("enabled"):
+        path = request.url.path
+        if not any(path == p or path.startswith(p) for p in _MFA_SETUP_PATHS):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="MFA_REQUIRED: set up two-step sign-in before using the admin account.",
+            )
 
     now = datetime.now(timezone.utc)
     last_active = user.get("last_active_at")

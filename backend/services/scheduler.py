@@ -18,10 +18,13 @@ from bson import ObjectId
 
 from database import get_database
 from services.job_reminders import send_job_apply_reminders
+from services.limits import CRAWL_STALE_SECONDS, claim_task, release_task
 from services.ats_boards_crawler import crawl_jobs_for_user_ats_boards
 from services.jooble_crawler import crawl_jobs_for_user_jooble
 from services.jobsapi_indeed_crawler import crawl_jobs_for_user_jobsapi
+from services.jsearch_crawler import crawl_jobs_for_user_jsearch
 from services.rating import rate_all_jobs_for_user
+from services import search_cache, source_errors as se
 from services.user_time import user_local_time as _user_local_time
 
 scheduler = AsyncIOScheduler()
@@ -65,10 +68,14 @@ async def _auto_crawl_and_rate():
         return
 
     print(f"[scheduler] === AUTO CYCLE START ({len(due)}/{len(users)} users due) ===")
+    await db.system_state.update_one(
+        {"_id": "auto_cycle"},
+        {"$set": {"started_at": now_utc, "users_due": len(due)}},
+        upsert=True,
+    )
 
     for user in due:
         user_id = str(user["_id"])
-        email = user.get("email", user_id)
 
         last_active = user.get("last_active_at")
         if isinstance(last_active, datetime) and last_active.tzinfo is None:
@@ -82,7 +89,7 @@ async def _auto_crawl_and_rate():
                 else "never"
             )
             print(
-                f"[scheduler] [{email}] Skipped - inactive for {idle_desc} "
+                f"[scheduler] [{user_id}] Skipped - inactive for {idle_desc} "
                 f"(dead-user cutoff {DEAD_USER_INACTIVE_HOURS}h), not wasting tokens"
             )
             continue
@@ -93,10 +100,13 @@ async def _auto_crawl_and_rate():
                 last_crawl = last_crawl.replace(tzinfo=timezone.utc)
             if isinstance(last_crawl, datetime) and (now_utc - last_crawl) < min_gap:
                 print(
-                    f"[scheduler] [{email}] Skipped - crawled {int((now_utc - last_crawl).total_seconds() // 3600)}h ago (min gap {int(min_gap.total_seconds() // 3600)}h)"
+                    f"[scheduler] [{user_id}] Skipped - crawled {int((now_utc - last_crawl).total_seconds() // 3600)}h ago (min gap {int(min_gap.total_seconds() // 3600)}h)"
                 )
                 continue
 
+        if not await claim_task(user_id, "crawl", CRAWL_STALE_SECONDS):
+            print(f"[scheduler] [{user_id}] Skipped - a search is already running")
+            continue
         try:
             max_stored = settings.auto_crawl_max_stored_per_cycle
             # Jooble + Indeed + company ATS boards (when user configured any).
@@ -110,21 +120,30 @@ async def _auto_crawl_and_rate():
                 indeed_cap = max_stored - jooble_cap
                 ats_cap = 0
             print(
-                f"[scheduler] [{email}] → Starting crawl "
+                f"[scheduler] [{user_id}] → Starting crawl "
                 f"(cap {max_stored}/cycle: jooble={jooble_cap}, indeed={indeed_cap}, "
                 f"ats={ats_cap})..."
             )
-            res_j, res_i, res_a = await asyncio.gather(
+            res_j, res_i, res_a, res_s = await asyncio.gather(
                 crawl_jobs_for_user_jooble(user, max_stored=jooble_cap),
                 crawl_jobs_for_user_jobsapi(user, max_stored=indeed_cap),
                 crawl_jobs_for_user_ats_boards(user, max_stored=ats_cap or None),
+                crawl_jobs_for_user_jsearch(user, max_stored=indeed_cap),
             )
-            stored = (
-                (res_j or {}).get("stored", 0)
-                + (res_i or {}).get("stored", 0)
-                + (res_a or {}).get("stored", 0)
+            stored = sum(
+                (r or {}).get("stored", 0) for r in (res_j, res_i, res_a, res_s)
             )
-            print(f"[scheduler] [{email}] Crawl done: stored={stored} new jobs")
+            print(f"[scheduler] [{user_id}] Crawl done: stored={stored} new jobs")
+            summary = se.summarize(
+                jooble=res_j,
+                indeed=res_i,
+                ats=res_a,
+                jsearch=res_s if settings.jsearch_key else None,
+            )
+            await se.record_crawl_status(user_id, summary["all_errors"], stored)
+            await se.alert_admin(summary["all_errors"])
+            if summary["all_errors"]:
+                print(f"[scheduler] [{user_id}] Source errors: {summary['all_errors']}")
 
             await db.users.update_one(
                 {"_id": ObjectId(user_id)},
@@ -132,20 +151,29 @@ async def _auto_crawl_and_rate():
             )
 
             print(
-                f"[scheduler] [{email}] → Starting rating of new/pending jobs (the 'queue' for this user)..."
+                f"[scheduler] [{user_id}] → Starting rating of new/pending jobs (the 'queue' for this user)..."
             )
-            rate_res = await rate_all_jobs_for_user(user)
-            print(f"[scheduler] [{email}] Rating done: {rate_res}")
+            rate_res = await rate_all_jobs_for_user(
+                user, top_n=settings.auto_score_top_n
+            )
+            print(f"[scheduler] [{user_id}] Rating done: {rate_res}")
 
-            print(f"[scheduler] [{email}] ✓ FULL CYCLE OK")
+            print(f"[scheduler] [{user_id}] ✓ FULL CYCLE OK")
 
         except Exception as e:
             import traceback
 
-            print(f"[scheduler] [{email}] ✗ ERROR: {e}")
+            print(f"[scheduler] [{user_id}] ✗ ERROR: {e}")
             traceback.print_exc()
+        finally:
+            await release_task(user_id, "crawl")
 
-    print("[scheduler] === AUTO CYCLE FINISHED ===")
+    await db.system_state.update_one(
+        {"_id": "auto_cycle"}, {"$set": {"finished_at": datetime.now(timezone.utc)}}
+    )
+    print(
+        f"[scheduler] === AUTO CYCLE FINISHED === (search cache since start: {search_cache.stats})"
+    )
 
 
 def start_scheduler():
@@ -176,6 +204,26 @@ def start_scheduler():
         run_date=datetime.now(timezone.utc) + timedelta(minutes=2),
         id="first_auto_run",
         replace_existing=True,
+    )
+
+    from services.ai_billing import check_low_balances
+
+    scheduler.add_job(
+        check_low_balances,
+        trigger=IntervalTrigger(hours=6),
+        id="billing_low_balance_check",
+        replace_existing=True,
+        max_instances=1,
+    )
+
+    from services.subscriptions import check_renewals
+
+    scheduler.add_job(
+        check_renewals,
+        trigger=IntervalTrigger(hours=6),
+        id="subscription_renewal_check",
+        replace_existing=True,
+        max_instances=1,
     )
 
     if settings.job_reminder_enabled:

@@ -8,6 +8,8 @@ from email.message import EmailMessage
 from email.utils import formataddr
 
 from config import settings
+from services.digest_email import Digest, DigestJob, render_html, render_text
+from services.digest_email import subject as digest_subject
 
 
 def smtp_configured() -> bool:
@@ -33,22 +35,12 @@ def _escape(text: str) -> str:
     return html.escape((text or "").strip())
 
 
-def _score_color(score: int | float | None) -> str:
-    if score is None:
-        return "#64748b"
-    if score >= 8:
-        return "#15803d"
-    if score >= 6:
-        return "#2563eb"
-    return "#a16207"
-
-
 def _apply_mail_headers(msg: EmailMessage, *, to_email: str) -> None:
     from_addr = (settings.smtp_from_email or "").strip()
-    from_name = (settings.smtp_from_name or "JobRadar").strip()
+    from_name = (settings.smtp_from_name or settings.app_name).strip()
     msg["From"] = formataddr((from_name, from_addr))
     msg["To"] = to_email
-    reply_to = (settings.smtp_reply_to or "").strip()
+    reply_to = (settings.smtp_reply_to or settings.contact_email or "").strip()
     if reply_to:
         msg["Reply-To"] = reply_to
 
@@ -70,7 +62,7 @@ def gmail_from_mismatch() -> str | None:
 
 
 def _email_shell(*, preheader: str, body_html: str) -> str:
-    brand = _escape(settings.smtp_from_name or "JobRadar")
+    brand = _escape(settings.smtp_from_name or settings.app_name)
     year = "2026"
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -96,7 +88,7 @@ def _email_shell(*, preheader: str, body_html: str) -> str:
           </tr>
           <tr>
             <td style="padding:16px 24px 22px;border-top:1px solid #e8ecf3;font-size:12px;color:#71717a;">
-              © {year} {brand}. You're receiving this because you have a JobRadar account.
+              © {year} {brand}. You're receiving this because you have a {settings.app_name} account.
             </td>
           </tr>
         </table>
@@ -136,14 +128,14 @@ def send_password_reset_email(*, to_email: str, reset_url: str) -> None:
     minutes = settings.password_reset_expire_minutes
     text = f"""Hi,
 
-You requested a password reset for JobRadar.
+You requested a password reset for {settings.app_name}.
 
 Open this link to choose a new password (valid for {minutes} minutes):
 {reset_url}
 
 If you did not request this, you can ignore this email.
 
-- JobRadar
+- {settings.app_name}
 """
     body = f"""
 <p style="margin:0 0 12px;font-size:15px;">Hi,</p>
@@ -161,12 +153,12 @@ If you did not request this, you can ignore this email.
 </p>
 """
     html_doc = _email_shell(
-        preheader=f"Reset your JobRadar password - link expires in {minutes} minutes",
+        preheader=f"Reset your {settings.app_name} password - link expires in {minutes} minutes",
         body_html=body,
     )
 
     msg = EmailMessage()
-    msg["Subject"] = "Reset your JobRadar password"
+    msg["Subject"] = f"Reset your {settings.app_name} password"
     _apply_mail_headers(msg, to_email=to_email)
     msg.set_content(text)
     msg.add_alternative(html_doc, subtype="html")
@@ -201,7 +193,7 @@ Requested model: {requested_model}{note_line}
 Grant it (or decline) from the admin panel:
 {admin_url}
 
-- JobRadar
+- {settings.app_name}
 """
     note_html = (
         f'<p style="margin:10px 0 0;font-size:14px;color:#3f3f46;"><strong>Note:</strong> {_escape(note)}</p>'
@@ -224,7 +216,7 @@ Grant it (or decline) from the admin panel:
     )
 
     msg = EmailMessage()
-    msg["Subject"] = f"JobRadar - model request: {requested_model}"
+    msg["Subject"] = f"{settings.app_name} - model request: {requested_model}"
     _apply_mail_headers(msg, to_email=to_email)
     msg.set_content(text)
     msg.add_alternative(html_doc, subtype="html")
@@ -245,14 +237,14 @@ def send_model_granted_email(
     }.get(purpose, "This model is now active on your account.")
     text = f"""Hi {user_name},
 
-Good news - the AI model you requested is now active on your JobRadar account:
+Good news - the AI model you requested is now active on your {settings.app_name} account:
 
 Provider: {provider}
 Model: {model}
 
 {use_line}
 
-- JobRadar
+- {settings.app_name}
 """
     body = f"""
 <p style="margin:0 0 12px;font-size:16px;font-weight:600;">Hi {_escape(user_name)},</p>
@@ -278,60 +270,6 @@ Model: {model}
     _send_email(msg)
 
 
-def _job_card_html(job: dict, index: int) -> str:
-    title = _escape(job.get("title") or "Untitled role")
-    company = _escape(job.get("company") or "Company not listed")
-    location = _escape(job.get("location") or "")
-    score = job.get("score")
-    url = (job.get("url") or "").strip()
-    verdict = _escape((job.get("verdict") or "")[:180])
-    strength = _escape((job.get("top_strength") or "")[:120])
-    score_label = f"{score}/10" if score is not None else "-"
-    score_bg = _score_color(score)
-    loc_line = (
-        f'<div style="font-size:13px;color:#71717a;margin-top:4px;">📍 {location}</div>'
-        if location
-        else ""
-    )
-
-    link_block = ""
-    if url:
-        link_block = (
-            f'<p style="margin:12px 0 0;">'
-            f'<a href="{_escape(url)}" style="font-size:13px;font-weight:600;color:#2563eb;text-decoration:none;">'
-            f"View listing →</a></p>"
-        )
-
-    extra = ""
-    if strength:
-        extra = f'<p style="margin:10px 0 0;font-size:13px;color:#3f3f46;"><strong>Why it fits:</strong> {strength}</p>'
-    elif verdict:
-        extra = f'<p style="margin:10px 0 0;font-size:13px;color:#52525b;font-style:italic;">{verdict}</p>'
-
-    return f"""
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:14px;border:1px solid #e4e4e7;border-radius:12px;background:#fafafa;">
-  <tr>
-    <td style="padding:16px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-        <tr>
-          <td style="vertical-align:top;">
-            <div style="font-size:11px;font-weight:700;color:#71717a;text-transform:uppercase;letter-spacing:0.06em;">#{index}</div>
-            <div style="font-size:16px;font-weight:700;color:#18181b;margin-top:4px;">{title}</div>
-            <div style="font-size:14px;color:#3f3f46;margin-top:2px;">{company}</div>
-            {loc_line}
-          </td>
-          <td style="vertical-align:top;text-align:right;width:72px;">
-            <span style="display:inline-block;padding:6px 10px;border-radius:999px;background:{score_bg};color:#fff;font-size:13px;font-weight:700;">{score_label}</span>
-          </td>
-        </tr>
-      </table>
-      {extra}
-      {link_block}
-    </td>
-  </tr>
-</table>"""
-
-
 def send_apply_reminder_email(
     *,
     to_email: str,
@@ -340,98 +278,112 @@ def send_apply_reminder_email(
     total_count: int,
     min_score: int,
     dashboard_url: str,
-    settings_url: str,
+    new_today: int = 0,
+    applied_this_week: int = 0,
+    slot: str = "",
 ) -> None:
-    """Email a short list of high-scoring jobs the user has not applied to yet."""
+    """Email the 'Apply soon' digest (layout in services/digest_email.py)."""
     if not smtp_configured():
         raise RuntimeError("SMTP is not configured")
 
-    shown = len(jobs)
-    more = max(0, total_count - shown)
-    job_word = "job" if total_count != 1 else "job"
-    top_title = jobs[0].get("title") if jobs else "roles"
-
-    lines = [
-        f"Hi {user_name},",
-        "",
-        f"You have {total_count} {job_word} scoring {min_score}+/10 that you haven't applied to yet.",
-        "",
-        "Top matches:",
-        "",
-    ]
-
-    for i, job in enumerate(jobs, start=1):
-        company = job.get("company") or "Company not listed"
-        location = job.get("location") or ""
-        score = job.get("score")
-        title = job.get("title") or "Untitled role"
-        url = job.get("url") or ""
-        loc_part = f" · {location}" if location else ""
-        lines.append(f"{i}. [{score}/10] {title} - {company}{loc_part}")
-        strength = (job.get("top_strength") or "").strip()
-        if strength:
-            lines.append(f"   Fit: {strength[:160]}")
-        elif (job.get("verdict") or "").strip():
-            lines.append(f"   {job['verdict'][:200]}")
-        if url:
-            lines.append(f"   {url}")
-        lines.append("")
-
-    if more:
-        lines.append(
-            f"+ {more} more high-scoring role{'s' if more != 1 else ''} on your dashboard."
-        )
-        lines.append("")
-
-    lines.extend(
-        [
-            f"Open your dashboard: {dashboard_url}",
-            "",
-            "Turn off these reminders in Settings:",
-            settings_url,
-            "",
-            "- JobRadar",
-        ]
+    digest = Digest(
+        user_name=user_name,
+        jobs=[
+            DigestJob(
+                id=j.get("id") or "",
+                title=j.get("title") or "",
+                company=j.get("company") or "",
+                location=j.get("location") or "",
+                score=j.get("score"),
+                url=j.get("url") or "",
+                reason=j.get("top_strength") or j.get("verdict") or "",
+                posted_days=j.get("posted_days"),
+            )
+            for j in jobs
+        ],
+        total_count=total_count,
+        min_score=min_score,
+        new_today=new_today,
+        applied_this_week=applied_this_week,
+        slot=slot,
+        app_url=dashboard_url,
     )
 
-    cards_html = "".join(_job_card_html(job, i) for i, job in enumerate(jobs, start=1))
-    more_html = ""
-    if more:
-        more_html = (
-            f'<p style="margin:0 0 18px;font-size:14px;color:#52525b;">'
-            f"+ <strong>{more}</strong> more high-scoring role{'s' if more != 1 else ''} waiting on your dashboard.</p>"
-        )
+    msg = EmailMessage()
+    msg["Subject"] = digest_subject(digest)
+    _apply_mail_headers(msg, to_email=to_email)
+    msg.set_content(render_text(digest))
+    msg.add_alternative(render_html(digest), subtype="html")
+    _send_email(msg)
 
-    body = f"""
-<p style="margin:0 0 12px;font-size:16px;font-weight:600;">Hi {_escape(user_name)},</p>
-<p style="margin:0 0 20px;font-size:15px;color:#3f3f46;">
-  <strong>{total_count}</strong> role{"s" if total_count != 1 else ""} in your pipeline score
-  <strong>{min_score}+/10</strong> and are still marked <em>New</em>. Here are your best matches:
-</p>
-{cards_html}
-{more_html}
-<p style="margin:0 0 10px;">{_button(dashboard_url, "Open dashboard")}</p>
-<p style="margin:0;font-size:12px;color:#71717a;">
-  <a href="{_escape(settings_url)}" style="color:#71717a;">Turn off email reminders</a>
-</p>
-"""
-    preheader = f"{total_count} roles scoring {min_score}+/10 - {top_title}"
-    if shown < total_count:
-        subject = (
-            f"Apply soon: {shown} top matches (+{more} more) scoring {min_score}+/10"
-        )
-    else:
-        subject = (
-            f"Apply soon: {total_count} high-scoring job"
-            f"{'s' if total_count != 1 else ''} waiting"
-        )
 
+def send_source_alert_admin_email(*, to_email: str, source: str, kind: str) -> None:
+    """Tell the admin a job source is out of quota or rejecting our key."""
+    if not smtp_configured():
+        raise RuntimeError("SMTP is not configured")
+    what = {
+        "quota": "has run out of quota",
+        "auth": "is rejecting our API key",
+    }.get(kind, kind)
+    msg = EmailMessage()
+    msg["Subject"] = f"{settings.app_name}: {source} {what}"
+    _apply_mail_headers(msg, to_email=to_email)
+    msg.set_content(
+        f"The {source} job source {what}.\n\n"
+        "Searches that need it are skipping it and users are told it is at its limit. "
+        f"Check the plan or key. You get at most one of these per source per day.\n\n- {settings.app_name}\n"
+    )
+    _send_email(msg)
+
+
+def send_billing_alert_admin_email(
+    *, to_email: str, provider: str, remaining_usd: float, status: str
+) -> None:
+    """Remind the admin to recharge an AI provider."""
+    if not smtp_configured():
+        raise RuntimeError("SMTP is not configured")
+    msg = EmailMessage()
+    state = "is empty" if status == "empty" else "is running low"
+    msg["Subject"] = f"{settings.app_name}: {provider} balance {state}"
+    _apply_mail_headers(msg, to_email=to_email)
+    msg.set_content(
+        f"Your {provider} AI balance {state}: about ${remaining_usd:.2f} left.\n\n"
+        "Recharge it, then record the payment in the admin app under AI billing. "
+        f"You get at most one of these per provider per day.\n\n- {settings.app_name}\n"
+    )
+    _send_email(msg)
+
+
+def send_subscription_reminder_email(
+    *, to_email: str, label: str, renews_on: str, days_left: int
+) -> None:
+    """Remind the admin to pay for a job-source plan."""
+    if not smtp_configured():
+        raise RuntimeError("SMTP is not configured")
+    msg = EmailMessage()
+    when = (
+        f"is past its renewal date ({renews_on})"
+        if days_left < 0
+        else f"renews on {renews_on} ({days_left} day{'' if days_left == 1 else 's'} left)"
+    )
+    msg["Subject"] = (
+        f"{settings.app_name}: {label} plan {'is overdue' if days_left < 0 else 'renews soon'}"
+    )
+    _apply_mail_headers(msg, to_email=to_email)
+    msg.set_content(
+        f"Your {label} job-source plan {when}.\n\n"
+        "Pay it so searches keep working, then set the next renewal date in the admin app "
+        f"under AI billing. You get at most one of these per plan per day.\n\n- {settings.app_name}\n"
+    )
+    _send_email(msg)
+
+
+def send_admin_message_email(*, to_email: str, subject: str, body: str) -> None:
+    """Plain message from the admin to a user. Replies go to the admin."""
+    if not smtp_configured():
+        raise RuntimeError("SMTP is not configured")
     msg = EmailMessage()
     msg["Subject"] = subject
     _apply_mail_headers(msg, to_email=to_email)
-    msg.set_content("\n".join(lines))
-    msg.add_alternative(
-        _email_shell(preheader=preheader, body_html=body),
-        subtype="html",
-    )
+    msg.set_content(f"{body}\n\n- {settings.app_name}\n")
     _send_email(msg)

@@ -10,6 +10,8 @@ export function sourceLabel(source?: Job["source"]): string {
       return "Adzuna";
     case "jobsapi-indeed":
       return "Indeed";
+    case "jsearch":
+      return "JSearch";
     case "jobsapi-linkedin":
       return "LinkedIn";
     case "greenhouse":

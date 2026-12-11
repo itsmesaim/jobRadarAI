@@ -5,6 +5,8 @@ export interface User {
   created_at: string;
   isAdmin?: boolean;
   adminBasePath?: string | null;
+  mfaEnabled?: boolean;
+  mfaRequired?: boolean;
   usage?: {
     searches_used: number;
     ratings_used: number;
@@ -32,6 +34,7 @@ export interface Job {
     | "jooble"
     | "adzuna"
     | "jobsapi-indeed"
+    | "jsearch"
     | "jobsapi-linkedin"
     | "greenhouse"
     | "lever"
@@ -40,8 +43,10 @@ export interface Job {
   matched_strengths: string[];
   gaps: string[];
   verdict: string;
+  work_rights_note?: string;
   auto_reject: boolean;
   status: JobStatus;
+  status_at?: string | null;
   full_text?: string;
   company?: string;
   location?: string;
@@ -52,18 +57,49 @@ export interface Job {
   past_rejection_title?: string;
   apply_pack_ready?: boolean;
   apply_pack_in_progress?: boolean;
+  closes_at?: string | null; // closing date parsed from the listing
+  listing_closed?: boolean; // the user's "Build CV" liveness check found it closed
   cv_generated_at?: string; // only present on GET /jobs/apply-packs
   apply_pack_ats?: ApplyPackAts | null;
 }
 
 /** ATS summary returned when an apply pack finishes (SSE done + job detail). */
+export type KeywordCoverageResult = {
+  total: number;
+  in_cv: string[];
+  in_letter: string[];
+  cv_pct: number | null;
+  letter_pct: number | null;
+  combined_pct: number | null;
+  draft_pct?: number | null;
+  missed_but_in_master: string[];
+  true_gaps: string[];
+};
+
+export type BulletReviewResult = {
+  summary: { total: number; verbatim: number; reworded: number; flagged: number };
+  bullets: {
+    company: string;
+    text: string;
+    source: string | null;
+    status: "verbatim" | "reworded" | "unsourced";
+    flags: string[];
+    jd_terms: string[];
+    jd_terms_gained: string[];
+  }[];
+};
+
 export type ApplyPackAts = {
+  bullet_review?: BulletReviewResult | null;
   alignment_pct: number;
+  coverage?: KeywordCoverageResult | null;
   matched: string[];
   missing: string[];
   fixes: string[];
   unaudited?: boolean;
   user_questions?: string[];
+  /** Private notes for the candidate, never part of the letter. */
+  gaps_and_prep?: string[];
   /** Set when humanizer was skipped: "integrity" | "timeout" */
   humanizer_fallback?: "integrity" | "timeout" | string | null;
 };
@@ -78,7 +114,8 @@ export type MasterCvProposal =
       end?: string;
       bullets?: string[];
     }
-  | { kind: "skill"; category?: string; items: string[] };
+  | { kind: "skill"; category?: string; items: string[] }
+  | { kind: "fact"; skill: string; context: string };
 
 export type JobStatus =
   "NEW" | "SAVED" | "APPLIED" | "INTERVIEWING" | "OFFER" | "REJECTED" | "FOLLOWUP" | "HALF_APPLIED";
@@ -115,6 +152,7 @@ export interface UserPreferences {
   key_skills: string[];
   experience_level: "junior" | "mid" | "senior";
   nationality: string;
+  can_work_without_sponsorship?: "" | "yes" | "no" | "complicated";
   visa_status: string;
   work_authorization: string;
   visa_country: string;
@@ -154,7 +192,15 @@ export interface UserPreferences {
   ats_boards: string[];
 }
 
-export type ModelPurpose = "rating" | "apply_pack" | "cv_parsing";
+export type ModelPurpose = "rating" | "job_chat" | "apply_pack" | "cv_parsing";
+export type AiProviderStatus = {
+  provider: string;
+  has_key: boolean;
+  enabled: boolean;
+  note?: string;
+  note_default?: string;
+  min_interval_ms?: number;
+};
 
 export interface AiModelCatalogEntry {
   id: string;
@@ -162,9 +208,17 @@ export interface AiModelCatalogEntry {
   model: string;
   label: string;
   purpose: ModelPurpose;
-  cost_multiplier: number;
+  est_credits?: number | null;
+  data_note?: string;
+  price?: {
+    priced: boolean;
+    input_per_m?: number;
+    output_per_m?: number;
+    cached_input_per_m?: number | null;
+  };
   active: boolean;
   is_default: boolean;
+  is_backup?: boolean;
 }
 
 export interface CVData {

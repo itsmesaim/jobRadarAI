@@ -1,10 +1,14 @@
-"""LangGraph apply-pack pipeline: draft -> ATS -> revise? -> humanize.
+"""LangGraph apply-pack pipeline: draft -> ATS -> (revise -> ATS)* -> humanize.
+
+The revise/ATS loop repeats only while the critic lists fixable (R1/R2) issues, the
+round cap (set from the user's credits) is not hit, and each round is making progress.
 
 Node names are the stage ids the UI left rail shows.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any, AsyncIterator, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -14,7 +18,8 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 import services.apply_pack as ap
-from services.apply_pack_backstops import humanizer_integrity_failures, split_ats_issues
+from services import bullet_review, keyword_coverage
+from services.apply_pack_backstops import humanizer_field_failures, split_ats_issues
 from services.prompt_safety import fence
 from services.skill_prompts import ats_system_prompt, humanizer_system_prompt
 
@@ -22,6 +27,7 @@ from services.skill_prompts import ats_system_prompt, humanizer_system_prompt
 class ApplyPackGraphState(TypedDict, total=False):
     job_header: str
     jd_block: str
+    jd_text: str
     master_cv: str
     cv_context: str
     draft: dict | None
@@ -32,7 +38,10 @@ class ApplyPackGraphState(TypedDict, total=False):
     user_questions: list
     ats_unaudited: bool
     humanizer_reverted: bool
-    humanizer_fallback: str  # "" | "integrity" | "timeout"
+    humanizer_fallback: (
+        str  # "" | "integrity" | "timeout"; integrity = every field reverted
+    )
+    humanizer_reverted_fields: list  # "summary", "cover", "exp:<company>"
     final_summary: str
     final_experience: list
     final_cover_letter: dict
@@ -43,6 +52,18 @@ class ApplyPackGraphState(TypedDict, total=False):
     ats_alignment_pct: int
     ats_keywords_matched: list
     ats_keywords_missing: list
+    job_title: str
+    revise_rounds: int  # revise passes done so far
+    prev_issues: list  # issues the last revise pass was asked to fix
+    prev_pct: int  # ATS alignment before that pass
+
+
+def _jd(state: ApplyPackGraphState) -> str:
+    return state.get("jd_text") or state.get("jd_block") or ""
+
+
+def _cv_letter_text(draft: ap.ApplyPackDraft) -> tuple[str, str]:
+    return keyword_coverage.cv_text_of(draft), keyword_coverage.letter_text_of(draft)
 
 
 def _cfg(config: RunnableConfig) -> dict:
@@ -74,10 +95,7 @@ async def draft_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict
     {state["jd_block"]}
 
     {state["master_cv"]}
-
-    CANDIDATE (JSON):
-    {state["cv_context"]}
-    """.strip()
+    """.strip()  # the CV goes in once: a JSON copy of it (cv_context) only doubled the input tokens
     draft = await ap._run_structured(
         draft_llm,
         [
@@ -88,7 +106,33 @@ async def draft_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict
         **usage,
     )
     if not draft:
+        # The model sometimes answers without the structured result. One automatic
+        # retry before the user ever sees an error.
+        ap._ap_log("draft returned nothing, one automatic retry")
+        draft = await ap._run_structured(
+            draft_llm,
+            [
+                SystemMessage(content=ap.DRAFT_SYSTEM_PROMPT),
+                HumanMessage(content=draft_human),
+            ],
+            step="draft_retry",
+            **usage,
+        )
+    if not draft:
         raise ValueError("Could not generate apply pack. Try again.")
+    # Padding is removed before the ATS and humanizer see it, so the humanizer's
+    # bullet counts are compared against real bullets only.
+    try:
+        structured = json.loads(state.get("cv_context") or "{}")
+    except ValueError:
+        structured = {}
+    if structured.get("experience"):
+        roles, dropped = bullet_review.enforce(draft.tailored_experience, structured)
+        if dropped:
+            ap._ap_log(
+                f"draft: dropped {len(dropped)} bullets with no master CV source"
+            )
+        draft = draft.model_copy(update={"tailored_experience": roles})
     return {"draft": draft.model_dump()}
 
 
@@ -125,6 +169,10 @@ async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
     except ValueError as exc:
         if not ap._is_llm_timeout(exc):
             raise
+        if state.get("revise_rounds"):
+            # A re-check that times out keeps the first audit; the pack was audited once.
+            ap._ap_log("ATS re-check timed out, keeping the earlier audit")
+            return {"revise_issues": []}
         ap._ap_log("ATS timed out, shipping draft unaudited")
         return {
             "critique": {
@@ -143,7 +191,44 @@ async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
             "user_questions": [],
         }
     data = critique.model_dump()
+    # Terms come from the JD only; matched = really in the draft text (not "in the
+    # master CV"). What the model called matched is re-decided here from the text.
+    raw_terms = list(data["ats_keywords_matched"]) + list(data["ats_keywords_missing"])
+    groups = keyword_coverage.alt_groups(raw_terms)
+    terms = keyword_coverage.only_in_jd(raw_terms, _jd(state))
+    try:
+        from services.cv_parser import flatten_skills
+
+        own_skills = flatten_skills(
+            json.loads(state.get("cv_context") or "{}").get("skills") or []
+        )
+    except (ValueError, AttributeError):
+        own_skills = []
+    terms = keyword_coverage.skill_terms(
+        terms,
+        jd_text=_jd(state),
+        title=state.get("job_title") or "",
+        own_skills=own_skills,
+    )
+    terms = keyword_coverage.with_master_skills(terms, _jd(state), own_skills)
+    cv_t, letter_t = _cv_letter_text(draft)
+    cov = keyword_coverage.coverage(
+        terms,
+        cv_text=cv_t,
+        letter_text=letter_t,
+        master_text=state.get("master_cv") or "",
+        groups=groups,
+    )
+    data["ats_keywords_matched"], data["ats_keywords_missing"] = (
+        keyword_coverage.split_by_text(terms, cov)
+    )
     revise_i, hum_i, user_q = split_ats_issues(data.get("issues") or [])
+    # Real in the master CV, missing from the draft: one revise pass fixes it.
+    revise_i = list(revise_i) + [
+        f"[R2] '{t}' is in MASTER CV but missing from the draft. Add it to a CV bullet "
+        "or the skills list where MASTER CV supports it. Do not add it to the cover letter."
+        for t in cov["missed_but_in_master"]
+    ]
     return {
         "critique": data,
         "ats_unaudited": False,
@@ -153,14 +238,45 @@ async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
     }
 
 
+def _stalled(state: ApplyPackGraphState) -> bool:
+    """True when the last revise pass did not help: same issues come back, or no
+    fewer issues and no better score. Another round would only burn credits."""
+    prev = state.get("prev_issues")
+    if not state.get("revise_rounds") or prev is None:
+        return False
+    now = state.get("revise_issues") or []
+    if set(now) == set(prev):
+        return True
+    pct = int((state.get("critique") or {}).get("ats_alignment_pct") or 0)
+    return len(now) >= len(prev) and pct <= int(state.get("prev_pct") or 0)
+
+
 def _route_after_ats(
-    state: ApplyPackGraphState,
+    state: ApplyPackGraphState, config: RunnableConfig
 ) -> Literal["revise", "humanize"]:
-    if state.get("ats_unaudited"):
+    if state.get("ats_unaudited") or not state.get("revise_issues"):
         return "humanize"
-    if state.get("revise_issues"):
-        return "revise"
+    if (state.get("revise_rounds") or 0) >= _max_rounds(config):
+        return "humanize"
+    if _stalled(state):
+        ap._ap_log("revise loop stopped: last round did not improve the CV")
+        return "humanize"
+    return "revise"
+
+
+def _route_after_revise(
+    state: ApplyPackGraphState, config: RunnableConfig
+) -> Literal["ats", "humanize"]:
+    # A timed-out revision keeps the prior draft; re-auditing it would repeat itself.
+    if not state.get("revision"):
+        return "humanize"
+    if (state.get("revise_rounds") or 0) < _max_rounds(config):
+        return "ats"
     return "humanize"
+
+
+def _max_rounds(config: RunnableConfig) -> int:
+    return max(1, int(_cfg(config).get("max_revise_rounds") or 1))
 
 
 async def revise_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
@@ -200,7 +316,20 @@ async def revise_node(state: ApplyPackGraphState, config: RunnableConfig) -> dic
             raise
         ap._ap_log("revision timed out, using ATS-screened draft")
         revision = None
-    return {"revision": revision.model_dump() if revision else None}
+    if not revision:
+        # 99 = stop looping: the prior draft stays and another pass would repeat the timeout.
+        return {"revision": state.get("revision"), "revise_rounds": 99}
+    rev = revision.model_dump()
+    # Fixes from earlier rounds stay in the list the user sees.
+    prior = (state.get("revision") or {}).get("ats_fixes") or []
+    rev["ats_fixes"] = list(prior) + list(rev.get("ats_fixes") or [])
+    return {
+        "revision": rev,
+        "draft": {k: v for k, v in rev.items() if k != "ats_fixes"},
+        "revise_rounds": (state.get("revise_rounds") or 0) + 1,
+        "prev_issues": list(issues),
+        "prev_pct": int((state.get("critique") or {}).get("ats_alignment_pct") or 0),
+    }
 
 
 class _HumanizerPass(BaseModel):
@@ -209,6 +338,7 @@ class _HumanizerPass(BaseModel):
     tailored_summary: str
     tailored_experience: list[ap.TailoredRole]
     cover_letter: ap.CoverLetterParts
+    selected_projects: list[ap.SelectedProject] = Field(default_factory=list)
     still_ai_notes: list[str] = Field(default_factory=list)
 
 
@@ -231,9 +361,9 @@ async def humanize_node(state: ApplyPackGraphState, config: RunnableConfig) -> d
         if unaudited:
             ats_fixes = ["ATS screen timed out; pack marked unaudited."]
         elif state.get("revise_issues"):
-            ats_fixes = ["Revision skipped or timed out; shipping to humanizer."]
+            ats_fixes = ["Revision skipped or timed out; kept the first draft."]
         else:
-            ats_fixes = ["ATS screen had no R1/R2 issues."]
+            ats_fixes = ["ATS screen found nothing to fix."]
         notes = list(draft.honest_notes)
         projects = [p.model_dump() for p in draft.selected_projects]
         skills = [s.model_dump() for s in draft.selected_skills]
@@ -252,6 +382,7 @@ async def humanize_node(state: ApplyPackGraphState, config: RunnableConfig) -> d
             if hasattr(base.cover_letter, "model_dump")
             else base.cover_letter
         ),
+        "selected_projects": projects,
     }
 
     c = _cfg(config)
@@ -259,6 +390,8 @@ async def humanize_node(state: ApplyPackGraphState, config: RunnableConfig) -> d
         _HumanizerPass, include_raw=True, method="function_calling", **c["kwargs"]
     )
     brief = state.get("humanizer_brief") or []
+    # JD terms the draft already uses: the humanizer must keep them as written.
+    keep_terms = [] if unaudited else list(critique.get("ats_keywords_matched") or [])
     human = f"""
 {fence("MASTER_CV", state.get("master_cv") or "")}
 
@@ -267,13 +400,15 @@ async def humanize_node(state: ApplyPackGraphState, config: RunnableConfig) -> d
 BRIEF (R3 / humanizer-owned ATS items - fix wording only):
 {chr(10).join(f"- {i}" for i in brief) or "- (none)"}
 
-Rewrite summary, experience bullets, and cover letter so they sound human.
+KEEP_TERMS (keep each one exactly as written wherever the summary, experience bullets or project bullets use it; the cover letter may drop one that does not fit):
+{chr(10).join(f"- {t}" for t in keep_terms) or "- (none)"}
+
+Rewrite summary, experience bullets, project bullets (selected_projects, same names and bullet counts), and cover letter so they sound human. Leave the skills list alone.
 Keep every fact, metric, tool, company, and bullet count from DRAFT / MASTER_CV.
 No em dashes. No invented experience. Cover letter: first person, plain gaps, specific close.
 """.strip()
 
     polished = None
-    reverted = False
     fallback = ""
     try:
         polished = await ap._run_structured(
@@ -289,14 +424,14 @@ No em dashes. No invented experience. Cover letter: first person, plain gaps, sp
         if not ap._is_llm_timeout(exc):
             raise
         ap._ap_log("humanize timed out, shipping prior draft")
-        fallback = "timeout"
-        ats_fixes = list(ats_fixes) + [
-            "Humanizer timed out; shipped pre-humanize draft."
-        ]
-        notes = list(notes) + [
-            "Humanizer fallback: timed out. Pack uses the pre-humanize draft."
-        ]
+        fallback = "timeout"  # logged only; the user is not shown fallback text
 
+    # Field by field: a field that fails its check keeps its pre-humanize text,
+    # the others keep the humanized text.
+    final_summary = pre["tailored_summary"]
+    final_experience = pre["tailored_experience"]
+    final_cover = pre["cover_letter"]
+    reverted_fields: list[str] = []
     if polished:
         after = {
             "tailored_summary": polished.tailored_summary,
@@ -304,58 +439,98 @@ No em dashes. No invented experience. Cover letter: first person, plain gaps, sp
                 r.model_dump() for r in polished.tailored_experience
             ],
             "cover_letter": polished.cover_letter.model_dump(),
+            "selected_projects": [p.model_dump() for p in polished.selected_projects],
         }
-        fails = humanizer_integrity_failures(pre, after)
-        if fails:
-            ap._ap_log(f"humanizer reverted: {fails[:5]}")
-            polished = None
-            reverted = True
-            fallback = "integrity"
-            ats_fixes = list(ats_fixes) + [
-                "Humanizer reverted: integrity checks failed (facts/bullets/dashes). "
-                "Shipped pre-humanize draft."
-            ]
-            notes = list(notes) + [
-                "Humanizer fallback: integrity check failed. Pack uses the pre-humanize draft."
-            ]
+        fails = humanizer_field_failures(pre, after, keep_terms)
+        bad_all_exp = "exp:*" in fails
+        after_by_company = {r["company"]: r for r in after["tailored_experience"]}
+        accepted = 0
+        if "summary" in fails:
+            reverted_fields.append("summary")
         else:
+            final_summary, accepted = after["tailored_summary"], accepted + 1
+        merged = []
+        for role in pre["tailored_experience"]:
+            key = f"exp:{role['company']}"
+            if bad_all_exp or key in fails or role["company"] not in after_by_company:
+                reverted_fields.append(key)
+                merged.append(role)
+            else:
+                merged.append(after_by_company[role["company"]])
+                accepted += 1
+        final_experience = merged
+        after_proj = {p["name"]: p for p in after["selected_projects"]}
+        merged_projects = []
+        for proj in projects:
+            key = f"proj:{proj['name']}"
+            if key in fails or proj["name"] not in after_proj:
+                reverted_fields.append(key)
+                merged_projects.append(proj)
+            else:
+                merged_projects.append(
+                    {**proj, "bullets": after_proj[proj["name"]]["bullets"]}
+                )
+                accepted += 1
+        projects = merged_projects
+        if "cover" in fails:
+            reverted_fields.append("cover")
+        else:
+            final_cover, accepted = after["cover_letter"], accepted + 1
+        if reverted_fields:
+            ap._ap_log(
+                "humanizer reverted fields: "
+                + "; ".join(f"{k}: {v[:3]}" for k, v in fails.items())
+            )
+        if accepted == 0:
+            fallback = "integrity"  # logged only; the user is not shown fallback text
+        else:
+            # still_ai_notes are developer hints ("bullet 2 still generic"), not facts
+            # about the candidate: logged, never shown to the user.
             if polished.still_ai_notes:
-                notes = list(notes) + [
-                    f"Humanizer note: {n}" for n in polished.still_ai_notes[:5]
-                ]
-            ats_fixes = list(ats_fixes) + ["Humanizer pass applied (AI-tell strip)."]
+                ap._ap_log(f"humanizer still_ai_notes: {polished.still_ai_notes[:5]}")
+            ats_fixes = list(ats_fixes) + ["Wording pass applied (AI-tell strip)."]
 
-    out_base = {
+    # Keyword numbers come from the text that ships, not from the pre-humanize ATS pass.
+    terms = list(critique.get("ats_keywords_matched") or []) + list(
+        critique.get("ats_keywords_missing") or []
+    )
+    final_obj = ap.ApplyPackDraft(
+        tailored_summary=final_summary,
+        tailored_experience=final_experience,
+        cover_letter=final_cover,
+        selected_projects=[ap.SelectedProject(**p) for p in projects],
+        selected_skills=base.selected_skills,
+    )
+    cv_t, letter_t = _cv_letter_text(final_obj)
+    cov = keyword_coverage.coverage(
+        terms,
+        cv_text=cv_t,
+        letter_text=letter_t,
+        master_text=state.get("master_cv") or "",
+    )
+    matched, missing = keyword_coverage.split_by_text(terms, cov)
+
+    return {
         "final_notes": notes,
         "final_projects": projects,
         "final_skills": skills,
         "ats_fixes": ats_fixes,
         "ats_alignment_pct": int(critique.get("ats_alignment_pct") or 0),
-        "ats_keywords_matched": list(critique.get("ats_keywords_matched") or []),
-        "ats_keywords_missing": list(critique.get("ats_keywords_missing") or []),
-        "humanizer_reverted": reverted,
+        "ats_keywords_matched": matched if terms else [],
+        "ats_keywords_missing": missing if terms else [],
+        "humanizer_reverted": bool(reverted_fields),
+        "humanizer_reverted_fields": reverted_fields,
         "humanizer_fallback": fallback,
         "user_questions": user_questions,
         "ats_unaudited": unaudited,
-    }
-    if polished:
-        return {
-            **out_base,
-            "final_summary": polished.tailored_summary,
-            "final_experience": [r.model_dump() for r in polished.tailored_experience],
-            "final_cover_letter": polished.cover_letter.model_dump(),
-        }
-    return {
-        **out_base,
-        "final_summary": base.tailored_summary,
+        "final_summary": final_summary,
         "final_experience": [
-            r.model_dump() if hasattr(r, "model_dump") else r
-            for r in base.tailored_experience
+            r.model_dump() if hasattr(r, "model_dump") else r for r in final_experience
         ],
         "final_cover_letter": (
-            base.cover_letter.model_dump()
-            if hasattr(base.cover_letter, "model_dump")
-            else base.cover_letter
+            final_cover.model_dump()
+            if hasattr(final_cover, "model_dump")
+            else final_cover
         ),
     }
 
@@ -373,7 +548,11 @@ def build_apply_pack_graph():
         _route_after_ats,
         {"revise": "revise", "humanize": "humanize"},
     )
-    g.add_edge("revise", "humanize")
+    g.add_conditional_edges(
+        "revise",
+        _route_after_revise,
+        {"ats": "ats", "humanize": "humanize"},
+    )
     g.add_edge("humanize", END)
     return g.compile()
 
@@ -397,12 +576,17 @@ async def stream_apply_pack_graph(
     llm: Any,
     kwargs: dict,
     usage_kwargs: dict,
+    jd_text: str = "",
+    job_title: str = "",
+    max_revise_rounds: int = 1,
 ) -> AsyncIterator[tuple[str, dict]]:
     """Yields ("stage", {...}) then ("graph_done", final_state)."""
     graph = get_apply_pack_graph()
     initial: ApplyPackGraphState = {
         "job_header": job_header,
         "jd_block": jd_block,
+        "jd_text": jd_text,
+        "job_title": job_title,
         "master_cv": master_cv,
         "cv_context": cv_context,
         "draft": None,
@@ -414,12 +598,15 @@ async def stream_apply_pack_graph(
         "ats_unaudited": False,
         "humanizer_reverted": False,
         "humanizer_fallback": "",
+        "humanizer_reverted_fields": [],
+        "revise_rounds": 0,
     }
     config = {
         "configurable": {
             "llm": llm,
             "kwargs": kwargs,
             "usage_kwargs": usage_kwargs,
+            "max_revise_rounds": max_revise_rounds,
         }
     }
     final: ApplyPackGraphState | None = None

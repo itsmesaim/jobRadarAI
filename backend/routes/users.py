@@ -35,6 +35,7 @@ from services.calibration import (
     MIN_FEEDBACK_FOR_CALIBRATION,
     regenerate_calibration_notes,
 )
+from services import work_rights
 from services.text_cleanup import clean_candidate_text
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
 
@@ -69,6 +70,7 @@ class UserPreferences(BaseModel):
     work_authorization: str = ""
     visa_country: str = ""  # country the held visa/permit is valid in, e.g. "Germany"
     visa_type: str = ""  # e.g. "EU Blue Card", "H-1B", "Stamp 1G"
+    can_work_without_sponsorship: str = ""  # yes | no | complicated | "" (not answered)
     avoid_industries: list[str] = []
     work_mode: WorkMode = WorkMode()
     about_me: str = ""  # user's own notes, never overwritten by CV parse
@@ -92,8 +94,8 @@ class UserPreferences(BaseModel):
     # Same idea, for the model that parses an uploaded CV into structured JSON.
     cv_parsing_provider: str = ""
     cv_parsing_model: str = ""
-    # CV PDF look: classic | compact | technical (+ optional section toggles/order).
-    cv_template_preset: str = "classic"
+    # CV PDF look: slate | classic | compact | technical (+ optional section toggles/order).
+    cv_template_preset: str = "slate"
     cv_sections: dict = {}
     # Company career boards: URLs or "greenhouse:stripe" / "ashby:openai" / "lever:slug".
     ats_boards: list[str] = []
@@ -105,8 +107,59 @@ class SkillOverride(BaseModel):
 
 
 def _normalize_cv_preset(value: str | None) -> str:
-    p = (value or "classic").strip().lower()
-    return p if p in ("classic", "compact", "technical") else "classic"
+    p = (value or "slate").strip().lower()
+    return p if p in ("slate", "classic", "compact", "technical") else "slate"
+
+
+@router.get("/cv-templates")
+async def list_cv_templates(user=Depends(get_current_user)):
+    """The built-in ATS-safe templates, which one is selected, and whether a custom one is saved."""
+    from services.cv_preview import TEMPLATES
+
+    structured = (user.get("cv") or {}).get("structured") or {}
+    return {
+        "templates": TEMPLATES,
+        "selected": _normalize_cv_preset(user.get("cv_template_preset")),
+        "has_custom": bool((user.get("cv_latex_template") or "").strip()),
+        "custom_name": user.get("cv_latex_template_name") or "",
+        "has_cv": bool(structured.get("experience") or structured.get("summary")),
+    }
+
+
+@router.get("/cv-preview")
+async def cv_preview(
+    request: Request, preset: str = "slate", user=Depends(get_current_user)
+):
+    """Page 1 of the user's own CV rendered in a template, as a PNG. Nothing is saved."""
+    import asyncio
+
+    from fastapi.responses import Response
+
+    from services.cv_preview import render_preview
+    from services.pdf_compile import PdfBusyError, PdfCompileError
+
+    enforce_rate_limit(request, "cv_preview", ident=str(user["_id"]))
+    try:
+        png, sample = await asyncio.to_thread(
+            render_preview, user, preset.strip().lower()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PdfBusyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except PdfCompileError:
+        raise HTTPException(
+            status_code=500, detail="Could not draw the preview. Try again."
+        )
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Preview-Sample": "true" if sample else "false",
+            "Access-Control-Expose-Headers": "X-Preview-Sample",
+        },
+    )
 
 
 # ── Preferences ───────────────────────────────────────────────────────────────
@@ -161,6 +214,11 @@ async def update_preferences(payload: UserPreferences, user=Depends(get_current_
         "nationality": prefs["nationality"],
         "visa_status": prefs["visa_status"],
         "work_authorization": prefs["work_authorization"],
+        "visa_country": prefs["visa_country"].strip(),
+        "visa_type": prefs["visa_type"].strip(),
+        "can_work_without_sponsorship": work_rights.normalize_answer(
+            prefs["can_work_without_sponsorship"]
+        ),
         "avoid_industries": prefs["avoid_industries"],
         "work_mode": prefs["work_mode"],
         "about_me": prefs["about_me"],
@@ -247,6 +305,9 @@ async def get_preferences(user=Depends(get_current_user)):
         "nationality": user.get("nationality", ""),
         "visa_status": user.get("visa_status", ""),
         "work_authorization": user.get("work_authorization", ""),
+        "visa_country": user.get("visa_country", ""),
+        "visa_type": user.get("visa_type", ""),
+        "can_work_without_sponsorship": user.get("can_work_without_sponsorship", ""),
         "avoid_industries": user.get("avoid_industries", []),
         "work_mode": user.get(
             "work_mode", {"remote": True, "hybrid": True, "onsite": False}
@@ -269,7 +330,7 @@ async def get_preferences(user=Depends(get_current_user)):
         "calibration_notes": user.get("calibration_notes", ""),
         "calibration_notes_updated_at": user.get("calibration_notes_updated_at"),
         "calibration_notes_source_count": user.get("calibration_notes_source_count", 0),
-        "cv_template_preset": user.get("cv_template_preset", "classic") or "classic",
+        "cv_template_preset": user.get("cv_template_preset", "slate") or "slate",
         "cv_sections": user.get("cv_sections") or {},
         "ats_boards": user.get("ats_boards") or [],
     }
@@ -299,7 +360,34 @@ async def get_available_ai_models(
 ):
     """Active catalog entries for a Settings picker (admin-managed, see
     routes/admin.py ai-models CRUD)."""
-    return {"models": await list_models(purpose, active_only=True)}
+    models = await list_models(purpose, active_only=True)
+    from services import ai_credits
+    from services.ai_models import provider_notes
+
+    notes = await provider_notes()
+    for m in models:
+        m["data_note"] = notes.get(m["provider"], "")
+
+    op = {"apply_pack": "pack", "rating": "rating"}.get(purpose)
+    for m in models:  # what one use costs on this model, from its real price (no price is shown, only credits)
+        est = (
+            await ai_credits.estimate_credits(op, m["provider"], m["model"])
+            if op
+            else None
+        )
+        m["est_credits"] = est["credits"] if est else None
+    chosen = None
+    if op:  # what this user's next call would really use, so the page can say "about N credits" first
+        from services.ai_models import chosen_model
+
+        p, mdl = await chosen_model(user, purpose)
+        est = await ai_credits.estimate_credits(op, p, mdl) if mdl else None
+        chosen = {
+            "provider": p,
+            "model": mdl,
+            "est_credits": est["credits"] if est else None,
+        }
+    return {"models": models, "chosen": chosen}
 
 
 @router.get("/cv-latex-template")
@@ -601,7 +689,9 @@ async def request_model(payload: ModelRequest, user=Depends(get_current_user)):
                 purpose=payload.purpose,
             )
         except Exception as e:
-            print(f"[users] Failed to email admin about model request: {e}")
+            print(
+                f"[users] Failed to email admin about model request: {type(e).__name__}"
+            )
 
     return {"message": "Request sent.", "requested_model": requested_model}
 
@@ -711,10 +801,13 @@ async def get_notifications(user=Depends(get_current_user)):
     if last_seen:
         purpose_labels = {
             "rating": "job rating",
+            "job_chat": "job chat",
             "apply_pack": "apply pack / tailored CV",
             "cv_parsing": "CV parsing",
         }
         for purpose in PURPOSES:
+            if purpose == "job_chat":
+                continue  # no user picker, so nothing to announce
             key = f"new_model:{purpose}"
             model_dismissed_at = dismissed.get(key)
             new_model_count = await db.rating_models.count_documents(
@@ -787,9 +880,13 @@ async def add_skill_override(payload: SkillOverride, user=Depends(get_current_us
     db = get_database()
     skill_key = payload.skill.lower().strip()
 
+    # Whole-dict write, not a dotted path: "node.js" must stay one key, not
+    # nest as {"node": {"js": ...}}. ponytail: read-modify-write, a user
+    # editing their own overrides in two tabs at once can lose one edit.
+    overrides = dict(user.get("skill_overrides") or {})
+    overrides[skill_key] = payload.context
     await db.users.update_one(
-        {"_id": ObjectId(user["_id"])},
-        {"$set": {f"skill_overrides.{skill_key}": payload.context}},
+        {"_id": ObjectId(user["_id"])}, {"$set": {"skill_overrides": overrides}}
     )
     return {
         "message": f"Override saved for '{skill_key}'.",
@@ -809,8 +906,10 @@ async def delete_skill_override(skill: str, user=Depends(get_current_user)):
     db = get_database()
     skill_key = skill.lower().strip()
 
+    overrides = dict(user.get("skill_overrides") or {})
+    overrides.pop(skill_key, None)
     await db.users.update_one(
-        {"_id": ObjectId(user["_id"])}, {"$unset": {f"skill_overrides.{skill_key}": ""}}
+        {"_id": ObjectId(user["_id"])}, {"$set": {"skill_overrides": overrides}}
     )
     return {"message": f"Override removed for '{skill_key}'."}
 
@@ -820,7 +919,7 @@ async def delete_skill_override(skill: str, user=Depends(get_current_user)):
 
 @router.get("/data-summary")
 async def get_data_summary(user=Depends(get_current_user)):
-    """Tell the user exactly what JobRadar stores about them."""
+    """Tell the user exactly what the app stores about them."""
     db = get_database()
     user_id = str(user["_id"])
     cv = user.get("cv")
@@ -859,7 +958,7 @@ async def get_data_summary(user=Depends(get_current_user)):
             "Pokémon card collection. Here's the inventory."
         ),
         "legal_note": (
-            "JobRadar is a personal job-search tool. Listings come from third-party APIs "
+            f"{settings.app_name} is a personal job-search tool. Listings come from third-party APIs "
             "(Jooble, Indeed/JobsAPI, etc.), each has its own terms. Your CV and "
             "preferences may be sent to an AI provider for job matching. This is not "
             "legal advice; for a public product you'd want a proper Privacy Policy. "
@@ -934,7 +1033,7 @@ async def get_data_summary(user=Depends(get_current_user)):
 
 @router.get("/data-export")
 async def export_my_data(user=Depends(get_current_user)):
-    """Download everything JobRadar stores for this user (GDPR-style portability)."""
+    """Download everything the app stores for this user (GDPR-style portability)."""
     db = get_database()
     user_id = str(user["_id"])
 

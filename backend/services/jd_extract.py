@@ -46,6 +46,55 @@ _IS_A = re.compile(
     r"\b([A-Z][\w&.'\-]+(?: [A-Z][\w&.'\-]+){0,3}) (?:is|are) "
     r"(?:a|an|the|looking|hiring|seeking|one of)\b"
 )
+# First words of a sentence that look like a company in "<Word> is a ..." but are not one.
+_NOT_COMPANY = {
+    "we",
+    "they",
+    "you",
+    "it",
+    "this",
+    "that",
+    "there",
+    "our",
+    "your",
+    "their",
+    "he",
+    "she",
+    "i",
+    "the",
+    "a",
+    "an",
+    "who",
+    "what",
+    "which",
+    "someone",
+    "everyone",
+    "role",
+    "job",
+    "position",
+    "team",
+    "candidate",
+    "ideal",
+    "successful",
+}
+_ROLE_WORD = re.compile(
+    r"\b(engineer|developer|analyst|manager|designer|scientist|lead|architect|specialist|"
+    r"consultant|officer|director|administrator|technician|assistant|coordinator|executive|"
+    r"intern|writer|marketer|recruiter|accountant|programmer|tester|researcher|advisor|"
+    r"representative|associate|head|principal|devops|sre)\b",
+    re.I,
+)
+_WORKPLACE = re.compile(
+    r"^(remote|hybrid|on-?site|full[- ]time|part[- ]time|contract|permanent|temporary|"
+    r"\d+\s*(?:days?|years?)|\(.*\))",
+    re.I,
+)
+_TEAM_WORD = re.compile(
+    r"\b(team|teams|group|department|division|squad|platform|infrastructure|engineering|"
+    r"product|growth|operations|security|data|backend|frontend)\b",
+    re.I,
+)
+_HEAD_SEP = re.compile(rf"\s*,\s*|\s+[-{_DASH}]\s+")
 _TITLE_AT = re.compile(r"^(.{3,100}?)\s+(?:at|@|\|)\s+([A-Z][^|]{1,60})")
 
 _CUR = r"(?:[€£$₹]|USD|EUR|GBP|INR|AED|CAD|AUD)"
@@ -84,8 +133,35 @@ def _cap(d: dict) -> dict:
     return {k: (v[: _CAPS[k]] if k in _CAPS else v) for k, v in d.items()}
 
 
+def _split_headline(line: str) -> tuple[str, str, str]:
+    """'Backend Developer, Northwind Billing, Dublin (hybrid)' -> title, company, location.
+    Only when the first part names a role, the second does not, and there is no other cue."""
+    parts = [_clean(p) for p in _HEAD_SEP.split(line)]
+    parts = [p for p in parts if p]
+    if len(parts) < 2 or len(parts) > 4:
+        return line, "", ""
+    head, second = parts[0], parts[1]
+    if not _ROLE_WORD.search(head) or len(head.split()) > 8:
+        return line, "", ""
+    if _WORKPLACE.match(second):
+        return head, "", ""  # "Product Designer, Remote": the rest is not a company
+    if (
+        _ROLE_WORD.search(second)
+        or _TEAM_WORD.search(second)
+        or len(second.split()) > 5
+    ):
+        return line, "", ""  # "Senior Engineer, Platform Team" style: leave it whole
+    loc = _clean(re.sub(r"\(.*?\)", "", parts[2])) if len(parts) > 2 else ""
+    return head, second, loc
+
+
 def _title_and_company(text: str) -> tuple[str, str]:
-    title = company = ""
+    title, company, _ = _title_company_location(text)
+    return title, company
+
+
+def _title_company_location(text: str) -> tuple[str, str, str]:
+    title = company = headline_loc = ""
     if m := _LABELS["title"].search(text):
         title = _clean(m.group(1))
     if m := _LABELS["company"].search(text):
@@ -102,16 +178,20 @@ def _title_and_company(text: str) -> tuple[str, str]:
                 break
     if title and not company and (m := _TITLE_AT.match(title)):
         title, company = _clean(m.group(1)), _clean(m.group(2))
+    if title and not company:
+        title, company, headline_loc = _split_headline(title)
     if not company:
-        if m := _ABOUT.search(text) or _IS_A.search(text):
-            company = _clean(m.group(1))
-    return title, company
+        for m in (_ABOUT.search(text), _IS_A.search(text)):
+            if m and _clean(m.group(1)).split()[0].lower() not in _NOT_COMPANY:
+                company = _clean(m.group(1))
+                break
+    return title, company, headline_loc
 
 
 def extract_fields(text: str) -> dict:
     """Rule-based pass. Empty string means "not found", never a guess."""
     text = text or ""
-    title, company = _title_and_company(text)
+    title, company, headline_loc = _title_company_location(text)
     loc = _LABELS["location"].search(text)
     salary = next(
         (m.group(0).strip() for m in _SALARY.finditer(text) if len(m.group(0)) >= 5), ""
@@ -122,7 +202,7 @@ def extract_fields(text: str) -> dict:
         {
             "title": title,
             "company": company,
-            "location": _clean(loc.group(1)) if loc else "",
+            "location": _clean(loc.group(1)) if loc else headline_loc,
             "salary_text": salary,
             "visa": visa,
             "source": "rules",

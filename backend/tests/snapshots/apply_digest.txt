@@ -1,0 +1,38 @@
+Candour - Apply soon
+4 strong matches today
+263 roles scoring 7+/10 in your pipeline. Morning digest.
+
+New matches: 12
+7+ score: 263
+Applied this week: 3
+
+Hi Riley, these are still marked New. Best first:
+
+1. Senior Backend Engineer (Python)  (9.2/10)
+   Northwind Labs, Berlin, Germany [Hybrid]. Posted yesterday
+   Why it fits: 5 years of FastAPI and MongoDB match their core stack.
+   Open apply pack: https://jobradar.example.com/jobs/6750a1f0c0ffee0000000001
+   View job: https://boards.greenhouse.io/northwind/jobs/1
+
+2. Platform Engineer  (8.5/10)
+   Acme GmbH [Remote]. Posted today
+   Why it fits: Kubernetes + AWS work lines up with the role.
+   Open apply pack: https://jobradar.example.com/jobs/6750a1f0c0ffee0000000002
+   View job: https://jobs.lever.co/acme/2
+
+3. Data Engineer  (8/10)
+   Globex, Dublin, Ireland. Posted 4 days ago
+   Why it fits: Airflow pipelines you built are the main ask.
+   Open apply pack: https://jobradar.example.com/jobs/6750a1f0c0ffee0000000003
+   View job: https://de.indeed.com/viewjob?jk=3
+
+4. ML Engineer <Applied AI>  (7.1/10)
+   Initech & Co
+   Open apply pack: https://jobradar.example.com/jobs/6750a1f0c0ffee0000000004
+
++259 more scoring 7+/10: https://jobradar.example.com/
+
+--
+Change send times: https://jobradar.example.com/settings
+Unsubscribe: https://jobradar.example.com/settings
+You get this because e-mail reminders are on in your Candour settings.

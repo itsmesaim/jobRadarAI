@@ -5,18 +5,20 @@ Sends up to N emails per user per day (default 2) when they have enough
 NEW jobs scoring at or above the configured threshold (default 8/10).
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from bson import ObjectId
 
 from config import settings
 from database import get_database
+from services.digest_email import slot_for_hour
 from services.email import (
     send_apply_reminder_email,
     smtp_configured,
     smtp_missing_reason,
 )
+from services.job_age import is_open, job_age_days, open_fields, open_job_query
 from services.limits import _reset_if_new_day
 
 DEFAULT_TIMEZONE = "UTC"
@@ -54,19 +56,27 @@ def _high_score_unapplied_filter(user_id: str, *, min_score: int) -> dict:
     rating_key = f"ratings.{user_id}.score"
     status_key = f"status_{user_id}"
     hidden_key = f"hidden_{user_id}"
+    open_q = open_job_query(user_id)
     return {
         "crawled_by": user_id,
         hidden_key: {"$ne": True},
         rating_key: {"$gte": min_score},
-        "$or": [{status_key: {"$exists": False}}, {status_key: "NEW"}],
+        f"closed_{user_id}_at": open_q[f"closed_{user_id}_at"],
+        "$and": [
+            {"$or": [{status_key: {"$exists": False}}, {status_key: "NEW"}]},
+            {"$or": open_q["$or"]},
+        ],
     }
 
 
 async def count_high_score_unapplied_jobs(user_id: str, *, min_score: int) -> int:
     db = get_database()
-    return await db.jobs.count_documents(
-        _high_score_unapplied_filter(user_id, min_score=min_score)
-    )
+    # ponytail: stale-by-text can't be a Mongo filter, so count in Python; fine
+    # for the few hundred 8+ jobs a user has.
+    docs = await db.jobs.find(
+        _high_score_unapplied_filter(user_id, min_score=min_score), open_fields(user_id)
+    ).to_list(length=None)
+    return sum(1 for d in docs if is_open(d, user_id))
 
 
 async def get_high_score_unapplied_jobs(
@@ -75,16 +85,22 @@ async def get_high_score_unapplied_jobs(
     min_score: int,
     limit: int = 8,
 ) -> list[dict]:
-    """Return NEW/unapplied jobs rated >= min_score, highest score first."""
+    """NEW/unapplied jobs rated >= min_score that were never in a digest,
+    highest score first, newest first on a tie."""
     db = get_database()
     rating_key = f"ratings.{user_id}.score"
 
     jobs = (
-        await db.jobs.find(_high_score_unapplied_filter(user_id, min_score=min_score))
-        .sort(rating_key, -1)
-        .limit(limit)
-        .to_list(length=limit)
+        await db.jobs.find(
+            {
+                **_high_score_unapplied_filter(user_id, min_score=min_score),
+                f"emailed_{user_id}": {"$exists": False},  # never repeat a job
+            }
+        )
+        .sort([(rating_key, -1), ("crawled_at", -1)])
+        .to_list(length=None)
     )
+    jobs = [j for j in jobs if is_open(j, user_id)][:limit]  # drop stale listings
 
     results: list[dict] = []
     for job in jobs:
@@ -100,9 +116,41 @@ async def get_high_score_unapplied_jobs(
                 "url": job.get("url") or "",
                 "verdict": rating.get("verdict") or "",
                 "top_strength": strengths[0] if strengths else "",
+                "posted_days": job_age_days(job),
             }
         )
     return results
+
+
+async def _digest_stats(user: dict, *, min_score: int) -> dict:
+    """Display-only numbers for the digest header; does not affect selection."""
+    db = get_database()
+    user_id = str(user["_id"])
+    now = datetime.now(timezone.utc)
+    new_today = await db.jobs.count_documents(
+        {
+            **_high_score_unapplied_filter(user_id, min_score=min_score),
+            "crawled_at": {"$gte": now - timedelta(days=1)},
+        }
+    )
+    applied_this_week = await db.jobs.count_documents(
+        {
+            "crawled_by": user_id,
+            f"status_{user_id}": "APPLIED",
+            f"status_at_{user_id}": {"$gte": now - timedelta(days=7)},
+        }
+    )
+    try:
+        local_hour = now.astimezone(
+            ZoneInfo(user.get("timezone") or DEFAULT_TIMEZONE)
+        ).hour
+    except Exception:
+        local_hour = now.hour
+    return {
+        "new_today": new_today,
+        "applied_this_week": applied_this_week,
+        "slot": slot_for_hour(local_hour),
+    }
 
 
 async def _reminders_sent_today(user: dict) -> int:
@@ -118,14 +166,53 @@ async def _increment_reminder_count(user_id: str) -> None:
     )
 
 
+REMINDER_LOCK_MINUTES = 10  # longer than one send; expires if a run crashes
+
+
 async def _try_send_reminder_for_user(user: dict) -> dict:
-    """Send one reminder email if the user qualifies. Returns a small status dict."""
+    """Send one reminder email if the user qualifies. Returns a small status dict.
+
+    Each process runs its own scheduler (max_instances=1 only guards within
+    one process), so overlapping runs from two processes, e.g. during a PM2
+    restart, are serialised with an atomic per-user lock in MongoDB.
+    """
     user_id = str(user["_id"])
     email = user.get("email", user_id)
-    name = user.get("name") or "there"
 
     if user.get("email_reminders_enabled", True) is False:
         return {"email": email, "skipped": "disabled"}
+
+    db = get_database()
+    now = datetime.now(timezone.utc)
+    locked = await db.users.find_one_and_update(
+        {
+            "_id": ObjectId(user_id),
+            "$or": [
+                {"reminder_lock_until": {"$exists": False}},
+                {"reminder_lock_until": {"$lt": now}},
+            ],
+        },
+        {
+            "$set": {
+                "reminder_lock_until": now + timedelta(minutes=REMINDER_LOCK_MINUTES)
+            }
+        },
+        projection={"_id": 1},
+    )
+    if not locked:
+        return {"email": email, "skipped": "in_progress"}
+    try:
+        return await _send_reminder_locked(user)
+    finally:
+        await db.users.update_one(
+            {"_id": ObjectId(user_id)}, {"$unset": {"reminder_lock_until": ""}}
+        )
+
+
+async def _send_reminder_locked(user: dict) -> dict:
+    user_id = str(user["_id"])
+    email = user.get("email", user_id)
+    name = user.get("name") or "there"
 
     sent_today = await _reminders_sent_today(user)
     if sent_today >= settings.job_reminder_max_per_day:
@@ -147,16 +234,17 @@ async def _try_send_reminder_for_user(user: dict) -> dict:
         min_score=settings.job_reminder_min_score,
         limit=settings.job_reminder_email_job_limit,
     )
+    if not jobs:  # every qualifying job was already in an earlier digest
+        return {"email": email, "skipped": "nothing_new", "count": total_count}
 
     dashboard_url = f"{settings.frontend_url.rstrip('/')}/"
-    settings_url = f"{settings.frontend_url.rstrip('/')}/settings"
 
     if not smtp_configured():
         reason = smtp_missing_reason() or "unknown"
         if settings.debug:
             top = ", ".join(f"{j['title']} ({j['score']}/10)" for j in jobs[:5])
             print(
-                f"[reminders] [{email}] SMTP not configured ({reason}) - "
+                f"[reminders] [{user_id}] SMTP not configured ({reason}) - "
                 f"would email {len(jobs)} high-score jobs: {top}"
             )
         return {"email": email, "skipped": "smtp_not_configured", "count": len(jobs)}
@@ -169,16 +257,21 @@ async def _try_send_reminder_for_user(user: dict) -> dict:
             total_count=total_count,
             min_score=settings.job_reminder_min_score,
             dashboard_url=dashboard_url,
-            settings_url=settings_url,
+            **await _digest_stats(user, min_score=settings.job_reminder_min_score),
         )
         await _increment_reminder_count(user_id)
+        # Only after a successful send, so a failed mail does not burn the jobs.
+        await get_database().jobs.update_many(
+            {"_id": {"$in": [ObjectId(j["id"]) for j in jobs]}},
+            {"$set": {f"emailed_{user_id}": datetime.now(timezone.utc)}},
+        )
         print(
-            f"[reminders] [{email}] ✓ Sent reminder ({len(jobs)} jobs ≥ "
+            f"[reminders] [{user_id}] ✓ Sent reminder ({len(jobs)} jobs ≥ "
             f"{settings.job_reminder_min_score}/10)"
         )
         return {"email": email, "sent": True, "count": len(jobs)}
     except Exception as e:
-        print(f"[reminders] [{email}] ✗ Failed to send: {e}")
+        print(f"[reminders] [{user_id}] ✗ Failed to send: {type(e).__name__}")
         return {"email": email, "error": str(e)}
 
 

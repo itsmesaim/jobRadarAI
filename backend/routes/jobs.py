@@ -16,10 +16,18 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from bson import ObjectId
+from services.ai_usage import refund_ai_usage, start_ledger
+from services import ai_events
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from services.job_age import (
+    check_listing,
+    effective_dt,
+    open_job_query,
+    parse_closing_date,
+)
 from config import settings
 from database import get_database
 from deps import get_current_user
@@ -46,11 +54,13 @@ from services.cv_latex_boilerplate import (
     compile_apply_pack_cv_pdf,
     suggested_pdf_filename,
 )
-from services.pdf_compile import PdfCompileError
+from services.pdf_compile import PdfBusyError, PdfCompileError
 from services.jd_extract import extract_fields, llm_title_company
 from services.limits import (
     check_ai_token_quota,
     check_and_increment_apply_pack,
+    claim_task,
+    release_task,
     check_and_increment_rating,
     get_remaining_apply_packs,
     get_remaining_ratings,
@@ -68,6 +78,9 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 # does not cancel the LLM work or 429 the retry. In-memory is same-process
 # only; Mongo apply_pack_generating survives refresh and other workers.
 _apply_pack_tasks: dict[str, asyncio.Task] = {}
+# Builds a user has started and not finished. Reserved with no await between the check and
+# the increment, so simultaneous clicks cannot all pass the per-user cap.
+_user_pack_slots: dict[str, int] = {}
 
 # Each generation is up to 3 LLM calls (draft/critique/revision, 300s each);
 # unthrottled concurrent generations from one user (e.g. many open job tabs)
@@ -273,7 +286,10 @@ def _format_job(job: dict, user_id: str, cv_uploaded_at=None) -> dict:
             "Not rated yet" if in_progress else rating.get("verdict", "Not rated yet")
         ),
         "auto_reject": rating.get("auto_reject", False),
+        "work_rights_note": rating.get("work_rights_note", ""),
         "status": job.get(f"status_{user_id}", "NEW"),
+        # When the status last changed: "Applied 9 days ago" and follow-up nudges.
+        "status_at": job.get(f"status_at_{user_id}"),
         "rating_in_progress": in_progress,
         "rated_by_model": None if in_progress else rating.get("rated_by_model"),
         "apply_pack_in_progress": (
@@ -281,6 +297,12 @@ def _format_job(job: dict, user_id: str, cv_uploaded_at=None) -> dict:
             or _pack_is_generating(job, user_id)
         ),
         "apply_pack_ready": _apply_pack_cache_fresh(cached, rating, cv_uploaded_at),
+        # Closing date (parsed at crawl) and this user's liveness-check result,
+        # for the JobCard "Closes in 3d" / "Closed" badge.
+        "closes_at": (
+            None if job.get(f"reopened_{user_id}_at") else job.get("closes_at")
+        ),
+        "listing_closed": bool(job.get(f"closed_{user_id}_at")),
     }
 
 
@@ -324,6 +346,16 @@ def _build_list_query(
         query["source"] = source
 
     and_clauses: list[dict] = []
+    if exclude_terminal and not status and not searching:
+        # Active view hides closed listings the user never touched. A job they saved,
+        # moved along the pipeline or chatted about stays, with its "Closed" label.
+        engaged = {
+            "$or": [
+                {status_key: {"$exists": True, "$nin": ["NEW", None]}},
+                {f"job_threads.{user_id}.0": {"$exists": True}},
+            ]
+        }
+        and_clauses.append({"$or": [engaged, open_job_query(user_id)]})
 
     if searching:
         pattern = re.escape(q.strip())
@@ -527,6 +559,7 @@ async def list_jobs(
     kanban: bool = False,
     exclude_terminal: bool = False,
     job_id: str = None,
+    sort: Literal["score", "newest"] = "newest",
 ):
     db = get_database()
     user_id = str(user["_id"])
@@ -601,6 +634,10 @@ async def list_jobs(
         .to_list(length=LIST_SCAN_CAP)
     )
 
+    # Freshest first by real date (posted_at may be a str or datetime or missing);
+    # a plain Mongo sort puts null-posted_at jobs below 4-week-old ones.
+    all_jobs.sort(key=effective_dt, reverse=True)
+
     filtered = _dedupe_and_format_jobs(
         all_jobs,
         user_id,
@@ -612,6 +649,13 @@ async def list_jobs(
         source=source,
         q=q,
     )
+
+    if sort == "score":
+        # Best match first, unscored last; the date order above breaks ties.
+        filtered.sort(
+            key=lambda j: j.get("score") if j.get("score") is not None else -1,
+            reverse=True,
+        )
 
     total = len(filtered)
     skip = (page - 1) * limit
@@ -704,8 +748,10 @@ def _rerate_queue_filter(user_id: str, scope: RerateScope) -> dict:
 async def rate_all(
     background_tasks: BackgroundTasks,
     scope: RerateScope = "unrated",
+    auto: bool = False,
     user=Depends(get_current_user),
 ):
+    """auto=true is the after-search run: only the best settings.auto_score_top_n jobs are scored."""
     if scope == "all":
         # Re-rates the user's ENTIRE job history regardless of status/score,
         # expensive and rewrites existing ratings, so admin-only for now.
@@ -777,7 +823,11 @@ async def rate_all(
     if scope != "unrated":
         update_fields["last_rerate_at"] = now
     await db.users.update_one({"_id": user["_id"]}, {"$set": update_fields})
-    background_tasks.add_task(rate_all_jobs_for_user, user, queue_filter=queue_filter)
+    top_n = settings.auto_score_top_n if (auto and scope == "unrated") else None
+    background_tasks.add_task(
+        rate_all_jobs_for_user, user, queue_filter=queue_filter, top_n=top_n
+    )
+    will_try = min(pending_count, top_n) if top_n else pending_count
     return {
         "message": (
             "Re-rating started in background."
@@ -786,7 +836,8 @@ async def rate_all(
         ),
         "queued": pending_count,
         "ratings_remaining": remaining,
-        "will_rate_up_to": min(pending_count, remaining),
+        "will_rate_up_to": min(will_try, remaining),
+        "left_for_later": max(0, pending_count - will_try),
     }
 
 
@@ -821,6 +872,46 @@ async def parse_pasted_job(
     return fields
 
 
+@router.get("/{job_id}/listing-status")
+async def listing_status(job_id: str, user=Depends(get_current_user)):
+    """Liveness check before Build CV: {status: open|closed|unknown}. A closed
+    result is stored per user (closed_<uid>_at) so reminders, the bell and
+    the Active view drop the job."""
+    if not ObjectId.is_valid(job_id):
+        raise HTTPException(status_code=404, detail="Job not found")
+    db = get_database()
+    user_id = str(user["_id"])
+    job = await db.jobs.find_one({"_id": ObjectId(job_id), **_user_job_filter(user_id)})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    result = await check_listing(job.get("url") or "")
+    if result == "closed":
+        await db.jobs.update_one(
+            {"_id": job["_id"]},
+            {"$set": {f"closed_{user_id}_at": datetime.now(timezone.utc)}},
+        )
+    return {"status": result}
+
+
+@router.post("/{job_id}/still-open")
+async def mark_still_open(job_id: str, user=Depends(get_current_user)):
+    """Undo for a job wrongly marked closed (by the liveness check or a parsed closing date)."""
+    if not ObjectId.is_valid(job_id):
+        raise HTTPException(status_code=404, detail="Job not found")
+    db = get_database()
+    user_id = str(user["_id"])
+    res = await db.jobs.update_one(
+        {"_id": ObjectId(job_id), **_user_job_filter(user_id)},
+        {
+            "$unset": {f"closed_{user_id}_at": ""},
+            "$set": {f"reopened_{user_id}_at": datetime.now(timezone.utc)},
+        },
+    )
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"status": "open"}
+
+
 @router.post("/manual")
 async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
     db = get_database()
@@ -838,7 +929,8 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
         raise HTTPException(status_code=409, detail="Job already exists for you.")
 
     doc = {
-        "title": f"{payload.title}, {payload.company}",
+        "title": payload.title,
+        "company": payload.company,
         "url": payload.url,
         "url_hash": url_hash,
         "content_fingerprint": content_fingerprint(payload.title, payload.company),
@@ -848,6 +940,7 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
         "salary_text": payload.salary_text,
         "source": "manual",
         "query": "manual",
+        **({"closes_at": c} if (c := parse_closing_date(payload.jd_text)) else {}),
         "crawled_at": datetime.now(timezone.utc),
         "crawled_by": str(user["_id"]),
         "ratings": {},
@@ -906,6 +999,8 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
     db = get_database()
     user_id = str(user["_id"])
 
+    if not ObjectId.is_valid(job_id):  # malformed id: 404, not a 500 from InvalidId
+        raise HTTPException(status_code=404, detail="Job not found")
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id), "crawled_by": user_id})
     if not job_doc:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -916,22 +1011,39 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
             status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=token_msg
         )
 
-    allowed, quota_msg, _ = await check_and_increment_rating(user, jobs_to_rate=1)
-    if not allowed:
-        usage = await get_user_usage(user_id)
+    # One score at a time per job: a double click or refresh + click must not pay twice.
+    task = f"rate_{job_id}"
+    if not await claim_task(user_id, task, 180):
         raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=quota_msg or rating_limit_message(usage.get("rating_limit", 0)),
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This job is already being scored. Wait a moment.",
         )
-
     try:
-        rating = await rate_job_for_user(job_doc, user)
-    except Exception:
-        import traceback
+        allowed, quota_msg, _ = await check_and_increment_rating(user, jobs_to_rate=1)
+        if not allowed:
+            usage = await get_user_usage(user_id)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=quota_msg or rating_limit_message(usage.get("rating_limit", 0)),
+            )
 
-        traceback.print_exc()
-        await refund_rating(user_id, 1)
-        raise HTTPException(status_code=500, detail="Re-rating failed. Try again.")
+        try:
+            rating = await rate_job_for_user(job_doc, user)
+        except Exception as e:
+            import traceback
+
+            traceback.print_exc()
+            await refund_rating(user_id, 1)
+            await ai_events.log_event(
+                "ai_failure",
+                operation="rating",
+                user=user,
+                detail=ai_events.brief(e),
+                job_id=job_id,
+            )
+            raise HTTPException(status_code=500, detail="Re-rating failed. Try again.")
+    finally:
+        await release_task(user_id, task)
 
     rating["rated_at"] = datetime.now(timezone.utc)
     log_rating_drift(job_id, (job_doc.get("ratings") or {}).get(user_id), rating)
@@ -949,6 +1061,7 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
         "matched_strengths": rating.get("matched_strengths"),
         "gaps": rating.get("gaps"),
         "auto_reject": rating.get("auto_reject"),
+        "work_rights_note": rating.get("work_rights_note", ""),
         "structural_mismatch": rating.get("structural_mismatch"),
         "tailoring_tips": rating.get("tailoring_tips"),
         "rated_at": rating.get("rated_at"),
@@ -987,6 +1100,8 @@ async def submit_rating_feedback(
     db = get_database()
     user_id = str(user["_id"])
 
+    if not ObjectId.is_valid(job_id):  # malformed id: 404, not a 500 from InvalidId
+        raise HTTPException(status_code=404, detail="Job not found")
     job_doc = await db.jobs.find_one({"_id": ObjectId(job_id), "crawled_by": user_id})
     if not job_doc:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -1166,12 +1281,7 @@ async def get_job_apply_pack(
     if task is None:
         claimed = await _claim_apply_pack_generation(db, job_id, user_id)
         if claimed:
-            active_for_user = sum(
-                1
-                for key, t in _apply_pack_tasks.items()
-                if key.startswith(f"{user_id}:") and not t.done()
-            )
-            if active_for_user >= MAX_CONCURRENT_APPLY_PACKS_PER_USER:
+            if _user_pack_slots.get(user_id, 0) >= MAX_CONCURRENT_APPLY_PACKS_PER_USER:
                 await _release_apply_pack_generation(db, job_id, user_id)
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1180,15 +1290,31 @@ async def get_job_apply_pack(
                         "once, wait for one to finish, then try again."
                     ),
                 )
-            if part == "all":
-                allowed, message, remaining = await check_and_increment_apply_pack(user)
-                if not allowed:
-                    await _release_apply_pack_generation(db, job_id, user_id)
-                    raise HTTPException(
-                        status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=message
+            _user_pack_slots[user_id] = _user_pack_slots.get(user_id, 0) + 1
+
+            def _free_slot() -> None:
+                left = _user_pack_slots.get(user_id, 1) - 1
+                if left > 0:
+                    _user_pack_slots[user_id] = left
+                else:
+                    _user_pack_slots.pop(user_id, None)
+
+            try:
+                if part == "all":
+                    allowed, message, remaining = await check_and_increment_apply_pack(
+                        user
                     )
-            else:
-                remaining = await get_remaining_apply_packs(user)
+                    if not allowed:
+                        raise HTTPException(
+                            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail=message,
+                        )
+                else:
+                    remaining = await get_remaining_apply_packs(user)
+            except BaseException:
+                _free_slot()  # never leave the slot or the claim behind
+                await _release_apply_pack_generation(db, job_id, user_id)
+                raise
 
             async def _produce() -> dict | None:
                 print(
@@ -1199,8 +1325,20 @@ async def get_job_apply_pack(
                 print(
                     f"[apply_pack] generating job={job_id} user={user_id}", flush=True
                 )
+                ledger = (
+                    start_ledger()
+                )  # what this pack charges, so an error can give it back
                 try:
                     result = None
+                    # One pack never charges more than 2x its estimate. The rest is absorbed and
+                    # logged on the usage rows (the Admin credit report shows it).
+                    from services import ai_credits
+                    from services.ai_models import chosen_model
+
+                    est = await ai_credits.estimate_credits(
+                        "pack", *(await chosen_model(user, "apply_pack"))
+                    )
+                    cap = ai_credits.start_cap(est["cap"]) if est else None
                     async for kind, payload in generate_apply_pack_stream(
                         job,
                         user,
@@ -1240,6 +1378,13 @@ async def get_job_apply_pack(
                         },
                     )
                     print(f"[apply_pack] cached job={job_id}", flush=True)
+                    result["credits_used"] = sum(e.get("credits", 0) for e in ledger)
+                    if cap and cap["absorbed"]:
+                        print(
+                            f"[apply_pack] cap hit job={job_id}: charged {cap['charged']}, "
+                            f"absorbed {cap['absorbed']} credits",
+                            flush=True,
+                        )
                     return result
                 except Exception as exc:
                     import traceback
@@ -1247,8 +1392,17 @@ async def get_job_apply_pack(
                     print(f"[apply_pack] !!! generation failed for job={job_id}: {exc}")
                     traceback.print_exc()
                     await refund_apply_pack(user_id)
+                    refunded = await refund_ai_usage(user_id, ledger)
+                    await ai_events.log_event(
+                        "ai_failure",
+                        operation="apply_pack",
+                        user=user,
+                        detail=f"{ai_events.brief(exc)} (refunded {refunded} credits)",
+                        job_id=job_id,
+                    )
                     raise
                 finally:
+                    _free_slot()
                     _apply_pack_tasks.pop(task_key, None)
                     await _release_apply_pack_generation(db, job_id, user_id)
 
@@ -1300,6 +1454,9 @@ async def get_job_apply_pack(
                 "ats": result["ats"],
                 "apply_packs_remaining": remaining,
                 "cached": joining_existing,
+                "credits_used": (
+                    None if joining_existing else result.get("credits_used")
+                ),
             },
         )
 
@@ -1349,6 +1506,8 @@ async def get_apply_pack_cv_pdf(job_id: str, user=Depends(get_current_user)):
         pdf_bytes, overflow, _dropped, pdf_warns = await asyncio.to_thread(
             compile_apply_pack_cv_pdf, user, job, parsed
         )
+    except PdfBusyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     except PdfCompileError as exc:
         print(f"[apply_pack] CV PDF compile failed job={job_id}: {exc}", flush=True)
         raise HTTPException(
@@ -1386,6 +1545,8 @@ async def get_apply_pack_cover_letter_pdf(job_id: str, user=Depends(get_current_
         pdf_bytes = await asyncio.to_thread(
             compile_apply_pack_cover_letter_pdf, user, job, parsed
         )
+    except PdfBusyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     except PdfCompileError as exc:
         print(
             f"[apply_pack] cover-letter PDF compile failed job={job_id}: {exc}",
@@ -1419,6 +1580,8 @@ async def update_status(
     db = get_database()
     user_id = str(user["_id"])
 
+    if not ObjectId.is_valid(job_id):  # malformed id: 404, not a 500 from InvalidId
+        raise HTTPException(status_code=404, detail="Job not found")
     job = await db.jobs.find_one({"_id": ObjectId(job_id)})
     if not job or job.get("crawled_by") != user_id:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -1463,10 +1626,12 @@ async def post_job_chat(
     """Fenced per-job assistant. Ownership + token quota + rate limit required."""
     from services.job_chat import (
         append_thread_messages,
+        has_prior_reply,
         reply_to_job_chat,
+        route_free_reply,
         sanitize_user_message,
     )
-    from services.limits import check_ai_token_quota
+    from services.limits import check_and_increment_chat, refund_chat
 
     enforce_rate_limit(request, "job_chat")
 
@@ -1485,62 +1650,38 @@ async def post_job_chat(
 
     rating = (job.get("ratings") or {}).get(user_id) or {}
     # Local / FAQ paths are free; only LLM replies need token quota.
-    from services.job_chat import local_match_reply
+    thread_so_far = ((job.get("job_threads") or {}).get(user_id)) or []
+    from services.job_chat import looks_build_pack
+    from services.limits import pack_cost_note
 
-    from services.job_chat import (
-        _looks_add_to_cv,
-        _looks_build_pack,
-        _looks_ontopic,
-        _propose_entry_from_message,
+    result = route_free_reply(
+        msg,
+        has_prior_reply=has_prior_reply(thread_so_far),
+        pack_note=await pack_cost_note(user) if looks_build_pack(msg) else "",
     )
-
-    result = local_match_reply(msg)
-    if not result and _looks_build_pack(msg):
-        result = {
-            "refuse": False,
-            "reply": (
-                "Starting your tailored **CV + cover** for this job.\n\n"
-                "**Next:** wait for the run steps, then use the download buttons in this reply "
-                "(or Tools anytime)."
-            ),
-            "answers": [],
-            "action": "build_pack",
-            "source": "local_match",
-        }
-    if not result and _looks_add_to_cv(msg):
-        proposal = _propose_entry_from_message(msg)
-        if proposal["kind"] == "skill":
-            label = ", ".join(proposal["items"])
-        elif proposal["kind"] == "experience":
-            label = (
-                f"{proposal['title']} at {proposal['company']}"
-                if proposal["company"]
-                else proposal["title"]
+    if not result:
+        ok, limit_msg = await check_and_increment_chat(user)
+        if not ok:
+            raise HTTPException(status_code=429, detail=limit_msg)
+        chat_ledger = (
+            start_ledger()
+        )  # what this answer charges, to show it and to refund a failure
+        try:
+            result = await reply_to_job_chat(
+                job=job, user=user, rating=rating, message=msg
             )
+        except Exception as e:
+            await refund_chat(user_id)
+            await refund_ai_usage(user_id, chat_ledger)
+            await ai_events.log_event(
+                "ai_failure", operation="chat", user=user, detail=ai_events.brief(e)
+            )
+            raise
+        if result.get("failed"):
+            await refund_chat(user_id)
+            await refund_ai_usage(user_id, chat_ledger)
         else:
-            label = proposal["name"]
-        result = {
-            "refuse": False,
-            "reply": (
-                f"I can add **{label}** to your MASTER CV if you confirm - "
-                "edit it first if anything's off. Nothing is saved until you Accept.\n\n"
-                "**Next:** Accept to update MASTER CV, or keep it chat-only."
-            ),
-            "answers": [],
-            "action": "propose_master_cv",
-            "proposal": proposal,
-            "source": "local_match",
-        }
-    if not result:
-        from services.faq_rag import answer_from_faq, looks_like_product_question
-
-        if looks_like_product_question(msg) or not _looks_ontopic(msg):
-            result = answer_from_faq(msg)
-    if not result:
-        token_ok, token_msg = await check_ai_token_quota(user)
-        if not token_ok:
-            raise HTTPException(status_code=429, detail=token_msg)
-        result = await reply_to_job_chat(job=job, user=user, rating=rating, message=msg)
+            result["credits_used"] = sum(e.get("credits", 0) for e in chat_ledger)
     thread = append_thread_messages(
         job,
         user_id,
@@ -1550,6 +1691,9 @@ async def post_job_chat(
                 "role": "assistant",
                 "content": result["reply"],
                 "refuse": result.get("refuse"),
+                "answers": result.get("answers") or [],
+                "grounding": result.get("grounding"),
+                "unsupported_claims": result.get("unsupported_claims"),
             },
         ],
     )
@@ -1563,7 +1707,10 @@ async def post_job_chat(
         "answers": result.get("answers") or [],
         "action": result.get("action"),
         "proposal": result.get("proposal"),
+        "grounding": result.get("grounding"),
+        "unsupported_claims": result.get("unsupported_claims"),
         "source": result.get("source"),
+        "credits_used": result.get("credits_used", 0),
         "messages": thread,
     }
 

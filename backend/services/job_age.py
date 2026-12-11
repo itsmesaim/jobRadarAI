@@ -1,0 +1,253 @@
+"""One place to decide how old a job is, and whether it is too old to bother with.
+
+Boards (Jooble especially) give an index-refresh date, not the real posting date,
+so when posted_at is missing we look for "posted 5 weeks ago" style text in the JD.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+
+from config import settings
+
+_UNIT_DAYS = {"day": 1, "week": 7, "month": 30, "year": 365}
+_REL = re.compile(
+    r"\b(?:posted|published|listed|added)?\s*(\d{1,3})\+?\s*(day|week|month|year)s?\s+ago\b",
+    re.I,
+)
+_A_UNIT = re.compile(r"\b(?:posted\s+)?an?\s+(week|month|year)\s+ago\b", re.I)
+
+
+def parse_dt(v) -> datetime | None:
+    if isinstance(v, str):
+        try:
+            v = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(v, datetime):
+        return None
+    return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+
+
+def effective_dt(job: dict) -> datetime:
+    """Best guess of when this job went live; used for sorting."""
+    return (
+        parse_dt(job.get("posted_at"))
+        or parse_dt(job.get("crawled_at"))
+        or datetime.min.replace(tzinfo=timezone.utc)
+    )
+
+
+# Company history, not the posting date: "founded 12 years ago", "launched 3 years ago".
+_HISTORY = re.compile(
+    r"(?:founded|established|launched|started|started up|created|formed|began|since|joined|"
+    r"opened|acquired|merged)[ \t,]+(?:\w+[ \t,]+){0,3}$",
+    re.I,
+)
+
+
+def _is_history(text: str, start: int) -> bool:
+    return bool(_HISTORY.search(text[max(0, start - 40) : start]))
+
+
+def text_age_days(text: str) -> int | None:
+    """Largest 'N days/weeks/months ago' found in the text (first 4000 chars),
+    ignoring company-history mentions like 'founded 12 years ago'."""
+    text = (text or "")[:4000]
+    ages = [
+        int(m[1]) * _UNIT_DAYS[m[2].lower()]
+        for m in _REL.finditer(text)
+        if not _is_history(text, m.start(1))
+    ]
+    ages += [
+        _UNIT_DAYS[m[1].lower()]
+        for m in _A_UNIT.finditer(text)
+        if not _is_history(text, m.start())
+    ]
+    return max(ages) if ages else None
+
+
+def job_age_days(job: dict) -> int | None:
+    """Days since posting, or None when we genuinely can't tell."""
+    posted = parse_dt(job.get("posted_at"))
+    if posted:
+        return (datetime.now(timezone.utc) - posted).days
+    return text_age_days(f"{job.get('snippet') or ''}\n{job.get('full_text') or ''}")
+
+
+def is_stale(job: dict) -> bool:
+    age = job_age_days(job)
+    return age is not None and age > settings.max_job_age_days
+
+
+# ── closing dates ───────────────────────────────────────────────────────────
+# A date only counts when it follows a closing cue; "15 Dec 2026" alone could
+# be anything (a start date, a funding round).
+_CUE = r"(?:closing\s+date|apply\s+by|application\s+deadline|deadline|applications?\s+close(?:s)?(?:\s+on)?)"
+_MONTHS = {
+    m: i
+    for i, m in enumerate(
+        [
+            "jan",
+            "feb",
+            "mar",
+            "apr",
+            "may",
+            "jun",
+            "jul",
+            "aug",
+            "sep",
+            "oct",
+            "nov",
+            "dec",
+        ],
+        1,
+    )
+}
+_DATE_AFTER_CUE = re.compile(
+    _CUE + r"\s*[:\-–]?\s*(?:is\s+)?"
+    r"(?:(?P<d1>\d{1,2})(?:st|nd|rd|th)?\s+(?P<m1>[a-z]{3,9})\.?,?\s+(?P<y1>\d{4})"  # 15 Dec 2026
+    r"|(?P<m2>[a-z]{3,9})\.?\s+(?P<d2>\d{1,2})(?:st|nd|rd|th)?,?\s+(?P<y2>\d{4})"  # December 20, 2026
+    r"|(?P<y3>\d{4})-(?P<m3>\d{1,2})-(?P<d3>\d{1,2})"  # 2026-12-20
+    r"|(?P<d4>\d{1,2})[/.](?P<m4>\d{1,2})[/.](?P<y4>\d{4}))",  # 20/12/2026, day first
+    re.I,
+)
+_VALID_THROUGH = re.compile(r'"validThrough"\s*:\s*"([^"]+)"')
+
+
+def _month(name: str) -> int | None:
+    return _MONTHS.get(name[:3].lower())
+
+
+def parse_closing_date(text: str) -> datetime | None:
+    """Closing date from JD text: JSON-LD validThrough, else a date right after
+    "Closing date / Apply by / Deadline / Applications close". Day-first for
+    numeric dates (UK/EU boards). End of that day, UTC. None if not found."""
+    text = (text or "")[:6000]
+    m = _VALID_THROUGH.search(text)
+    if m:
+        return parse_dt(m.group(1))
+    m = _DATE_AFTER_CUE.search(text)
+    if not m:
+        return None
+    g = m.groupdict()
+    try:
+        if g["d1"]:
+            y, mo, d = int(g["y1"]), _month(g["m1"]), int(g["d1"])
+        elif g["d2"]:
+            y, mo, d = int(g["y2"]), _month(g["m2"]), int(g["d2"])
+        elif g["y3"]:
+            y, mo, d = int(g["y3"]), int(g["m3"]), int(g["d3"])
+        else:
+            y, mo, d = int(g["y4"]), int(g["m4"]), int(g["d4"])
+        return datetime(y, mo, d, 23, 59, 59, tzinfo=timezone.utc) if mo else None
+    except ValueError:  # 31 Feb and friends
+        return None
+
+
+def is_open(job: dict, user_id: str, now: datetime | None = None) -> bool:
+    """Worth pushing to this user: not marked closed by their liveness check,
+    closing date not passed, not a stale listing."""
+    now = now or datetime.now(timezone.utc)
+    if job.get(f"closed_{user_id}_at"):
+        return False
+    closes = parse_dt(job.get("closes_at"))
+    if closes and closes < now and not job.get(f"reopened_{user_id}_at"):
+        return False
+    return not is_stale(job)
+
+
+def open_fields(user_id: str) -> dict:
+    """Mongo projection holding every field is_open reads. Use it whenever docs are
+    fetched with a projection and then filtered with is_open."""
+    return {
+        "posted_at": 1,
+        "snippet": 1,
+        "full_text": 1,
+        "closes_at": 1,
+        f"closed_{user_id}_at": 1,
+        f"reopened_{user_id}_at": 1,
+    }
+
+
+def open_job_query(user_id: str, now: datetime | None = None) -> dict:
+    """Mongo half of is_open (closed flag + closing date). Staleness is
+    text-based, so lists that need it filter with is_open in Python."""
+    now = now or datetime.now(timezone.utc)
+    return {
+        f"closed_{user_id}_at": {"$exists": False},
+        "$or": [
+            {"closes_at": {"$exists": False}},
+            {"closes_at": None},
+            {"closes_at": {"$gte": now}},
+            {f"reopened_{user_id}_at": {"$exists": True}},  # user said "still open"
+        ],
+    }
+
+
+# ── liveness check (before Build CV) ────────────────────────────────────────
+# Expired postings on most boards redirect (200 OK) to a generic page instead
+# of 404ing, so the page text is checked for these phrases too.
+DEAD_LISTING_MARKERS = (
+    "no longer available",
+    "no longer accepting applications",
+    "position has been filled",
+    "job has expired",
+    "posting has expired",
+    "vacancy is closed",
+    "vacancy has closed",
+    "job not found",
+    "page not found",
+    "this job is closed",
+    "this position is closed",
+)
+
+
+_HIDDEN_HTML = re.compile(
+    r"<(script|style|noscript|template)\b.*?</\1\s*>|<!--.*?-->", re.I | re.S
+)
+_TAGS = re.compile(r"<[^>]+>")
+
+
+def _visible_text(html: str) -> str:
+    """Page text a person would read: no scripts, styles or comments, no tags."""
+    return _TAGS.sub(" ", _HIDDEN_HTML.sub(" ", html))
+
+
+async def check_listing(url: str, *, client=None) -> str:
+    """ "closed" (404/410 or a dead-listing phrase), "open", or "unknown"
+    (bad/internal URL, network error, bot block, server error). Plain HTTP
+    through the SSRF-safe fetch; no paid search."""
+    import httpx
+    from fastapi import HTTPException
+
+    from services.url_fetch import get_with_safe_redirects
+
+    if not (url or "").strip():
+        return "unknown"
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=10.0)
+    try:
+        resp = await get_with_safe_redirects(
+            client,
+            url,
+            headers={
+                "User-Agent": f"{settings.app_name.replace(' ', '')}/1.0 (+listing-check)"
+            },
+        )
+    except (HTTPException, httpx.HTTPError):
+        return "unknown"
+    finally:
+        if own:
+            await client.aclose()
+    if resp.status_code in (404, 410):
+        return "closed"
+    if resp.status_code != 200:
+        return "unknown"
+    page = _visible_text(resp.text[:200_000]).lower()
+    return "closed" if any(m in page for m in DEAD_LISTING_MARKERS) else "open"
+
+
+assert text_age_days("Posted 5 weeks ago") == 35 and text_age_days("a month ago") == 30
+assert text_age_days("3 days ago") == 3 and text_age_days("no date here") is None

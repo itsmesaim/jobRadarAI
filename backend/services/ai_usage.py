@@ -8,11 +8,13 @@ does not return token usage.
 Set AI_MONTHLY_BUDGET_USD in .env to show remaining budget in admin.
 """
 
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 from bson import ObjectId
 
 from config import settings
+from services.tracing import trace
 from database import get_database
 
 
@@ -75,14 +77,77 @@ def parse_token_usage(message) -> dict:
     total = int(usage.get("total_tokens") or usage.get("total_token_count") or 0)
     if total == 0:
         total = prompt + completion
+    details = (
+        usage.get("prompt_tokens_details") or usage.get("input_token_details") or {}
+    )
+    cached = int(
+        details.get("cached_tokens")
+        or details.get("cache_read")
+        or usage.get("cache_read_input_tokens")
+        or 0
+    )
 
     return {
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "total_tokens": total,
+        "cached_tokens": min(cached, prompt),
     }
 
 
+# Tokens charged inside one job (an apply pack), so a failed job can give exactly those back.
+_LEDGER: ContextVar[list | None] = ContextVar("ai_usage_ledger", default=None)
+
+
+def start_ledger() -> list:
+    """Start recording what this task charges. Call inside the task that does the work."""
+    ledger: list = []
+    _LEDGER.set(ledger)
+    return ledger
+
+
+@trace("billing.refund", "tool")
+async def refund_ai_usage(user_id: str, ledger: list) -> int:
+    """Give back exactly what the ledger recorded (quota units, tokens, top-up credits), using the
+    amounts stored when each call was charged, never a recomputed price. Daily and monthly counters
+    never go below zero if the day or month rolled over. Returns credits refunded."""
+    if not user_id or not ledger:
+        return 0
+    nums = [k for k in ledger[0] if not k.startswith("_")]
+    total = {k: sum(e.get(k, 0) for e in ledger) for k in nums}
+    ids = [e["_log"] for e in ledger if e.get("_log") is not None]
+    db = get_database()
+    oid = ObjectId(user_id)
+    user = await db.users.find_one(
+        {"_id": oid}, {"usage.ai_daily": 1, "usage.ai_month": 1}
+    )
+    usage = (user or {}).get("usage", {})
+    day, month = usage.get("ai_daily", {}), usage.get("ai_month", {})
+    inc: dict = {}
+    for k in (
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "embedding_tokens",
+        "llm_calls",
+        "embedding_calls",
+    ):
+        inc[f"usage.ai.{k}"] = -total[k]
+        inc[f"usage.ai_daily.{k}"] = -min(total[k], int(day.get(k, 0) or 0))
+        inc[f"usage.ai_month.{k}"] = -min(total[k], int(month.get(k, 0) or 0))
+    inc["usage.ai.estimated_cost_usd"] = -total["cost"]
+    if total["topup"]:
+        inc["credits_topup.used"] = -total["topup"]
+    await db.users.update_one({"_id": oid}, {"$inc": inc})
+    if ids:
+        await db.ai_usage_log.update_many(
+            {"_id": {"$in": ids}}, {"$set": {"refunded_at": datetime.now(timezone.utc)}}
+        )
+    ledger.clear()
+    return int(total["credits"])
+
+
+@trace("billing.record_usage", "tool")
 async def record_ai_usage(
     user_id: str,
     *,
@@ -92,23 +157,43 @@ async def record_ai_usage(
     prompt_tokens: int = 0,
     completion_tokens: int = 0,
     embedding_tokens: int = 0,
+    cached_tokens: int = 0,
     llm_calls: int = 1,
     embedding_calls: int = 0,
-    cost_multiplier: float = 1.0,
+    job_id: str = "",
 ) -> None:
+    """Charge one model call in credits at the model's real price (services/ai_credits.py).
+    prompt/completion tokens stay real; the daily and monthly caps and top-ups count quota
+    units (1 credit = settings.credit_tokens units). The row written to ai_usage_log keeps the
+    price snapshot, the USD cost and the credits charged."""
     if not user_id:
         return
 
-    # $ estimate uses the real token counts (actual provider spend); quota
-    # consumption (below) is weighted by cost_multiplier so a pricier catalog
-    # model burns through the daily free-tier quota faster than a cheap one.
-    cost = _estimate_cost_usd(prompt_tokens, completion_tokens, embedding_tokens)
-    if cost_multiplier != 1.0:
-        prompt_tokens = round(prompt_tokens * cost_multiplier)
-        completion_tokens = round(completion_tokens * cost_multiplier)
-        embedding_tokens = round(embedding_tokens * cost_multiplier)
-    total_tokens = prompt_tokens + completion_tokens + embedding_tokens
+    from services import ai_credits
+    from services.ai_billing import record_spend  # lazy: keeps imports acyclic
+
+    snap = await ai_credits.price_snapshot(provider, model)
+    cs = await ai_credits.get_credit_settings()
+    cost = ai_credits.cost_usd(
+        snap, prompt_tokens, completion_tokens, cached_tokens, embedding_tokens
+    )
+    # Minimum 1 credit per model call. Embeddings are platform overhead: priced, never rounded up.
+    wanted = ai_credits.credits_for(
+        cost, cs["margin_pct"], cs["credit_value_usd"], minimum=1 if llm_calls else 0
+    )
+    credits, absorbed = ai_credits.apply_cap(wanted)
+    units = credits * max(1, settings.credit_tokens)
+    await record_spend(
+        provider,
+        model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        embedding_tokens=embedding_tokens,
+        calls=llm_calls + embedding_calls,
+    )
+    total_tokens = units
     month = _current_month_key()
+    db = get_database()
 
     inc: dict = {
         "usage.ai.prompt_tokens": prompt_tokens,
@@ -129,10 +214,64 @@ async def record_ai_usage(
         "usage.ai_daily.embedding_calls": embedding_calls,
         "usage.ai_daily.estimated_cost_usd": cost,
     }
-
-    db = get_database()
-    user = await db.users.find_one({"_id": ObjectId(user_id)}, {"usage.ai_month": 1})
+    user = await db.users.find_one(
+        {"_id": ObjectId(user_id)},
+        {
+            "usage.ai_month": 1,
+            "usage.ai_daily": 1,
+            "admin_overrides": 1,
+            "credits_topup": 1,
+        },
+    )
     ai_month = (user or {}).get("usage", {}).get("ai_month", {})
+    charged = 0
+    if user and user.get("credits_topup"):
+        from services.limits import topup_charge  # lazy: limits imports this module
+
+        from services.limits import _free_units
+
+        charged = topup_charge(user, total_tokens, await _free_units())
+        if charged:
+            inc["credits_topup.used"] = charged
+
+    log_row = {
+        "user_id": user_id,
+        "at": datetime.now(timezone.utc),
+        "operation": operation,
+        "job_id": job_id,
+        "provider": provider,
+        "model": model,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "cached_tokens": cached_tokens,
+        "embedding_tokens": embedding_tokens,
+        "price": snap,  # the snapshot this call was charged at
+        "margin_pct": cs["margin_pct"],
+        "credit_value_usd": cs["credit_value_usd"],
+        "cost_usd": cost,
+        "credits_charged": credits,
+        "credits_absorbed": absorbed,  # over the per-pack cap, paid by us
+        "credits_value_usd": credits * cs["credit_value_usd"],
+        "units_charged": units,
+        "topup_charged": charged,
+    }
+    inserted = await db.ai_usage_log.insert_one(log_row)
+    ledger = _LEDGER.get()
+    if ledger is not None:
+        ledger.append(
+            {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens,
+                "embedding_tokens": embedding_tokens,
+                "llm_calls": llm_calls,
+                "embedding_calls": embedding_calls,
+                "cost": cost,
+                "topup": charged,
+                "credits": credits,
+                "_log": inserted.inserted_id,
+            }
+        )
     if ai_month.get("month") != month:
         await db.users.update_one(
             {"_id": ObjectId(user_id)},
@@ -185,7 +324,7 @@ async def record_from_llm_response(
     model: str = "",
     prompt_chars: int = 0,
     completion_chars: int = 0,
-    cost_multiplier: float = 1.0,
+    job_id: str = "",
 ) -> None:
     if not user_id or message is None:
         return
@@ -204,8 +343,9 @@ async def record_from_llm_response(
         model=model or settings.rating_model or settings.openai_model or "unknown",
         prompt_tokens=usage["prompt_tokens"],
         completion_tokens=usage["completion_tokens"],
+        cached_tokens=usage.get("cached_tokens", 0),
         llm_calls=1,
-        cost_multiplier=cost_multiplier,
+        job_id=job_id,
     )
 
 
@@ -320,11 +460,23 @@ async def get_platform_ai_summary() -> dict:
     if budget and budget > 0:
         budget_remaining = round(max(0, budget - month_spent), 4)
 
+    from services.ai_models import (
+        catalog_default,
+    )  # lazy: ai_models imports this module's neighbours
+
+    default = await catalog_default(
+        "rating"
+    )  # the Admin default wins; .env only if none is set
     return {
         "providers": {
             "main_llm": settings.llm_provider,
-            "rating_llm": settings.rating_provider or settings.llm_provider,
-            "rating_model": settings.rating_model or settings.openai_model or "-",
+            "rating_llm": (default or {}).get("provider")
+            or settings.rating_provider
+            or settings.llm_provider,
+            "rating_model": (default or {}).get("model")
+            or settings.rating_model
+            or settings.openai_model
+            or "-",
         },
         "cost_rates_per_1k": {
             "prompt": settings.ai_cost_per_1k_prompt_tokens,

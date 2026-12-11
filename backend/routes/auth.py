@@ -5,6 +5,7 @@ register & login both return a JWT so the frontend can store it and
 immediately start making authenticated calls.
 """
 
+import pyotp
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -12,13 +13,17 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from core.rate_limit import enforce_rate_limit
 from core.security import (
     create_access_token,
+    create_mfa_pending_token,
     create_password_reset_token,
+    decode_mfa_pending_token,
     decode_password_reset_token,
     hash_password,
     verify_password,
 )
 from database import get_database
-from deps import get_current_user
+from deps import get_current_user, is_admin_user
+from pydantic import BaseModel
+from services import mfa
 from models.user import (
     ChangePasswordRequest,
     ForgotPasswordRequest,
@@ -94,8 +99,214 @@ async def login(payload: UserLogin, request: Request):
     )
 
     token_version = int(user.get("token_version", 1) or 1)
+    if mfa.is_enabled(user):
+        # Password is right, but no session yet: only a short-lived token that works for the code step.
+        return Token(
+            mfa_required=True,
+            mfa_token=create_mfa_pending_token(
+                str(user["_id"]), token_version=token_version
+            ),
+        )
     token = create_access_token(str(user["_id"]), token_version=token_version)
     return Token(access_token=token)
+
+
+# ── Two-step sign-in (authenticator app) ─────────────────────────────────────
+_BAD_CODE = "That code did not work. Check the code and try again."
+_LOCKED = "Too many tries. Wait a few minutes and try again."
+
+
+class MfaVerifyBody(BaseModel):
+    mfa_token: str
+    code: str
+
+
+class MfaCodeBody(BaseModel):
+    code: str
+
+
+class MfaDisableBody(BaseModel):
+    password: str
+    code: str
+
+
+def _mfa_ready():
+    if not mfa.is_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Two-step sign-in is not set up on this server yet (MFA_ENCRYPTION_KEY is missing).",
+        )
+
+
+async def _bump_and_token(user: dict, extra: dict) -> str:
+    """Turning MFA on or off changes the account's security: sign out every other session."""
+    db = get_database()
+    version = int(user.get("token_version", 1) or 1) + 1
+    await db.users.update_one(
+        {"_id": user["_id"]}, {"$set": {**extra, "token_version": version}}
+    )
+    return create_access_token(str(user["_id"]), token_version=version)
+
+
+@router.post("/mfa/verify", response_model=Token)
+async def mfa_verify(payload: MfaVerifyBody, request: Request):
+    """Second step of sign-in. Rate limited per IP and per user; the answer for any failure is
+    the same, so it says nothing about whether an account exists."""
+    enforce_rate_limit(request, "mfa_verify")
+    decoded = decode_mfa_pending_token(payload.mfa_token)
+    if not decoded:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_BAD_CODE)
+    user_id, tv = decoded
+    enforce_rate_limit(request, "mfa_user", ident=f"verify:{user_id}")
+    from bson import ObjectId
+
+    try:
+        user = await get_database().users.find_one({"_id": ObjectId(user_id)})
+    except Exception:
+        user = None
+    if user and mfa.is_enabled(user) and mfa._locked(user):
+        # Only someone who already knows the password holds this token, so saying "locked" reveals nothing.
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_LOCKED
+        )
+    if (
+        not user
+        or user.get("suspended")
+        or int(user.get("token_version", 1) or 1) != tv
+        or not mfa.is_enabled(user)
+        or not await mfa.check_code(user, payload.code)
+    ):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_BAD_CODE)
+    now = datetime.now(timezone.utc)
+    await get_database().users.update_one(
+        {"_id": user["_id"]}, {"$set": {"last_active_at": now, "last_login_at": now}}
+    )
+    return Token(access_token=create_access_token(str(user["_id"]), token_version=tv))
+
+
+@router.get("/mfa/status")
+async def mfa_status(user=Depends(get_current_user)):
+    m = user.get("mfa") or {}
+    return {
+        "enabled": bool(m.get("enabled")),
+        "recovery_left": len(m.get("recovery") or []),
+        "required": is_admin_user(user),
+        "available": mfa.is_configured(),
+    }
+
+
+@router.post("/mfa/setup/start")
+async def mfa_setup_start(request: Request, user=Depends(get_current_user)):
+    """Makes a new secret and returns it ONCE (QR and text). MFA stays off until /setup/confirm."""
+    enforce_rate_limit(request, "mfa_user", ident=f"setup:{user['_id']}")
+    _mfa_ready()
+    if mfa.is_enabled(user):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Two-step sign-in is already on.",
+        )
+    secret = pyotp.random_base32()
+    await get_database().users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "mfa_pending": {
+                    "secret_enc": mfa.encrypt_secret(secret),
+                    "at": datetime.now(timezone.utc),
+                }
+            }
+        },
+    )
+    uri = mfa.otpauth_uri(secret, user.get("email", ""))
+    return {"secret": secret, "otpauth_uri": uri, "qr_svg": mfa.qr_svg(uri)}
+
+
+@router.post("/mfa/setup/confirm")
+async def mfa_setup_confirm(
+    payload: MfaCodeBody, request: Request, user=Depends(get_current_user)
+):
+    enforce_rate_limit(request, "mfa_user", ident=f"setup:{user['_id']}")
+    _mfa_ready()
+    if mfa.is_enabled(user):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Two-step sign-in is already on.",
+        )
+    pending = user.get("mfa_pending") or {}
+    secret = mfa.decrypt_secret(pending.get("secret_enc", "")) if pending else None
+    counter = mfa.matching_counter(secret, payload.code) if secret else None
+    if counter is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_BAD_CODE)
+    codes, hashes = mfa.new_recovery_codes()
+    token = await _bump_and_token(
+        user,
+        {
+            "mfa": {
+                "enabled": True,
+                "secret_enc": pending["secret_enc"],
+                "last_counter": counter,
+                "recovery": hashes,
+                "failures": 0,
+                "enabled_at": datetime.now(timezone.utc),
+            },
+        },
+    )
+    await get_database().users.update_one(
+        {"_id": user["_id"]}, {"$unset": {"mfa_pending": ""}}
+    )
+    return {"recovery_codes": codes, "access_token": token}
+
+
+async def _own_code_or_fail(
+    user: dict, code: str, request: Request, *, allow_recovery: bool
+) -> None:
+    enforce_rate_limit(request, "mfa_user", ident=f"code:{user['_id']}")
+    if not mfa.is_enabled(user):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Two-step sign-in is not on.",
+        )
+    if mfa._locked(user):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_LOCKED
+        )
+    if not await mfa.check_code(user, code, allow_recovery=allow_recovery):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_BAD_CODE)
+
+
+@router.post("/mfa/recovery/regenerate")
+async def mfa_regenerate(
+    payload: MfaCodeBody, request: Request, user=Depends(get_current_user)
+):
+    """New recovery codes (the old ones stop working). Needs a current authenticator code."""
+    await _own_code_or_fail(user, payload.code, request, allow_recovery=False)
+    codes, hashes = mfa.new_recovery_codes()
+    await get_database().users.update_one(
+        {"_id": user["_id"]}, {"$set": {"mfa.recovery": hashes}}
+    )
+    return {"recovery_codes": codes}
+
+
+@router.post("/mfa/disable")
+async def mfa_disable(
+    payload: MfaDisableBody, request: Request, user=Depends(get_current_user)
+):
+    if is_admin_user(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin accounts must keep two-step sign-in on.",
+        )
+    enforce_rate_limit(request, "mfa_user", ident=f"code:{user['_id']}")
+    if not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Password is incorrect."
+        )
+    await _own_code_or_fail(user, payload.code, request, allow_recovery=True)
+    token = await _bump_and_token(user, {})
+    await get_database().users.update_one(
+        {"_id": user["_id"]}, {"$unset": {"mfa": "", "mfa_pending": ""}}
+    )
+    return {"access_token": token}
 
 
 @router.post("/forgot-password", response_model=MessageResponse)
@@ -110,21 +321,27 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request):
     user = await db.users.find_one({"email": email})
 
     if user:
-        token = create_password_reset_token(str(user["_id"]))
+        token = create_password_reset_token(
+            str(user["_id"]), int(user.get("token_version", 1) or 1)
+        )
         reset_url = f"{settings.frontend_url.rstrip('/')}/reset-password?token={token}"
         if smtp_configured():
             try:
                 send_password_reset_email(to_email=email, reset_url=reset_url)
-                print(f"[auth] Password reset email sent to {email}")
+                print(f"[auth] Password reset email sent to user {user['_id']}")
             except Exception as exc:
-                print(f"[auth] Failed to send reset email to {email}: {exc}")
+                print(
+                    f"[auth] Failed to send reset email to user {user['_id']}: {type(exc).__name__}"
+                )
                 if settings.debug:
-                    print(f"[auth] Password reset link for {email}: {reset_url}")
+                    print(
+                        f"[auth] Password reset link for user {user['_id']}: {reset_url}"
+                    )
         elif settings.debug:
             reason = smtp_missing_reason() or "unknown"
             print(
                 f"[auth] SMTP not configured ({reason}) - "
-                f"password reset link for {email}: {reset_url}"
+                f"password reset link for user {user['_id']}: {reset_url}"
             )
 
     return MessageResponse(
@@ -138,8 +355,8 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request):
 
 @router.post("/reset-password", response_model=MessageResponse)
 async def reset_password(payload: ResetPasswordRequest):
-    user_id = decode_password_reset_token(payload.token)
-    if not user_id:
+    decoded = decode_password_reset_token(payload.token)
+    if not decoded:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired reset link. Request a new one.",
@@ -148,6 +365,7 @@ async def reset_password(payload: ResetPasswordRequest):
     db = get_database()
     from bson import ObjectId
 
+    user_id, link_version = decoded
     try:
         oid = ObjectId(user_id)
     except Exception:
@@ -157,7 +375,8 @@ async def reset_password(payload: ResetPasswordRequest):
         )
 
     user_doc = await db.users.find_one({"_id": oid}, {"token_version": 1})
-    if not user_doc:
+    # Version mismatch = link already used, or password changed since it was sent.
+    if not user_doc or int(user_doc.get("token_version", 1) or 1) != link_version:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired reset link. Request a new one.",
@@ -235,5 +454,7 @@ async def me(user=Depends(get_current_user)):
         created_at=user["created_at"],
         isAdmin=is_admin,
         adminBasePath=admin_base,
+        mfaEnabled=mfa.is_enabled(user),
+        mfaRequired=is_admin,
         **usage_info,
     )

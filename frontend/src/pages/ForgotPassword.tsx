@@ -38,8 +38,8 @@ export function ForgotPasswordPage() {
               margin: "0 0 16px",
             }}
           >
-            If an account exists for that email, instructions were sent. In local dev without SMTP,
-            check the <strong>backend terminal</strong> for the reset link.
+            If an account exists for that email, instructions were sent. In local dev without email
+            set up, check the <strong>backend terminal</strong> for the reset link.
           </p>
         ) : (
           <>

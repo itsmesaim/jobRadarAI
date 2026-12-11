@@ -13,16 +13,27 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, status as http_status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    status as http_status,
+)
 from pydantic import BaseModel
 
 from database import get_database
 from deps import get_current_user
 from config import settings
 from services.ai_usage import get_platform_ai_summary
-from services.email import send_model_granted_email, smtp_configured
+from services.email import (
+    send_admin_message_email,
+    send_model_granted_email,
+    smtp_configured,
+)
 from services.limits import admin_list_users, admin_update_user_limits, get_user_usage
 from services.ai_models import (
+    probe_model,
     PURPOSE_USER_FIELDS,
     create_model,
     delete_model,
@@ -64,15 +75,16 @@ class AiModelCreate(BaseModel):
     provider: str
     model: str
     label: str = ""
-    purpose: Literal["rating", "apply_pack", "cv_parsing"] = "rating"
-    cost_multiplier: float = 1.0
+    purpose: Literal["rating", "job_chat", "apply_pack", "cv_parsing"] = "rating"
 
 
 class AiModelUpdate(BaseModel):
+    provider: str | None = None
+    model: str | None = None
     label: str | None = None
-    cost_multiplier: float | None = None
     active: bool | None = None
     is_default: bool | None = None
+    is_backup: bool | None = None
 
 
 class UserAccessUpdate(BaseModel):
@@ -85,8 +97,29 @@ class UserAccessUpdate(BaseModel):
     full_access_duration_hours: int | None = None
 
 
+class CreditTopup(BaseModel):
+    credits: int  # 1 credit = settings.credit_tokens tokens
+    months: int | None = None  # None = lifetime, else valid for N x 30 days
+    paid_usd: float | None = (
+        None  # what the user paid for these credits (blank = a gift)
+    )
+    note: str = ""
+
+
 # These routes are included with a secret prefix in main.py
 router = APIRouter(tags=["admin (secret path)"])
+
+
+async def _audit(admin: dict, action: str, detail: str) -> None:
+    """Record an admin action so there is a trail of who changed what."""
+    await get_database().admin_log.insert_one(
+        {
+            "at": datetime.now(timezone.utc),
+            "admin": admin.get("email"),
+            "action": action,
+            "detail": detail,
+        }
+    )
 
 
 def _require_admin(user: dict):
@@ -100,23 +133,83 @@ def _require_admin(user: dict):
 
 @router.get("/ai-models")
 async def list_all_ai_models(
-    purpose: Literal["rating", "apply_pack", "cv_parsing"] = "rating",
+    purpose: Literal["rating", "job_chat", "apply_pack", "cv_parsing"] = "rating",
     user=Depends(get_current_user),
 ):
     _require_admin(user)
-    return {"models": await list_models(purpose)}
+    from services import ai_credits
+
+    models = await list_models(purpose)
+    for m in models:
+        p = await ai_credits.get_price(m["provider"], m["model"])
+        m["price"] = (
+            {
+                "priced": True,
+                "input_per_m": p["input_per_m"],
+                "output_per_m": p["output_per_m"],
+                "cached_input_per_m": p.get("cached_input_per_m"),
+                "effective_from": p.get("effective_from"),
+            }
+            if p
+            else {"priced": False}
+        )
+    return {"models": models}
+
+
+@router.get("/model-health")
+async def model_health(refresh: bool = False, user=Depends(get_current_user)):
+    """Default-model probe results from startup (or a fresh one with ?refresh=true)."""
+    _require_admin(user)
+    from services import model_health as mh
+
+    if refresh or not mh.HEALTH["checked_at"]:
+        await mh.check_default_models()
+    return mh.HEALTH
+
+
+class AiModelTest(BaseModel):
+    provider: str
+    model: str
+
+
+@router.post("/ai-models/test")
+async def test_ai_model(payload: AiModelTest, user=Depends(get_current_user)):
+    """One tiny call with no user data: {ok, error}. Raw error goes to logs."""
+    _require_admin(user)
+    return await probe_model(payload.provider.strip(), payload.model.strip())
+
+
+async def _require_price(provider: str, model: str) -> None:
+    """A model users can pick must have a price, so its credits match its real cost."""
+    from services import ai_credits
+    from services.llm import normalize_provider
+
+    p = normalize_provider(provider) or provider
+    if not await ai_credits.get_price(p, model):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{p}/{model} has no price yet. Set its price in Billing first, "
+                "so its credits are charged at its real cost."
+            ),
+        )
 
 
 @router.post("/ai-models")
 async def add_ai_model(payload: AiModelCreate, user=Depends(get_current_user)):
     _require_admin(user)
+    await _require_price(payload.provider.strip(), payload.model.strip())
+    probe = await probe_model(payload.provider.strip(), payload.model.strip())
+    if not probe["ok"]:
+        raise HTTPException(
+            status_code=422, detail=f"Model test failed, not added: {probe['error']}"
+        )
     try:
         return await create_model(
             payload.provider.strip(),
             payload.model.strip(),
             payload.label.strip(),
             payload.purpose,
-            payload.cost_multiplier,
         )
     except Exception as e:
         raise HTTPException(
@@ -129,10 +222,148 @@ async def edit_ai_model(
     catalog_id: str, payload: AiModelUpdate, user=Depends(get_current_user)
 ):
     _require_admin(user)
-    updated = await update_model(catalog_id, **payload.model_dump(exclude_unset=True))
-    if not updated:
+    from services.llm import normalize_provider, provider_api_key
+
+    try:
+        oid = ObjectId(catalog_id)
+    except Exception:
         raise HTTPException(status_code=404, detail="Model not found.")
+    current = await get_database().rating_models.find_one({"_id": oid})
+    if not current:
+        raise HTTPException(status_code=404, detail="Model not found.")
+    fields = payload.model_dump(exclude_unset=True)
+    for k in ("provider", "model", "label"):
+        if isinstance(fields.get(k), str):
+            fields[k] = fields[k].strip()
+            if k != "label" and not fields[k]:
+                raise HTTPException(status_code=422, detail=f"{k} cannot be empty.")
+    new_provider = normalize_provider(fields.get("provider") or current["provider"])
+    new_model = fields.get("model") or current["model"]
+    if (new_provider, new_model) != (current["provider"], current["model"]):
+        probe = await probe_model(new_provider, new_model)
+        if not probe["ok"]:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Model test failed, not changed: {probe['error']}",
+            )
+    # Enabling in any way (active, default or backup) needs a price. Switching a model
+    # off is always allowed.
+    renamed_while_on = (new_provider, new_model) != (
+        current["provider"],
+        current["model"],
+    ) and current.get("active", True)
+    if (
+        fields.get("active")
+        or fields.get("is_default")
+        or fields.get("is_backup")
+        or renamed_while_on
+    ):
+        await _require_price(new_provider, new_model)
+    if fields.get("is_default") and not provider_api_key(new_provider):
+        raise HTTPException(
+            status_code=422,
+            detail="No key in .env for this provider, so it cannot be the default.",
+        )
+    if fields.get("is_backup"):
+        default = await get_database().rating_models.find_one(
+            {"purpose": current["purpose"], "is_default": True}
+        )
+        if not default or default["_id"] == oid:
+            raise HTTPException(
+                status_code=422, detail="Set a different default model first."
+            )
+        if normalize_provider(default["provider"]) != new_provider:
+            raise HTTPException(
+                status_code=422,
+                detail="The backup must be from the same provider as the default.",
+            )
+    try:
+        updated = await update_model(catalog_id, **fields)
+    except Exception as e:
+        raise HTTPException(
+            status_code=400, detail=f"Could not change model (duplicate?): {e}"
+        )
+    await _audit(
+        user,
+        "ai_model_edit",
+        f"{current['purpose']} {new_provider}/{new_model}: {sorted(fields)}",
+    )
     return updated
+
+
+class ProviderToggle(BaseModel):
+    enabled: bool
+
+
+class ProviderThrottle(BaseModel):
+    min_interval_ms: int
+
+
+class ProviderNote(BaseModel):
+    note: str = ""
+
+
+@router.get("/ai-providers")
+async def list_ai_providers(user=Depends(get_current_user)):
+    """has_key is a yes/no only. A key is never returned."""
+    _require_admin(user)
+    from services.ai_models import provider_status
+
+    return {"providers": await provider_status()}
+
+
+@router.patch("/ai-providers/{provider}")
+async def toggle_ai_provider(
+    provider: str, payload: ProviderToggle, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    from services.ai_models import set_provider_enabled
+
+    try:
+        out = await set_provider_enabled(provider, payload.enabled)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _audit(
+        user, "ai_provider_toggle", f"{out['provider']} enabled={out['enabled']}"
+    )
+    return out
+
+
+@router.put("/ai-providers/{provider}/note")
+async def set_ai_provider_note(
+    provider: str, payload: ProviderNote, user=Depends(get_current_user)
+):
+    """Short data note users see next to this provider's models (empty = none)."""
+    _require_admin(user)
+    from services.ai_models import set_provider_note
+
+    try:
+        out = await set_provider_note(provider, payload.note)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _audit(user, "ai_provider_note", out["provider"])
+    return out
+
+
+@router.put("/ai-providers/{provider}/throttle")
+async def set_ai_provider_throttle(
+    provider: str, payload: ProviderThrottle, user=Depends(get_current_user)
+):
+    """Minimum gap between calls to this provider, in ms (0 = off). For tiers with a requests-per-second cap."""
+    _require_admin(user)
+    from services.ai_models import PROVIDERS
+    from services.llm import normalize_provider
+    from services.provider_throttle import set_interval_ms
+
+    p = normalize_provider(provider)
+    if p not in PROVIDERS:
+        raise HTTPException(status_code=422, detail="Unknown provider.")
+    try:
+        ms = await set_interval_ms(p, payload.min_interval_ms)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _audit(user, "ai_provider_throttle", f"{p} {ms}ms")
+    return {"provider": p, "min_interval_ms": ms}
 
 
 @router.delete("/ai-models/{catalog_id}")
@@ -176,6 +407,48 @@ async def update_user_access(
     )
 
 
+@router.post("/users/{user_id}/credits")
+async def add_user_credits(
+    user_id: str, payload: CreditTopup, user=Depends(get_current_user)
+):
+    """Recharge: add credits that are spent only after the free daily/monthly
+    allowance runs out. Lifetime (months omitted) or valid for N months."""
+    _require_admin(user)
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    if payload.credits <= 0 or payload.credits > 10_000_000:
+        raise HTTPException(status_code=422, detail="Credits must be 1 to 10,000,000.")
+    if payload.months is not None and not (1 <= payload.months <= 120):
+        raise HTTPException(status_code=422, detail="Months must be 1 to 120.")
+    from services.limits import add_topup
+
+    if payload.paid_usd is not None and not (0 <= payload.paid_usd <= 1_000_000):
+        raise HTTPException(
+            status_code=422, detail="Amount paid must be 0 to 1,000,000."
+        )
+    result = await add_topup(
+        user_id, payload.credits * settings.credit_tokens, payload.months
+    )
+    if payload.paid_usd:
+        from services import earnings
+
+        await earnings.record_payment(
+            user_id,
+            payload.paid_usd,
+            payload.credits,
+            payload.note,
+            user.get("email", ""),
+        )
+    await _audit(
+        user,
+        "credits_recharge",
+        f"{payload.credits} credits for {user_id}"
+        + (f", paid ${payload.paid_usd:.2f}" if payload.paid_usd else ", no payment")
+        + (f", {payload.months} months" if payload.months else ", lifetime"),
+    )
+    return result
+
+
 @router.patch("/users/{user_id}/suspend")
 async def suspend_user(
     user_id: str, payload: UserSuspendUpdate, user=Depends(get_current_user)
@@ -203,7 +476,7 @@ async def suspend_user(
     await db.users.update_one({"_id": ObjectId(user_id)}, {"$set": update})
     print(
         f"[admin] {'Suspended' if payload.suspended else 'Reactivated'} "
-        f"user={target.get('email')} reason={payload.reason!r}"
+        f"user={target.get('_id')} reason={payload.reason!r}"
     )
     return {"user_id": user_id, "email": target.get("email"), **update}
 
@@ -233,7 +506,7 @@ async def override_user_model(
         },
     )
     print(
-        f"[admin] Set custom {payload.purpose} model for user={target.get('email')}: "
+        f"[admin] Set custom {payload.purpose} model for user={target.get('_id')}: "
         f"{payload.provider}/{payload.model}"
     )
 
@@ -247,7 +520,9 @@ async def override_user_model(
                 purpose=payload.purpose,
             )
         except Exception as e:
-            print(f"[admin] Failed to email user about granted model: {e}")
+            print(
+                f"[admin] Failed to email user about granted model: {type(e).__name__}"
+            )
 
     return {
         "user_id": user_id,
@@ -272,7 +547,7 @@ async def delete_user(user_id: str, user=Depends(get_current_user)):
     await db.users.delete_one({"_id": ObjectId(user_id)})
 
     print(
-        f"[admin] Deleted user={target.get('email')} and {jobs_result.deleted_count} jobs"
+        f"[admin] Deleted user={target.get('_id')} and {jobs_result.deleted_count} jobs"
     )
     return {
         "deleted_user": target.get("email"),
@@ -360,7 +635,7 @@ async def cleanup_user_jobs(payload: JobCleanupRequest, user=Depends(get_current
     result = await db.jobs.delete_many(query)
     print(
         f"[admin] Job cleanup: deleted {result.deleted_count} jobs "
-        f"for user={target.get('email')} filter={payload.filter_type}"
+        f"for user={target.get('_id')} filter={payload.filter_type}"
     )
     return {
         "dry_run": False,
@@ -368,3 +643,993 @@ async def cleanup_user_jobs(payload: JobCleanupRequest, user=Depends(get_current
         "filter_type": payload.filter_type,
         "target_email": target.get("email"),
     }
+
+
+# ── Inbox (user reports) and system log ──────────────────────────────────────
+class InboxUpdate(BaseModel):
+    status: Literal["open", "done"]
+
+
+@router.get("/inbox")
+async def admin_inbox(
+    show: Literal["open", "all"] = "open", user=Depends(get_current_user)
+):
+    _require_admin(user)
+    db = get_database()
+    query = {"status": "open"} if show == "open" else {}
+    docs = await db.support_messages.find(query).sort("created_at", -1).to_list(200)
+    return {
+        "open_count": await db.support_messages.count_documents({"status": "open"}),
+        "messages": [
+            {
+                "id": str(d["_id"]),
+                "user_id": d.get("user_id"),
+                "email": d.get("email"),
+                "name": d.get("name"),
+                "kind": d.get("kind"),
+                "message": d.get("message"),
+                "status": d.get("status"),
+                "replies": d.get("replies", []),
+                "created_at": d.get("created_at"),
+            }
+            for d in docs
+        ],
+    }
+
+
+@router.patch("/inbox/{message_id}")
+async def admin_inbox_update(
+    message_id: str, body: InboxUpdate, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    try:
+        oid = ObjectId(message_id)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    res = await get_database().support_messages.update_one(
+        {"_id": oid}, {"$set": {"status": body.status}}
+    )
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"message": "Updated."}
+
+
+@router.get("/system-log")
+async def admin_system_log(user=Depends(get_current_user)):
+    """Job-source trouble: daily quota/auth alerts and users whose last crawl failed."""
+    _require_admin(user)
+    db = get_database()
+    alerts = []
+    for a in await db.source_alerts.find({}).sort("_id", -1).to_list(30):
+        source, _, day = str(a["_id"]).partition(":")
+        alerts.append({"source": source, "day": day, "kind": a.get("kind")})
+    failed = []
+    cursor = (
+        db.users.find(
+            {"crawl_status.errors.0": {"$exists": True}},
+            {"email": 1, "crawl_status": 1},
+        )
+        .sort("crawl_status.at", -1)
+        .limit(30)
+    )
+    async for u in cursor:
+        st = u.get("crawl_status") or {}
+        failed.append(
+            {
+                "email": u.get("email"),
+                "at": st.get("at"),
+                "errors": st.get("errors") or [],
+                "stored": st.get("stored", 0),
+            }
+        )
+    audit = [
+        {
+            "at": a["at"],
+            "admin": a.get("admin"),
+            "action": a["action"],
+            "detail": a["detail"],
+        }
+        for a in await db.admin_log.find({}).sort("at", -1).to_list(50)
+    ]
+    return {"source_alerts": alerts, "failed_crawls": failed, "audit": audit}
+
+
+# ── AI billing ───────────────────────────────────────────────────────────────
+class TopupBody(BaseModel):
+    amount_usd: float
+    note: str = ""
+
+
+class ThresholdBody(BaseModel):
+    low_usd: float
+
+
+class PriceBody(BaseModel):
+    provider: str
+    model: str
+    input_per_m: float
+    output_per_m: float
+    embedding_per_m: float = 0.0
+    cached_input_per_m: float | None = None
+
+
+@router.get("/billing")
+async def admin_billing(user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import ai_billing
+
+    data = await ai_billing.overview()
+    prices = [
+        {
+            k: p[k]
+            for k in (
+                "provider",
+                "model",
+                "input_per_m",
+                "output_per_m",
+                "embedding_per_m",
+                "cached_input_per_m",
+                "effective_from",
+            )
+            if k in p
+        }
+        async for p in get_database().ai_prices.find({}).sort("_id", 1)
+    ]
+    from services import ai_credits
+
+    rep = await ai_credits.credit_report(7)
+    priced = {d["_id"] async for d in get_database().ai_prices.find({}, {"_id": 1})}
+    catalog = await _catalog_pairs()
+    alerts = {
+        "catalog_unpriced": [
+            f"{p}/{m}" for p, m in catalog if f"{p}|{m}" not in priced
+        ],
+        "unpriced_in_use": [
+            f"{m['provider']}/{m['model']}"
+            for m in rep["models"]
+            if m["unpriced_calls"]
+        ],
+        "below_cost": rep["below_cost_models"],
+    }
+    from services import subscriptions
+
+    return {
+        **data,
+        "prices": prices,
+        "credit_alerts": alerts,
+        "subscriptions": await subscriptions.overview(),
+    }
+
+
+@router.get("/earnings")
+async def admin_earnings(user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import earnings
+
+    return await earnings.report()
+
+
+class RenewalBody(BaseModel):
+    renews_on: str | None = None  # "2027-01-31", empty clears it
+    monthly_usd: float | None = None
+
+
+@router.put("/billing/subscriptions/{source}")
+async def admin_set_renewal(
+    source: str, body: RenewalBody, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    from services import subscriptions
+
+    try:
+        await subscriptions.set_renewal(source, body.renews_on, body.monthly_usd)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _audit(
+        user, "subscription_renewal", f"{source}: renews {body.renews_on or 'cleared'}"
+    )
+    return {"message": "Saved."}
+
+
+@router.post("/billing/{provider}/topup")
+async def admin_billing_topup(
+    provider: str, body: TopupBody, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    from services import ai_billing
+
+    try:
+        await ai_billing.add_topup(provider, body.amount_usd, body.note)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _audit(
+        user, "billing_topup", f"{provider}: ${body.amount_usd:.2f} {body.note}".strip()
+    )
+    return {"message": "Recorded."}
+
+
+@router.put("/billing/{provider}/threshold")
+async def admin_billing_threshold(
+    provider: str, body: ThresholdBody, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    from services import ai_billing
+
+    try:
+        await ai_billing.set_threshold(provider, body.low_usd)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _audit(
+        user, "billing_threshold", f"{provider}: remind below ${body.low_usd:.2f}"
+    )
+    return {"message": "Saved."}
+
+
+@router.put("/billing/prices")
+async def admin_billing_price(body: PriceBody, user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import ai_billing
+
+    try:
+        await ai_billing.set_price(
+            body.provider,
+            body.model,
+            input_per_m=body.input_per_m,
+            output_per_m=body.output_per_m,
+            embedding_per_m=body.embedding_per_m,
+            cached_input_per_m=body.cached_input_per_m,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _audit(
+        user,
+        "billing_price",
+        f"{body.provider}/{body.model}: ${body.input_per_m}/M in, ${body.output_per_m}/M out",
+    )
+    return {"message": "Saved."}
+
+
+# ── Real-cost credits: settings, price history, suggestions, report ──────────
+class CreditSettingsBody(BaseModel):
+    margin_pct: float
+    credit_value_usd: float
+    free_daily_credits: int | None = None
+    free_monthly_credits: int | None = None
+
+
+@router.get("/billing/credit-settings")
+async def get_credit_settings_route(user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import ai_credits
+
+    return {**await ai_credits.get_credit_settings(), **await _free_tier_fields()}
+
+
+async def _free_tier_fields() -> dict:
+    from services import ai_credits
+
+    t = await ai_credits.get_free_tier()
+    return {
+        "free_daily_credits": t["daily_credits"],
+        "free_monthly_credits": t["monthly_credits"],
+    }
+
+
+@router.put("/billing/credit-settings")
+async def put_credit_settings_route(
+    body: CreditSettingsBody, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    from services import ai_credits
+
+    try:
+        out = await ai_credits.set_credit_settings(
+            body.margin_pct, body.credit_value_usd
+        )
+        if (
+            body.free_daily_credits is not None
+            and body.free_monthly_credits is not None
+        ):
+            await ai_credits.set_free_tier(
+                body.free_daily_credits, body.free_monthly_credits
+            )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    out = {**out, **await _free_tier_fields()}
+    await _audit(
+        user,
+        "credit_settings",
+        f"margin {out['margin_pct']}%, credit value ${out['credit_value_usd']}, free {out['free_daily_credits']}/day {out['free_monthly_credits']}/month",
+    )
+    return out
+
+
+async def _catalog_pairs() -> list[tuple[str, str]]:
+    seen: dict = {}
+    async for d in get_database().rating_models.find({}, {"provider": 1, "model": 1}):
+        seen[(d["provider"], d["model"])] = 1
+    return list(seen)
+
+
+@router.get("/billing/price-history")
+async def price_history_route(
+    provider: str, model: str, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    from services import ai_credits
+
+    return {"history": await ai_credits.price_history(provider, model)}
+
+
+@router.post("/billing/price-suggestions/refresh")
+async def refresh_price_suggestions(user=Depends(get_current_user)):
+    """Admin button "Fetch suggested prices". Never applies anything."""
+    _require_admin(user)
+    from services import price_source
+
+    out = await price_source.refresh(await _catalog_pairs())
+    await _audit(
+        user, "price_suggestions_fetch", "ok" if out.get("ok") else "source down"
+    )
+    return out
+
+
+@router.get("/billing/price-suggestions")
+async def get_price_suggestions(user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import price_source
+
+    return await price_source.suggestions(await _catalog_pairs())
+
+
+class SuggestionApply(BaseModel):
+    provider: str
+    model: str
+
+
+@router.post("/billing/price-suggestions/apply")
+async def apply_price_suggestion(body: SuggestionApply, user=Depends(get_current_user)):
+    """The admin approves ONE suggested price. One call, one model."""
+    _require_admin(user)
+    from services import price_source
+
+    try:
+        row = await price_source.apply_one(body.provider.strip(), body.model.strip())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    await _audit(
+        user,
+        "price_suggestion_applied",
+        f"{body.provider}/{body.model}: ${row['input_per_m']}/M in, ${row['output_per_m']}/M out",
+    )
+    return {"message": "Applied."}
+
+
+@router.get("/billing/credit-report")
+async def credit_report(days: int = 7, user=Depends(get_current_user)):
+    """Real provider cost vs credits charged (as USD) per model, net of refunds."""
+    _require_admin(user)
+    from services import ai_credits
+
+    days = 30 if days >= 30 else 7
+    return await ai_credits.credit_report(days)
+
+
+# ── Health ───────────────────────────────────────────────────────────────────
+@router.get("/health-report")
+async def admin_health_report(user=Depends(get_current_user)):
+    _require_admin(user)
+    import time
+
+    from services import ai_billing, api_quota, search_cache
+    from services.email import smtp_configured
+    from services.llm import provider_api_key
+    from services.scheduler import scheduler
+
+    db = get_database()
+    t0 = time.perf_counter()
+    try:
+        await db.command("ping")
+        database = {"ok": True, "ms": round((time.perf_counter() - t0) * 1000)}
+    except Exception:
+        database = {"ok": False, "ms": None}
+
+    state = await db.system_state.find_one({"_id": "auto_cycle"}) or {}
+    billing = (await ai_billing.overview())["providers"]
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    out = {
+        "database": database,
+        "smtp": smtp_configured(),
+        "providers": {
+            p: bool(provider_api_key(p))
+            for p in ("openai", "mistral", "deepseek", "xai", "anthropic")
+        },
+        "job_sources": {
+            "jooble": bool(settings.jooble_api_key),
+            "indeed": bool(settings.jobsapi_key),
+            "jsearch": bool(settings.jsearch_key),
+        },
+        "jsearch_quota": await api_quota.usage("jsearch", settings.jsearch_monthly_cap),
+        "scheduler": {
+            "running": bool(scheduler.running),
+            "last_cycle_started": state.get("started_at"),
+            "last_cycle_finished": state.get("finished_at"),
+            "last_cycle_users": state.get("users_due"),
+        },
+        "crawl_failures_24h": await db.users.count_documents(
+            {
+                "crawl_status.errors.0": {"$exists": True},
+                "crawl_status.at": {"$gte": since},
+            }
+        ),
+        "source_alerts_24h": await db.source_alerts.count_documents({}),
+        "inbox_open": await db.support_messages.count_documents({"status": "open"}),
+        "search_cache": dict(search_cache.stats),
+        "billing": [
+            {
+                "provider": b["provider"],
+                "status": b["status"],
+                "remaining_usd": b["remaining_usd"],
+            }
+            for b in billing
+        ],
+    }
+    bad = not database["ok"] or any(b["status"] == "empty" for b in billing)
+    warn = (
+        not out["scheduler"]["running"]
+        or not out["smtp"]
+        or any(b["status"] == "low" for b in billing)
+        or any(b["unpriced_models"] for b in billing)
+        or out["crawl_failures_24h"] > 0
+    )
+    out["overall"] = "bad" if bad else "warn" if warn else "ok"
+    return out
+
+
+# ── Admin mail ───────────────────────────────────────────────────────────────
+MAIL_BROADCAST_CAP = 300
+
+
+class ReplyBody(BaseModel):
+    body: str
+
+
+class MailBody(BaseModel):
+    audience: Literal["user", "all"]
+    category: Literal["notice", "promo"] = "notice"
+    user_id: str | None = None
+    subject: str
+    body: str
+    dry_run: bool = False
+    confirm_count: int | None = None
+
+
+def _need_smtp():
+    if not smtp_configured():
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email sending is not set up on the server.",
+        )
+
+
+async def _deliver(
+    recipients: list[str],
+    subject: str,
+    body: str,
+    footers: dict[str, str] | None = None,
+) -> int:
+    import asyncio
+
+    ok = 0
+    for to in recipients:
+        try:
+            await asyncio.to_thread(
+                send_admin_message_email,
+                to_email=to,
+                subject=subject,
+                body=body + (footers or {}).get(to, ""),
+            )
+            ok += 1
+        except Exception:
+            pass
+        if len(recipients) > 1:
+            await asyncio.sleep(0.3)  # stay under SMTP rate limits
+    return ok
+
+
+@router.post("/inbox/{message_id}/reply")
+async def admin_inbox_reply(
+    message_id: str, body: ReplyBody, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    text = body.body.strip()
+    if not text or len(text) > 5000:
+        raise HTTPException(
+            status_code=422, detail="Write a reply (up to 5000 characters)."
+        )
+    _need_smtp()
+    db = get_database()
+    try:
+        oid = ObjectId(message_id)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    msg = await db.support_messages.find_one({"_id": oid})
+    if not msg or not msg.get("email"):
+        raise HTTPException(status_code=404, detail="Message not found.")
+    sent = await _deliver([msg["email"]], f"Re: your {settings.app_name} message", text)
+    if not sent:
+        raise HTTPException(
+            status_code=502, detail="The email could not be sent. Try again."
+        )
+    await db.support_messages.update_one(
+        {"_id": oid},
+        {
+            "$set": {"status": "done"},
+            "$push": {"replies": {"body": text, "at": datetime.now(timezone.utc)}},
+        },
+    )
+    await _audit(user, "inbox_reply", f"replied to {msg['email']}")
+    return {"message": "Reply sent."}
+
+
+@router.post("/mail/send")
+async def admin_mail_send(
+    body: MailBody, background: BackgroundTasks, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    subject, text = body.subject.strip(), body.body.strip()
+    if not subject or not text or len(subject) > 150 or len(text) > 5000:
+        raise HTTPException(status_code=422, detail="Add a subject and a message.")
+    db = get_database()
+    footers: dict[str, str] | None = None
+    if body.audience == "user":
+        if not body.user_id or not ObjectId.is_valid(body.user_id):
+            raise HTTPException(status_code=422, detail="Pick a user.")
+        target = await db.users.find_one({"_id": ObjectId(body.user_id)}, {"email": 1})
+        if not target or not target.get("email"):
+            raise HTTPException(status_code=404, detail="User not found.")
+        recipients = [target["email"]]
+    else:
+        query = {"suspended": {"$ne": True}, "email": {"$exists": True, "$ne": ""}}
+        if body.category == "promo":
+            query["marketing_opt_in"] = True  # offers only to people who said yes
+        people = [u async for u in db.users.find(query, {"email": 1})]
+        recipients = [u["email"] for u in people]
+        if body.category == "promo":
+            from routes.support import unsubscribe_token
+
+            base = settings.frontend_url.rstrip("/")
+            footers = {
+                u["email"]: (
+                    "\n\n--\nYou get this because you opted in to offers and news. "
+                    f"Unsubscribe: {base}/api/support/unsubscribe?token={unsubscribe_token(str(u['_id']))}\n"
+                )
+                for u in people
+            }
+        if len(recipients) > MAIL_BROADCAST_CAP:
+            raise HTTPException(
+                status_code=422,
+                detail=f"More than {MAIL_BROADCAST_CAP} recipients. Send to a smaller group.",
+            )
+    if body.dry_run:
+        return {"recipients": len(recipients), "sample": recipients[:5]}
+    if body.audience == "all" and body.confirm_count != len(recipients):
+        raise HTTPException(
+            status_code=422,
+            detail=f"This sends to {len(recipients)} people. Confirm that number to send.",
+        )
+    _need_smtp()
+    await db.mail_log.insert_one(
+        {
+            "at": datetime.now(timezone.utc),
+            "admin": user.get("email"),
+            "audience": body.audience,
+            "category": body.category,
+            "subject": subject,
+            "recipients": len(recipients),
+        }
+    )
+    await _audit(
+        user, "mail_send", f"{body.audience}: {subject} ({len(recipients)} recipients)"
+    )
+    background.add_task(_deliver, recipients, subject, text, footers)
+    return {
+        "message": f"Sending to {len(recipients)} people.",
+        "recipients": len(recipients),
+    }
+
+
+@router.get("/mail/log")
+async def admin_mail_log(user=Depends(get_current_user)):
+    _require_admin(user)
+    docs = await get_database().mail_log.find({}).sort("at", -1).to_list(50)
+    return {
+        "mail": [
+            {k: d.get(k) for k in ("at", "admin", "audience", "subject", "recipients")}
+            for d in docs
+        ]
+    }
+
+
+# ── Announcements ────────────────────────────────────────────────────────────
+class AnnouncementBody(BaseModel):
+    title: str
+    body: str
+    kind: Literal["downtime", "feature", "promo", "info"]
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    link_url: str | None = None
+    link_label: str | None = None
+
+
+class AnnouncementToggle(BaseModel):
+    active: bool
+
+
+def _admin_ann(d: dict) -> dict:
+    return {
+        "id": str(d["_id"]),
+        **{
+            k: d.get(k)
+            for k in (
+                "title",
+                "body",
+                "kind",
+                "active",
+                "starts_at",
+                "ends_at",
+                "link_url",
+                "link_label",
+                "created_at",
+            )
+        },
+    }
+
+
+@router.get("/announcements")
+async def admin_announcements(user=Depends(get_current_user)):
+    _require_admin(user)
+    docs = (
+        await get_database().announcements.find({}).sort("created_at", -1).to_list(100)
+    )
+    return {"announcements": [_admin_ann(d) for d in docs]}
+
+
+@router.post("/announcements")
+async def admin_announcement_create(
+    body: AnnouncementBody, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    title, text = body.title.strip(), body.body.strip()
+    if not title or not text or len(title) > 120 or len(text) > 600:
+        raise HTTPException(status_code=422, detail="Add a short title and message.")
+    link = (body.link_url or "").strip() or None
+    if link and not (
+        link.startswith("/")
+        and not link.startswith("//")
+        or link.startswith("https://")
+    ):
+        raise HTTPException(
+            status_code=422, detail="Link must start with / or https://."
+        )
+    doc = {
+        "title": title,
+        "body": text,
+        "kind": body.kind,
+        "starts_at": body.starts_at,
+        "ends_at": body.ends_at,
+        "link_url": link,
+        "link_label": (body.link_label or "").strip()[:40] or None,
+        "active": True,
+        "created_at": datetime.now(timezone.utc),
+    }
+    res = await get_database().announcements.insert_one(doc)
+    await _audit(user, "announcement_create", f"{body.kind}: {title}")
+    return {"id": str(res.inserted_id)}
+
+
+@router.patch("/announcements/{announcement_id}")
+async def admin_announcement_toggle(
+    announcement_id: str, body: AnnouncementToggle, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    if not ObjectId.is_valid(announcement_id):
+        raise HTTPException(status_code=404, detail="Not found.")
+    res = await get_database().announcements.update_one(
+        {"_id": ObjectId(announcement_id)}, {"$set": {"active": body.active}}
+    )
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return {"message": "Updated."}
+
+
+@router.delete("/announcements/{announcement_id}")
+async def admin_announcement_delete(
+    announcement_id: str, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    if ObjectId.is_valid(announcement_id):
+        await get_database().announcements.delete_one(
+            {"_id": ObjectId(announcement_id)}
+        )
+    return {"message": "Deleted."}
+
+
+# ── Overview (dashboard numbers) ─────────────────────────────────────────────
+@router.get("/overview")
+async def admin_overview(user=Depends(get_current_user)):
+    _require_admin(user)
+    from services.runtime import STARTED_AT, uptime_seconds
+
+    db = get_database()
+    now = datetime.now(timezone.utc)
+    day = lambda n: now - timedelta(days=n)  # noqa: E731
+
+    days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(13, -1, -1)]
+    by_day = {d: {"day": d, "cost_usd": 0.0, "calls": 0, "tokens": 0} for d in days}
+    by_model: dict[str, dict] = {}
+    async for d in db.ai_spend.find({"day": {"$gte": days[0]}}):
+        row = by_day.get(d["day"])
+        toks = (
+            d.get("prompt_tokens", 0)
+            + d.get("completion_tokens", 0)
+            + d.get("embedding_tokens", 0)
+        )
+        if row:
+            row["cost_usd"] = round(row["cost_usd"] + d.get("cost_usd", 0.0), 6)
+            row["calls"] += d.get("calls", 0)
+            row["tokens"] += toks
+        m = by_model.setdefault(
+            f"{d['provider']}|{d['model']}",
+            {
+                "provider": d["provider"],
+                "model": d["model"],
+                "calls": 0,
+                "tokens": 0,
+                "cost_usd": 0.0,
+            },
+        )
+        m["calls"] += d.get("calls", 0)
+        m["tokens"] += toks
+        m["cost_usd"] = round(m["cost_usd"] + d.get("cost_usd", 0.0), 6)
+
+    top = (
+        await db.users.find(
+            {"usage.ai_month.total_tokens": {"$gt": 0}},
+            {"email": 1, "usage.ai_month.total_tokens": 1},
+        )
+        .sort("usage.ai_month.total_tokens", -1)
+        .limit(5)
+        .to_list(5)
+    )
+    credit_rows = await db.users.aggregate(
+        [
+            {"$match": {"credits_topup.tokens": {"$gt": 0}}},
+            {
+                "$group": {
+                    "_id": None,
+                    "granted": {"$sum": "$credits_topup.tokens"},
+                    "used": {"$sum": "$credits_topup.used"},
+                    "holders": {"$sum": 1},
+                }
+            },
+        ]
+    ).to_list(1)
+    cr = credit_rows[0] if credit_rows else {"granted": 0, "used": 0, "holders": 0}
+    return {
+        "uptime_seconds": uptime_seconds(),
+        "started_at": STARTED_AT,
+        "users": {
+            "total": await db.users.count_documents({}),
+            "new_7d": await db.users.count_documents({"created_at": {"$gte": day(7)}}),
+            "active_24h": await db.users.count_documents(
+                {"last_active_at": {"$gte": day(1)}}
+            ),
+            "active_7d": await db.users.count_documents(
+                {"last_active_at": {"$gte": day(7)}}
+            ),
+            "with_cv": await db.users.count_documents({"cv": {"$exists": True}}),
+            "suspended": await db.users.count_documents({"suspended": True}),
+        },
+        "jobs": {
+            "total": await db.jobs.count_documents({}),
+            "new_24h": await db.jobs.count_documents({"crawled_at": {"$gte": day(1)}}),
+        },
+        "ai": {
+            "spend_by_day": list(by_day.values()),
+            "by_model": sorted(
+                by_model.values(), key=lambda m: -m["cost_usd"] or -m["tokens"]
+            )[:8],
+            "failures_24h": (await _ai_summary(1))["failures"],
+            "escalations_24h": (await _ai_summary(1))["escalations"],
+            "top_users": [
+                {
+                    "email": u.get("email"),
+                    "tokens": u["usage"]["ai_month"]["total_tokens"],
+                }
+                for u in top
+            ],
+        },
+        "credits": {
+            "granted_tokens": cr["granted"],
+            "remaining_tokens": max(cr["granted"] - cr["used"], 0),
+            "holders": cr["holders"],
+            "token_per_credit": settings.credit_tokens,
+        },
+    }
+
+
+# ── AI events, chat routing, export ──────────────────────────────────────────
+class ChatRoutingBody(BaseModel):
+    enabled: bool
+    strong: dict[str, str] = {}
+
+
+@router.get("/ai-events")
+async def admin_ai_events(
+    kind: str | None = None,
+    operation: str | None = None,
+    days: int = 14,
+    user=Depends(get_current_user),
+):
+    _require_admin(user)
+    from services import ai_events
+
+    days = max(1, min(days, 60))
+    query: dict = {"at": {"$gte": datetime.now(timezone.utc) - timedelta(days=days)}}
+    if kind:
+        query["kind"] = kind
+    if operation:
+        query["operation"] = operation
+    docs = await get_database().ai_events.find(query).sort("at", -1).to_list(200)
+    return {
+        "summary": await ai_events.summary(days),
+        "events": [
+            {**{k: v for k, v in d.items() if k != "_id"}, "id": str(d["_id"])}
+            for d in docs
+        ],
+    }
+
+
+@router.get("/chat-routing")
+async def admin_chat_routing_get(user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import chat_routing
+
+    return await chat_routing.get_config()
+
+
+@router.put("/chat-routing")
+async def admin_chat_routing_put(body: ChatRoutingBody, user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import chat_routing
+
+    await chat_routing.save_config(enabled=body.enabled, strong=body.strong)
+    cfg = await chat_routing.get_config()
+    await _audit(
+        user,
+        "chat_routing",
+        f"{'on' if cfg['enabled'] else 'off'}: "
+        + (
+            ", ".join(f"{p}={m}" for p, m in cfg["strong"].items())
+            or "no strong models"
+        ),
+    )
+    return cfg
+
+
+_EXPORTS = {
+    # name: (collection, sort field, columns)
+    "ai_events": (
+        "ai_events",
+        "at",
+        [
+            "at",
+            "kind",
+            "operation",
+            "email",
+            "provider",
+            "model",
+            "from_model",
+            "to_model",
+            "detail",
+        ],
+    ),
+    "ai_spend": (
+        "ai_spend",
+        "day",
+        [
+            "day",
+            "provider",
+            "model",
+            "calls",
+            "prompt_tokens",
+            "completion_tokens",
+            "embedding_tokens",
+            "cost_usd",
+            "unpriced_calls",
+        ],
+    ),
+    "audit": ("admin_log", "at", ["at", "admin", "action", "detail"]),
+    "mail": (
+        "mail_log",
+        "at",
+        ["at", "admin", "audience", "category", "subject", "recipients"],
+    ),
+    "inbox": (
+        "support_messages",
+        "created_at",
+        ["created_at", "email", "kind", "status", "message"],
+    ),
+    "users": (
+        "users",
+        "created_at",
+        [
+            "email",
+            "name",
+            "created_at",
+            "last_active_at",
+            "suspended",
+            "marketing_opt_in",
+            "usage.ai_month.total_tokens",
+            "credits_topup.tokens",
+            "credits_topup.used",
+        ],
+    ),
+}
+
+
+def _cell(doc: dict, path: str):
+    cur = doc
+    for part in path.split("."):
+        cur = cur.get(part) if isinstance(cur, dict) else None
+    if isinstance(cur, datetime):
+        return cur.isoformat()
+    if isinstance(cur, list):
+        return "; ".join(str(x) for x in cur)
+    return "" if cur is None else cur
+
+
+def _safe(v):
+    """Stop spreadsheet formulas: text from users must not run when opened."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
+
+
+@router.get("/export/{name}")
+async def admin_export(
+    name: str,
+    format: Literal["csv", "json"] = "csv",
+    days: int = 90,
+    user=Depends(get_current_user),
+):
+    _require_admin(user)
+    if name not in _EXPORTS:
+        raise HTTPException(status_code=404, detail="Unknown export.")
+    import csv
+    import io
+
+    from fastapi.responses import JSONResponse, Response
+
+    coll, sort_field, cols = _EXPORTS[name]
+    docs = await get_database()[coll].find({}).sort(sort_field, -1).to_list(5000)
+    rows = [{c: _cell(d, c) for c in cols} for d in docs]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    headers = {
+        "Content-Disposition": f'attachment; filename="jobradar-{name}-{stamp}.{format}"'
+    }
+    if format == "json":
+        return JSONResponse(rows, headers=headers)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(cols)
+    for r in rows:
+        w.writerow([_safe(r[c]) for c in cols])
+    return Response(buf.getvalue(), media_type="text/csv", headers=headers)
+
+
+async def _ai_summary(days: int) -> dict:
+    from services import ai_events
+
+    return await ai_events.summary(days)

@@ -8,4 +8,4 @@ Disallow: /settings
 Disallow: /admin
 Disallow: /jobs/
 
-Sitemap: https://jobradar.saimjs.com/sitemap.xml
+Sitemap: https://__APP_DOMAIN__/sitemap.xml

@@ -22,7 +22,7 @@ import { useIsMobile } from "../hooks/useIsMobile";
 import { useAuthStore } from "../hooks/useStores";
 import { adminApi, jobsApi } from "../api";
 import { toast } from "react-hot-toast";
-import type { AiModelCatalogEntry, ModelPurpose } from "../types";
+import type { AiModelCatalogEntry, AiProviderStatus, ModelPurpose } from "../types";
 
 interface AiUsageSnapshot {
   total_tokens?: number;
@@ -68,6 +68,8 @@ interface AdminUser {
   monthly_tokens_used?: number;
   daily_token_limit?: number;
   monthly_token_limit?: number;
+  topup_credits_remaining?: number;
+  topup_expires_at?: string | null;
   daily_tokens_remaining?: number | null;
   monthly_tokens_remaining?: number | null;
   unlimited?: boolean;
@@ -163,10 +165,6 @@ function isUnlimitedTokenCap(limit?: number) {
   return !limit || limit <= 0;
 }
 
-function formatTokenCap(limit?: number) {
-  return isUnlimitedTokenCap(limit) ? "Unlimited" : formatTokens(limit);
-}
-
 function isUserFullAccess(u: AdminUser) {
   return !!u.full_access || !!(u.full_access_until && new Date(u.full_access_until) > new Date());
 }
@@ -216,12 +214,14 @@ function UsageStat({
   limit,
   unlimited,
   color,
+  fmt = formatTokens,
 }: {
   label: string;
   used: number;
   limit: number;
   unlimited: boolean;
   color: string;
+  fmt?: (n: number) => string;
 }) {
   const pct = getPct(used, limit);
   return (
@@ -244,8 +244,8 @@ function UsageStat({
             color: "var(--text)",
           }}
         >
-          {formatTokens(used)}
-          {!unlimited && ` / ${formatTokens(limit)}`}
+          {fmt(used)}
+          {!unlimited && ` / ${fmt(limit)}`}
         </span>
         {unlimited && (
           <span
@@ -436,33 +436,18 @@ function UserEditForm({
                   disabled={limitsDisabled}
                 />
               </div>
-              <div>
-                <label className="label">Rating limit</label>
-                <input
-                  type="number"
-                  value={form.rating_limit}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      rating_limit: e.target.value === "" ? "" : parseInt(e.target.value, 10),
-                    })
-                  }
-                  onBlur={() => form.rating_limit === "" && setForm({ ...form, rating_limit: 0 })}
-                  className="input"
-                  disabled={limitsDisabled}
-                />
-              </div>
             </>
           )}
           <div>
-            <label className="label">Daily token cap</label>
+            <label className="label">Free credits per day</label>
             <input
               type="number"
-              value={form.daily_token_limit}
+              value={form.daily_token_limit === "" ? "" : Math.round(form.daily_token_limit / 1000)}
               onChange={(e) =>
                 setForm({
                   ...form,
-                  daily_token_limit: e.target.value === "" ? "" : parseInt(e.target.value, 10),
+                  daily_token_limit:
+                    e.target.value === "" ? "" : parseInt(e.target.value, 10) * 1000,
                 })
               }
               onBlur={() =>
@@ -474,14 +459,17 @@ function UserEditForm({
             />
           </div>
           <div>
-            <label className="label">Monthly token cap</label>
+            <label className="label">Free credits per month</label>
             <input
               type="number"
-              value={form.monthly_token_limit}
+              value={
+                form.monthly_token_limit === "" ? "" : Math.round(form.monthly_token_limit / 1000)
+              }
               onChange={(e) =>
                 setForm({
                   ...form,
-                  monthly_token_limit: e.target.value === "" ? "" : parseInt(e.target.value, 10),
+                  monthly_token_limit:
+                    e.target.value === "" ? "" : parseInt(e.target.value, 10) * 1000,
                 })
               }
               onBlur={() =>
@@ -501,6 +489,143 @@ function UserEditForm({
         </button>
         <button type="button" onClick={onCancel} className="btn btn-ghost">
           Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const credits = (tokens: number) => Math.floor(tokens / 1000).toLocaleString();
+
+/** Searches (their own limit) and AI credits. Ratings, chat and CVs all draw on credits. */
+function UserUsageStats({ user, isFull }: { user: AdminUser; isFull: boolean }) {
+  return (
+    <>
+      <UsageStat
+        label="Searches today"
+        used={user.searches_used}
+        limit={user.search_limit}
+        unlimited={isFull}
+        color="var(--success)"
+      />
+      <UsageStat
+        label="AI credits today"
+        used={user.daily_tokens_used ?? user.ai_usage?.today?.total_tokens ?? 0}
+        limit={user.daily_token_limit ?? DEFAULT_DAILY_TOKEN_LIMIT}
+        unlimited={isFull || isUnlimitedTokenCap(user.daily_token_limit)}
+        color="var(--accent)"
+        fmt={(n) => credits(n)}
+      />
+      <div className="admin-stat-box">
+        <div
+          style={{
+            fontSize: "var(--text-xs)",
+            color: "var(--text-muted)",
+            marginBottom: "var(--space-1)",
+          }}
+        >
+          Recharged credits
+        </div>
+        <span style={{ fontFamily: "monospace", fontWeight: 600 }}>
+          {(user.topup_credits_remaining ?? 0).toLocaleString()}
+        </span>
+      </div>
+    </>
+  );
+}
+
+/** "Recharged: 120 credits (lifetime)" or null when there is no balance. */
+function topupLabel(u: AdminUser): string | null {
+  const left = u.topup_credits_remaining ?? 0;
+  if (left <= 0) return null;
+  const until = u.topup_expires_at
+    ? `until ${new Date(u.topup_expires_at).toLocaleDateString()}`
+    : "lifetime";
+  return `Recharged: ${left.toLocaleString()} credits (${until})`;
+}
+
+function RechargeBox({
+  user,
+  basePath,
+  onChanged,
+}: {
+  user: AdminUser;
+  basePath: string;
+  onChanged: () => void;
+}) {
+  const [credits, setCredits] = useState<number | "">("");
+  const [months, setMonths] = useState<string>("");
+  const [paid, setPaid] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+  const left = user.topup_credits_remaining ?? 0;
+  const exp = user.topup_expires_at;
+  const add = async () => {
+    if (!credits || credits <= 0) return;
+    setBusy(true);
+    try {
+      await adminApi.addCredits(basePath, user.id, {
+        credits,
+        months: months ? parseInt(months, 10) : null,
+        paid_usd: paid === "" ? null : Number(paid),
+      });
+      toast.success(`Added ${credits} credits`);
+      setCredits("");
+      setPaid("");
+      onChanged();
+    } catch {
+      toast.error("Could not add credits");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card" style={{ padding: "var(--space-4)", marginTop: "var(--space-3)" }}>
+      <p className="label" style={{ marginBottom: "var(--space-2)" }}>
+        Recharge credits
+      </p>
+      <p style={{ margin: "0 0 var(--space-3)", fontSize: "var(--text-sm)" }}>
+        Balance: <strong>{left.toLocaleString()} credits</strong>
+        {left > 0
+          ? exp
+            ? `, valid until ${new Date(exp).toLocaleDateString()}`
+            : ", lifetime"
+          : ""}
+        . Spent only after the free daily allowance runs out. 1 credit = 1,000 tokens.
+      </p>
+      <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+        <input
+          type="number"
+          min={1}
+          className="input"
+          style={{ maxWidth: 140 }}
+          placeholder="Credits"
+          value={credits}
+          onChange={(e) => setCredits(e.target.value === "" ? "" : parseInt(e.target.value, 10))}
+        />
+        <select
+          className="input"
+          style={{ maxWidth: 180 }}
+          value={months}
+          onChange={(e) => setMonths(e.target.value)}
+        >
+          <option value="">Lifetime</option>
+          <option value="1">Valid 1 month</option>
+          <option value="3">Valid 3 months</option>
+          <option value="12">Valid 12 months</option>
+        </select>
+        <input
+          type="number"
+          min={0}
+          step="0.01"
+          className="input"
+          style={{ maxWidth: 160 }}
+          placeholder="Paid, USD (blank = gift)"
+          aria-label="Amount the user paid in USD"
+          value={paid}
+          onChange={(e) => setPaid(e.target.value)}
+        />
+        <button type="button" className="btn btn-primary" disabled={busy || !credits} onClick={add}>
+          Add credits
         </button>
       </div>
     </div>
@@ -534,6 +659,9 @@ function AdminUserCard({ user, onOpen }: { user: AdminUser; onOpen: () => void }
           gap: "var(--space-3)",
         }}
       >
+        <span className="ops-avatar" style={{ width: 38, height: 38 }} aria-hidden="true">
+          {(user.name || user.email || "?").slice(0, 1).toUpperCase()}
+        </span>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div
             style={{
@@ -576,27 +704,7 @@ function AdminUserCard({ user, onOpen }: { user: AdminUser; onOpen: () => void }
       </div>
 
       <div className="admin-stat-row">
-        <UsageStat
-          label="Searches"
-          used={user.searches_used}
-          limit={user.search_limit}
-          unlimited={isFull}
-          color="var(--success)"
-        />
-        <UsageStat
-          label="Ratings"
-          used={user.ratings_used}
-          limit={user.rating_limit}
-          unlimited={isFull}
-          color="var(--warning)"
-        />
-        <UsageStat
-          label="AI tokens (today)"
-          used={user.daily_tokens_used ?? user.ai_usage?.today?.total_tokens ?? 0}
-          limit={user.daily_token_limit ?? DEFAULT_DAILY_TOKEN_LIMIT}
-          unlimited={isFull || isUnlimitedTokenCap(user.daily_token_limit)}
-          color="var(--accent)"
-        />
+        <UserUsageStats user={user} isFull={isFull} />
       </div>
 
       <div
@@ -608,6 +716,9 @@ function AdminUserCard({ user, onOpen }: { user: AdminUser; onOpen: () => void }
       >
         Last active: {formatRelativeTime(user.last_active_at)}
         {inactive && " · idle"}
+        {topupLabel(user) && (
+          <div style={{ color: "var(--success)", fontWeight: 600 }}>{topupLabel(user)}</div>
+        )}
       </div>
 
       {user.admin_notes && (
@@ -948,27 +1059,7 @@ function UserDetailModal({
           Usage
         </p>
         <div className="admin-stat-row" style={{ marginBottom: "var(--space-5)", marginTop: 0 }}>
-          <UsageStat
-            label="Searches"
-            used={user.searches_used}
-            limit={user.search_limit}
-            unlimited={isFull}
-            color="var(--success)"
-          />
-          <UsageStat
-            label="Ratings"
-            used={user.ratings_used}
-            limit={user.rating_limit}
-            unlimited={isFull}
-            color="var(--warning)"
-          />
-          <UsageStat
-            label="AI tokens (today)"
-            used={user.daily_tokens_used ?? user.ai_usage?.today?.total_tokens ?? 0}
-            limit={user.daily_token_limit ?? DEFAULT_DAILY_TOKEN_LIMIT}
-            unlimited={isFull || isUnlimitedTokenCap(user.daily_token_limit)}
-            color="var(--accent)"
-          />
+          <UserUsageStats user={user} isFull={isFull} />
         </div>
 
         {user.ai_usage && (
@@ -1036,6 +1127,8 @@ function UserDetailModal({
             </button>
           )}
         </div>
+
+        <RechargeBox user={user} basePath={basePath} onChanged={onChanged} />
 
         {editingAccess ? (
           <UserEditForm
@@ -1422,6 +1515,53 @@ function ForceRerateAllPanel() {
   );
 }
 
+function ProviderFields(props: {
+  summary: string;
+  providers: AiProviderStatus[];
+  initial: (p: AiProviderStatus) => string;
+  save: (p: AiProviderStatus, value: string) => Promise<unknown>;
+  input: React.InputHTMLAttributes<HTMLInputElement>;
+  help?: string;
+  onSaved: () => void;
+}) {
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const save = async (p: AiProviderStatus) => {
+    try {
+      await props.save(p, draft[p.provider]);
+      toast.success("Saved");
+      setDraft(({ [p.provider]: _gone, ...rest }) => rest);
+      props.onSaved();
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || "Could not save");
+    }
+  };
+  return (
+    <details className="mdl-notes">
+      <summary>{props.summary}</summary>
+      {props.providers.map((p) => (
+        <div key={p.provider} className="mdl-note-row">
+          <span>{p.provider}</span>
+          <input
+            className="input"
+            {...props.input}
+            value={draft[p.provider] ?? props.initial(p)}
+            onChange={(e) => setDraft((d) => ({ ...d, [p.provider]: e.target.value }))}
+          />
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={draft[p.provider] === undefined}
+            onClick={() => save(p)}
+          >
+            Save
+          </button>
+        </div>
+      ))}
+      {props.help && <p className="ops-sub">{props.help}</p>}
+    </details>
+  );
+}
+
 function AiModelsPanel({
   basePath,
   ratingModels,
@@ -1444,21 +1584,65 @@ function AiModelsPanel({
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
   const [label, setLabel] = useState("");
-  const [costMultiplier, setCostMultiplier] = useState("1.0");
   const [saving, setSaving] = useState(false);
 
-  const models =
-    purpose === "rating"
-      ? ratingModels
-      : purpose === "apply_pack"
-        ? applyPackModels
-        : cvParsingModels;
-  const onChanged =
-    purpose === "rating"
-      ? onRatingChanged
-      : purpose === "apply_pack"
-        ? onApplyPackChanged
-        : onCvParsingChanged;
+  const [models, setModels] = useState<AiModelCatalogEntry[]>([]);
+  const [providers, setProviders] = useState<AiProviderStatus[]>([]);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [editProvider, setEditProvider] = useState("");
+  const [editModel, setEditModel] = useState("");
+  const [editLabel, setEditLabel] = useState("");
+  const reload = async () => {
+    try {
+      setModels((await adminApi.listAiModels(basePath, purpose)).models || []);
+      setProviders((await adminApi.listAiProviders(basePath)).providers || []);
+    } catch {
+      /* non-fatal */
+    }
+  };
+  useEffect(() => {
+    if (open) reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, purpose, basePath]);
+  const onChanged = () => {
+    reload();
+    if (purpose === "rating") onRatingChanged();
+    else if (purpose === "apply_pack") onApplyPackChanged();
+    else if (purpose === "cv_parsing") onCvParsingChanged();
+  };
+  const apiError = (e: any, fallback: string) => toast.error(e?.response?.data?.detail || fallback);
+
+  const toggleProvider = async (p: AiProviderStatus) => {
+    try {
+      await adminApi.setAiProvider(basePath, p.provider, !p.enabled);
+      reload();
+    } catch (e: any) {
+      apiError(e, "Could not change the provider");
+    }
+  };
+  const saveEdit = async (m: AiModelCatalogEntry) => {
+    try {
+      await adminApi.updateAiModelEntry(basePath, m.id, {
+        provider: editProvider,
+        model: editModel,
+        label: editLabel,
+      });
+      toast.success("Saved");
+      setEditId(null);
+      onChanged();
+    } catch (e: any) {
+      apiError(e, "Could not save");
+    }
+  };
+  const setAsBackup = async (m: AiModelCatalogEntry) => {
+    try {
+      await adminApi.updateAiModelEntry(basePath, m.id, { is_backup: true });
+      toast.success(`${m.label} is now the backup`);
+      onChanged();
+    } catch (e: any) {
+      apiError(e, "Could not set backup");
+    }
+  };
 
   const handleAdd = async () => {
     if (!provider.trim() || !model.trim()) return toast.error("Provider and model are required");
@@ -1469,18 +1653,30 @@ function AiModelsPanel({
         model: model.trim(),
         label: label.trim(),
         purpose,
-        cost_multiplier: parseFloat(costMultiplier) || 1.0,
       });
-      toast.success("Model added");
+      toast.success("Model tested and added");
       setProvider("");
       setModel("");
       setLabel("");
-      setCostMultiplier("1.0");
       onChanged();
     } catch (e: any) {
       toast.error(e?.response?.data?.detail || "Failed to add model");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testOut, setTestOut] = useState<{ label: string; r: any } | null>(null);
+  const testModel = async (m: AiModelCatalogEntry) => {
+    setTestingId(m.id);
+    try {
+      const r = await adminApi.testAiModel(basePath, { provider: m.provider, model: m.model });
+      setTestOut({ label: m.label || m.model, r });
+    } catch {
+      toast.error("Could not run the test");
+    } finally {
+      setTestingId(null);
     }
   };
 
@@ -1498,8 +1694,8 @@ function AiModelsPanel({
       await adminApi.updateAiModelEntry(basePath, m.id, { is_default: true });
       toast.success(`${m.label} is now the app default`);
       onChanged();
-    } catch {
-      toast.error("Failed to set default");
+    } catch (e: any) {
+      apiError(e, "Failed to set default");
     }
   };
 
@@ -1564,7 +1760,7 @@ function AiModelsPanel({
       {open && (
         <div style={{ borderTop: "1px solid var(--border)", padding: "20px" }}>
           <div style={{ display: "flex", gap: "var(--space-2)", marginBottom: "var(--space-4)" }}>
-            {(["rating", "apply_pack", "cv_parsing"] as ModelPurpose[]).map((p) => (
+            {(["rating", "job_chat", "apply_pack", "cv_parsing"] as ModelPurpose[]).map((p) => (
               <button
                 key={p}
                 type="button"
@@ -1578,139 +1774,282 @@ function AiModelsPanel({
                   fontWeight: purpose === p ? 600 : 400,
                 }}
               >
-                {p === "rating" ? "Rating" : p === "apply_pack" ? "Apply pack / CV" : "CV parsing"}
+                {p === "rating"
+                  ? "Rating"
+                  : p === "job_chat"
+                    ? "Job chat"
+                    : p === "apply_pack"
+                      ? "Apply pack / CV"
+                      : "CV parsing"}
               </button>
             ))}
           </div>
-          <div style={{ overflowX: "auto", marginBottom: "var(--space-5)" }}>
-            <table
-              style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)" }}
-            >
-              <thead>
-                <tr style={{ textAlign: "left", color: "var(--text-muted)" }}>
-                  <th style={{ padding: "6px 8px" }}>Provider</th>
-                  <th style={{ padding: "6px 8px" }}>Model</th>
-                  <th style={{ padding: "6px 8px" }}>Label</th>
-                  <th style={{ padding: "6px 8px" }}>Quota cost</th>
-                  <th style={{ padding: "6px 8px" }}>Default</th>
-                  <th style={{ padding: "6px 8px" }}>Active</th>
-                  <th style={{ padding: "6px 8px" }}></th>
-                </tr>
-              </thead>
-              <tbody>
-                {models.map((m) => (
-                  <tr key={m.id} style={{ borderTop: "1px solid var(--border)" }}>
-                    <td style={{ padding: "6px 8px" }}>{m.provider}</td>
-                    <td style={{ padding: "6px 8px", fontFamily: "monospace" }}>{m.model}</td>
-                    <td style={{ padding: "6px 8px" }}>{m.label}</td>
-                    <td style={{ padding: "6px 8px" }}>{m.cost_multiplier}x</td>
-                    <td style={{ padding: "6px 8px" }}>
-                      {m.is_default ? (
-                        <span style={{ color: "var(--accent)", fontWeight: 600 }}>Default</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setAsDefault(m)}
-                          className="btn btn-ghost"
-                          style={{ fontSize: "var(--text-xs)", padding: "4px 8px" }}
-                        >
-                          Set default
-                        </button>
-                      )}
-                    </td>
-                    <td style={{ padding: "6px 8px" }}>
+          <div className="mdl-providers">
+            <span className="ops-label">Providers (keys stay in .env)</span>
+            <div className="mdl-prov-row">
+              {providers.map((p) => (
+                <button
+                  key={p.provider}
+                  type="button"
+                  disabled={!p.has_key}
+                  onClick={() => toggleProvider(p)}
+                  className={`mdl-prov${!p.has_key ? " is-nokey" : p.enabled ? " is-on" : " is-off"}`}
+                  title={
+                    !p.has_key
+                      ? "No key in .env"
+                      : p.enabled
+                        ? "Click to switch off"
+                        : "Click to switch on"
+                  }
+                >
+                  <span className="ops-dot" aria-hidden="true" />
+                  {p.provider}
+                  <small>{!p.has_key ? "no key" : p.enabled ? "on" : "off"}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+          <ProviderFields
+            summary="Data note shown to users next to each provider's models"
+            providers={providers}
+            initial={(p) => p.note ?? ""}
+            save={(p, v) => adminApi.setAiProviderNote(basePath, p.provider, v)}
+            input={{ maxLength: 160, placeholder: "No note" }}
+            onSaved={reload}
+          />
+          <ProviderFields
+            summary="Slow down calls to a provider (for plans with a requests-per-second cap)"
+            providers={providers}
+            initial={(p) => String(p.min_interval_ms ?? 0)}
+            save={(p, v) => adminApi.setAiProviderThrottle(basePath, p.provider, Number(v || 0))}
+            input={{ type: "number", min: 0, max: 10000, step: 100, placeholder: "0 = off" }}
+            help="Minimum milliseconds between calls. 1100 fits a 1 request per second plan. A provider's 'wait N seconds' reply is always honored, up to 30 s."
+            onSaved={reload}
+          />
+          <div className="mdl-list">
+            {models.length === 0 && <div className="ops-empty">No models yet. Add one below.</div>}
+            {models.map((m) => (
+              <div key={m.id} className={`mdl-card${m.active ? "" : " is-off"}`}>
+                <div className="mdl-main">
+                  {editId === m.id ? (
+                    <div className="mdl-edit">
+                      <select
+                        className="input"
+                        value={editProvider}
+                        onChange={(e) => setEditProvider(e.target.value)}
+                        aria-label="Provider"
+                      >
+                        {["ollama", "openai", "xai", "anthropic", "mistral", "deepseek"].map(
+                          (p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                      <input
+                        className="input"
+                        value={editModel}
+                        onChange={(e) => setEditModel(e.target.value)}
+                        aria-label="Model id"
+                      />
+                      <input
+                        className="input"
+                        value={editLabel}
+                        onChange={(e) => setEditLabel(e.target.value)}
+                        aria-label="Label"
+                      />
+                      <button type="button" className="btn btn-primary" onClick={() => saveEdit(m)}>
+                        Save
+                      </button>
                       <button
                         type="button"
-                        onClick={() => toggleActive(m)}
                         className="btn btn-ghost"
-                        style={{ fontSize: "var(--text-xs)", padding: "4px 8px" }}
+                        onClick={() => setEditId(null)}
                       >
-                        {m.active ? "Active" : "Disabled"}
+                        Cancel
                       </button>
-                    </td>
-                    <td style={{ padding: "6px 8px" }}>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="mdl-title">
+                        <span
+                          className={`ops-dot ${m.active ? "" : "is-off"}`}
+                          aria-hidden="true"
+                        />
+                        <strong>{m.label || m.model}</strong>
+                        <span className="ops-chip">{m.provider}</span>
+                        {m.is_default && <span className="ops-chip k-feature">Default</span>}
+                        {m.is_backup && <span className="ops-chip k-downtime">Backup</span>}
+                        {!m.active && <span className="ops-chip">Disabled</span>}
+                      </div>
+                      <div className="mdl-sub">
+                        <code>{m.model}</code>
+                        <span className={m.price?.priced ? "" : "mdl-noprice"}>
+                          {m.price?.priced
+                            ? `$${Number((m.price.input_per_m ?? 0).toFixed(4))} in / $${Number((m.price.output_per_m ?? 0).toFixed(4))} out per 1M tokens`
+                            : "No price set. Cannot be the default."}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+                {editId !== m.id && (
+                  <div className="mdl-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => testModel(m)}
+                      disabled={testingId === m.id}
+                    >
+                      {testingId === m.id ? "Testing..." : "Test"}
+                    </button>
+                    {!m.is_default && (
                       <button
                         type="button"
-                        onClick={() => handleDelete(m)}
                         className="btn btn-ghost"
-                        style={{
-                          fontSize: "var(--text-xs)",
-                          padding: "4px 8px",
-                          color: "var(--danger)",
-                        }}
+                        onClick={() => setAsDefault(m)}
                       >
-                        <Trash2 size={13} />
+                        Make default
                       </button>
-                    </td>
-                  </tr>
-                ))}
-                {models.length === 0 && (
-                  <tr>
-                    <td colSpan={7} style={{ padding: "10px 8px", color: "var(--text-muted)" }}>
-                      No models yet.
-                    </td>
-                  </tr>
+                    )}
+                    {!m.is_default && !m.is_backup && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => setAsBackup(m)}
+                      >
+                        Make backup
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-ghost" onClick={() => toggleActive(m)}>
+                      {m.active ? "Disable" : "Enable"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => {
+                        setEditId(m.id);
+                        setEditProvider(m.provider);
+                        setEditModel(m.model);
+                        setEditLabel(m.label);
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ color: "var(--danger)" }}
+                      onClick={() => handleDelete(m)}
+                      aria-label="Delete model"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 )}
-              </tbody>
-            </table>
+              </div>
+            ))}
           </div>
+          {testOut && (
+            <div className="ops-card" style={{ marginBottom: "var(--space-4)" }} role="status">
+              <div className="ops-item-head">
+                <span
+                  className={`ops-dot ${testOut.r.ok ? "" : "is-off"}`}
+                  style={testOut.r.ok ? undefined : { background: "var(--danger)" }}
+                />
+                <strong>
+                  Test: {testOut.label}{" "}
+                  {testOut.r.ok
+                    ? "worked"
+                    : `failed (${String(testOut.r.status || "failed").replace("_", " ")})`}
+                </strong>
+                <span className="ops-head-end">
+                  <button type="button" className="btn btn-ghost" onClick={() => setTestOut(null)}>
+                    Close
+                  </button>
+                </span>
+              </div>
+              <div className="ops-cols" style={{ marginTop: 10, gap: 12 }}>
+                <div>
+                  <span className="ops-label">Sent</span>
+                  <pre className="ops-pre">
+                    {`${testOut.r.sent?.provider}/${testOut.r.sent?.model}\n"${testOut.r.sent?.prompt}"`}
+                  </pre>
+                </div>
+                <div>
+                  <span className="ops-label">
+                    Got back
+                    {testOut.r.received?.ms != null ? ` · ${testOut.r.received.ms} ms` : ""}
+                    {testOut.r.received?.tokens_in != null
+                      ? ` · ${testOut.r.received.tokens_in} in / ${testOut.r.received.tokens_out} out tokens`
+                      : ""}
+                  </span>
+                  <pre className="ops-pre">
+                    {testOut.r.ok
+                      ? testOut.r.received?.text || "(empty answer)"
+                      : testOut.r.received?.error || testOut.r.error}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
 
-          <p className="label" style={{ marginBottom: "var(--space-3)" }}>
-            Add a model
-          </p>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
-              gap: "var(--space-3)",
-              marginBottom: "var(--space-3)",
-            }}
-          >
-            <select
-              className="input"
-              value={provider}
-              onChange={(e) => setProvider(e.target.value)}
-            >
-              <option value="">Provider</option>
-              <option value="ollama">ollama</option>
-              <option value="openai">openai</option>
-              <option value="xai">xai (Grok)</option>
-              <option value="anthropic">anthropic (Claude)</option>
-              <option value="mistral">mistral</option>
-              <option value="deepseek">deepseek</option>
-            </select>
-            <input
-              className="input"
-              placeholder="Model id"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-            />
-            <input
-              className="input"
-              placeholder="Label shown to users"
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-            />
-            <input
-              className="input"
-              type="number"
-              step="0.1"
-              min="0.1"
-              placeholder="Quota cost multiplier"
-              value={costMultiplier}
-              onChange={(e) => setCostMultiplier(e.target.value)}
-            />
+          <div className="ops-card" style={{ marginTop: 6 }}>
+            <h3>Add a model</h3>
+            <p className="ops-sub">
+              It is tested with one tiny call first. Set its price in AI billing before making it
+              the default.
+            </p>
+            <div className="ops-field-row">
+              <label className="ops-field">
+                <span>Provider</span>
+                <select
+                  className="input"
+                  value={provider}
+                  onChange={(e) => setProvider(e.target.value)}
+                >
+                  <option value="">Pick one</option>
+                  <option value="ollama">ollama</option>
+                  <option value="openai">openai</option>
+                  <option value="xai">xai (Grok)</option>
+                  <option value="anthropic">anthropic (Claude)</option>
+                  <option value="mistral">mistral</option>
+                  <option value="deepseek">deepseek</option>
+                </select>
+              </label>
+              <label className="ops-field">
+                <span>Model id</span>
+                <input
+                  className="input"
+                  placeholder="gpt-5.4-nano"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                />
+              </label>
+              <label className="ops-field">
+                <span>Label shown to users</span>
+                <input
+                  className="input"
+                  placeholder="Fast and cheap"
+                  value={label}
+                  onChange={(e) => setLabel(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="ops-actions">
+              <button
+                type="button"
+                onClick={handleAdd}
+                disabled={saving || !provider || !model.trim()}
+                className="btn btn-primary"
+                style={{ gap: "var(--space-2)" }}
+              >
+                <Plus size={14} />
+                {saving ? "Testing..." : "Test and add"}
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={handleAdd}
-            disabled={saving}
-            className="btn btn-primary"
-            style={{ gap: "var(--space-2)" }}
-          >
-            <Plus size={14} />
-            Add model
-          </button>
         </div>
       )}
     </div>
@@ -2560,36 +2899,28 @@ export function AdminPage() {
                     borderBottom: "1px solid var(--border)",
                   }}
                 >
-                  {[
-                    "User",
-                    "Status",
-                    "Last active",
-                    "Searches",
-                    "Ratings",
-                    "AI (month)",
-                    "Notes",
-                    "",
-                  ].map((col) => (
-                    <th
-                      key={col}
-                      style={{
-                        textAlign: "left",
-                        padding: "12px 16px",
-                        fontWeight: 600,
-                        color: "var(--text-secondary)",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {col}
-                    </th>
-                  ))}
+                  {["User", "Status", "Last active", "Searches", "AI credits", "Notes", ""].map(
+                    (col) => (
+                      <th
+                        key={col}
+                        style={{
+                          textAlign: "left",
+                          padding: "12px 16px",
+                          fontWeight: 600,
+                          color: "var(--text-secondary)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {col}
+                      </th>
+                    ),
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {filteredUsers.map((u) => {
                   const isFull = isUserFullAccess(u);
                   const searchPct = getPct(u.searches_used, u.search_limit);
-                  const ratingPct = getPct(u.ratings_used, u.rating_limit);
                   const inactive = isInactive24h(u.last_active_at);
 
                   return (
@@ -2645,27 +2976,6 @@ export function AdminPage() {
                         </div>
                         {!isFull && <ProgressBar pct={searchPct} color="var(--success)" />}
                       </td>
-                      <td style={{ padding: "14px 16px", minWidth: 120 }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "var(--space-1)",
-                            fontFamily: "monospace",
-                            fontWeight: 600,
-                          }}
-                        >
-                          {u.ratings_used}
-                          {isFull ? (
-                            <UnlimitedBadge />
-                          ) : (
-                            <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
-                              / {u.rating_limit}
-                            </span>
-                          )}
-                        </div>
-                        {!isFull && <ProgressBar pct={ratingPct} color="var(--warning)" />}
-                      </td>
                       <td style={{ padding: "14px 16px", minWidth: 130 }}>
                         <div
                           style={{
@@ -2677,13 +2987,13 @@ export function AdminPage() {
                             fontSize: "var(--text-xs)",
                           }}
                         >
-                          {formatTokens(u.daily_tokens_used ?? u.ai_usage?.today?.total_tokens)}{" "}
+                          {credits(u.daily_tokens_used ?? u.ai_usage?.today?.total_tokens ?? 0)}{" "}
                           today
                           {isFull || isUnlimitedTokenCap(u.daily_token_limit) ? (
                             <UnlimitedBadge />
                           ) : (
                             <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
-                              / {formatTokenCap(u.daily_token_limit)}
+                              / {credits(u.daily_token_limit ?? 0)}
                             </span>
                           )}
                         </div>
@@ -2694,10 +3004,22 @@ export function AdminPage() {
                             marginTop: 2,
                           }}
                         >
-                          {formatTokens(u.ai_usage?.this_month?.total_tokens)} this month
+                          {credits(u.ai_usage?.this_month?.total_tokens ?? 0)} this month
                           {u.ai_usage?.cost_estimation_enabled &&
                             ` · ${formatUsd(u.ai_usage?.this_month?.estimated_cost_usd, true)}`}
                         </div>
+                        {topupLabel(u) && (
+                          <div
+                            style={{
+                              fontSize: "var(--text-xs)",
+                              color: "var(--success)",
+                              fontWeight: 600,
+                              marginTop: 2,
+                            }}
+                          >
+                            {topupLabel(u)}
+                          </div>
+                        )}
                       </td>
                       <td
                         style={{

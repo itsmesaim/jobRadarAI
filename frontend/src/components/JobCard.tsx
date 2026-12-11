@@ -8,7 +8,10 @@ import { HideReasonModal, type HideReason } from "./HideReasonModal";
 import { jobsApi } from "../api/index";
 import type { Job, JobStatus, Props } from "../types";
 import { timeAgo } from "../utils/time";
+import { closingBadge } from "../utils/closing";
+import { StillOpenButton } from "./StillOpenButton";
 import { safeHttpUrl, sourceLabel } from "../utils/jobLabels";
+import { APP_NAME } from "../config";
 
 function fullDate(dateStr?: string): string {
   if (!dateStr) return "";
@@ -88,7 +91,29 @@ function cleanTitle(job: Job): string {
   return job.title;
 }
 
-export function JobCard({ job, onStatusChange, onHidden }: Props) {
+/** Canvas-style fit bar: one green segment per strength, one amber per gap. */
+export function FitSegments({ job, size = "sm" }: { job: Job; size?: "sm" | "lg" }) {
+  const met = Math.min(job.matched_strengths?.length ?? 0, 8);
+  const gaps = Math.min(job.gaps?.length ?? 0, 8 - met);
+  if (met + gaps === 0) return null;
+  return (
+    <span className={`fit-segs fit-segs--${size}`} aria-hidden="true">
+      {Array.from({ length: met + gaps }, (_, i) => (
+        <span key={i} className={i < met ? "is-met" : "is-gap"} />
+      ))}
+    </span>
+  );
+}
+
+/** First sentence of the verdict, short enough for one list line. */
+export function shortWhy(verdict?: string): string {
+  const v = (verdict || "").trim();
+  if (!v || v.startsWith("__")) return "";
+  const first = v.split(/(?<=[.!?])\s/)[0];
+  return first.length > 160 ? first.slice(0, 157).trimEnd() + "..." : first;
+}
+
+export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { variant?: "row" }) {
   const navigate = useNavigate();
   const [showRejectPrompt, setShowRejectPrompt] = useState(false);
   const [showHidePrompt, setShowHidePrompt] = useState(false);
@@ -101,11 +126,12 @@ export function JobCard({ job, onStatusChange, onHidden }: Props) {
   // @ts-ignore
   const location = job.location as string | undefined;
   // Prefer the source's real posting date; fall back to when we pulled it.
+  const closing = closingBadge(job.closes_at, job.listing_closed);
   const postedTime = timeAgo(job.posted_at_actual || job.crawled_at);
   const postedLabel = job.posted_at_actual ? "Posted" : "Pulled";
   const timeTooltip = [
     job.posted_at_actual && `Posted: ${fullDate(job.posted_at_actual)}`,
-    job.crawled_at && `Pulled by JobRadar: ${fullDate(job.crawled_at)}`,
+    job.crawled_at && `Pulled by ${APP_NAME}: ${fullDate(job.crawled_at)}`,
     job.rated_at && `Rated: ${fullDate(job.rated_at)}`,
   ]
     .filter(Boolean)
@@ -119,7 +145,7 @@ export function JobCard({ job, onStatusChange, onHidden }: Props) {
       onStatusChange?.();
       if (status === "REJECTED") {
         const quote = REJECTION_QUOTES[Math.floor(Math.random() * REJECTION_QUOTES.length)];
-        toast(quote, { icon: "💪", duration: 4500 });
+        toast(quote, { duration: 4500 });
         setShowRejectPrompt(true);
       } else if (status === "OFFER") {
         toast.success("Congrats on the offer! 🎉", { duration: 4000 });
@@ -151,6 +177,113 @@ export function JobCard({ job, onStatusChange, onHidden }: Props) {
     : isGoodScore
       ? "var(--warning)"
       : "transparent";
+
+  const prompts = (
+    <>
+      {showRejectPrompt && (
+        <RejectReasonModal
+          jobTitle={title}
+          onSubmit={async (reason) => {
+            setShowRejectPrompt(false);
+            if (reason) {
+              try {
+                await jobsApi.updateStatus(job.id, "REJECTED", reason);
+              } catch {
+                // Optional note, not worth surfacing an error for.
+              }
+            }
+          }}
+        />
+      )}
+
+      {showHidePrompt && (
+        <HideReasonModal
+          jobTitle={title}
+          onSubmit={(reason) => {
+            setShowHidePrompt(false);
+            handleHide(reason);
+          }}
+        />
+      )}
+    </>
+  );
+
+  if (variant === "row") {
+    const where = [company, location, postedTime && `${postedLabel.toLowerCase()} ${postedTime}`]
+      .filter(Boolean)
+      .join(", ");
+    const why = isUnrated ? "Not scored yet." : shortWhy(job.verdict);
+    const saved = currentStatus === "SAVED";
+    return (
+      <>
+        <li className="dn-row" onClick={openChat}>
+          <div
+            className="dn-row-score"
+            role="img"
+            aria-label={
+              job.score != null
+                ? `Fit ${job.score} out of 10`
+                : isRating
+                  ? "Scoring now"
+                  : "Not scored yet"
+            }
+          >
+            {job.score != null ? (
+              <>
+                <span className="dn-row-num">
+                  {job.score}
+                  <small> /10</small>
+                </span>
+                <FitSegments job={job} />
+              </>
+            ) : (
+              <span className="dn-row-unscored">{isRating ? "Scoring..." : "New"}</span>
+            )}
+          </div>
+          <div className="dn-row-body">
+            <a
+              href={`/jobs/${job.id}`}
+              className="dn-row-title"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openChat();
+              }}
+            >
+              {title}
+            </a>
+            {where && <p className="dn-row-where">{where}</p>}
+            {why && <p className="dn-row-why">{why}</p>}
+          </div>
+          <div className="dn-row-actions">
+            <button
+              type="button"
+              className="dn-btn"
+              aria-pressed={saved}
+              aria-label={`${saved ? "Unsave" : "Save"} ${title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleStatus(saved ? "NEW" : "SAVED");
+              }}
+            >
+              {saved ? "Saved" : "Save"}
+            </button>
+            <button
+              type="button"
+              className="dn-link"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowHidePrompt(true);
+              }}
+            >
+              Not for me
+            </button>
+          </div>
+        </li>
+        {prompts}
+      </>
+    );
+  }
 
   return (
     <>
@@ -196,7 +329,7 @@ export function JobCard({ job, onStatusChange, onHidden }: Props) {
                 <span
                   style={{
                     fontSize: "var(--text-xs)",
-                    fontWeight: 700,
+                    fontWeight: 600,
                     color: "var(--success)",
                     letterSpacing: "0.03em",
                   }}
@@ -263,6 +396,35 @@ export function JobCard({ job, onStatusChange, onHidden }: Props) {
                   CV on the way
                 </span>
               )}
+              {closing && (
+                <span
+                  className="badge"
+                  style={{
+                    background:
+                      closing.tone === "danger"
+                        ? "var(--danger-bg)"
+                        : closing.tone === "warning"
+                          ? "var(--warning-bg)"
+                          : "transparent",
+                    color:
+                      closing.tone === "danger"
+                        ? "var(--danger)"
+                        : closing.tone === "warning"
+                          ? "var(--warning)"
+                          : "var(--text-muted)",
+                    border: `1px solid ${
+                      closing.tone === "danger"
+                        ? "var(--danger-border)"
+                        : closing.tone === "warning"
+                          ? "var(--warning-border)"
+                          : "var(--border)"
+                    }`,
+                  }}
+                >
+                  {closing.label}
+                </span>
+              )}
+              <StillOpenButton job={job} />
               {job.auto_reject && (
                 <span
                   className="badge"
@@ -398,7 +560,9 @@ export function JobCard({ job, onStatusChange, onHidden }: Props) {
             </p>
           ) : (
             <p style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", margin: 0 }}>
-              {isUnrated ? "Not rated yet, run Search to rate" : ""}
+              {isUnrated
+                ? "Not scored yet. Use Score jobs at the top, or open it to score it."
+                : ""}
             </p>
           )}
           {!isUnrated && !isRating && (job.matched_strengths.length > 0 || job.gaps.length > 0) && (
@@ -484,31 +648,7 @@ export function JobCard({ job, onStatusChange, onHidden }: Props) {
         </div>
       </div>
 
-      {showRejectPrompt && (
-        <RejectReasonModal
-          jobTitle={title}
-          onSubmit={async (reason) => {
-            setShowRejectPrompt(false);
-            if (reason) {
-              try {
-                await jobsApi.updateStatus(job.id, "REJECTED", reason);
-              } catch {
-                // Optional note, not worth surfacing an error for.
-              }
-            }
-          }}
-        />
-      )}
-
-      {showHidePrompt && (
-        <HideReasonModal
-          jobTitle={title}
-          onSubmit={(reason) => {
-            setShowHidePrompt(false);
-            handleHide(reason);
-          }}
-        />
-      )}
+      {prompts}
     </>
   );
 }

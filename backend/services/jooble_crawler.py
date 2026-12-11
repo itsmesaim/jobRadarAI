@@ -7,6 +7,7 @@ Docs: https://jooble.org/api/about
 """
 
 import asyncio
+import html
 import re
 from datetime import datetime, timezone, timedelta
 
@@ -16,7 +17,15 @@ from bson import ObjectId
 from config import settings
 from database import get_database
 from services.cv_parser import flatten_skills, search_skills_from_cv
-from services.job_dedup import content_fingerprint, hash_url, job_exists_for_user
+from services import search_cache
+from services import source_errors as se
+from services.job_age import DEAD_LISTING_MARKERS, is_stale
+from services.job_dedup import (
+    content_fingerprint,
+    hash_url,
+    insert_job_if_new,
+    job_exists_for_user,
+)
 
 JOOBLE_BASE = "https://jooble.org/api"
 
@@ -24,19 +33,7 @@ JOOBLE_BASE = "https://jooble.org/api"
 # for the staleness filter below but never as posted_at.
 # Expired postings on most boards redirect (200 OK) to a generic page instead
 # of 404ing, so check the scraped page for that fallback page's phrases.
-_DEAD_LISTING_MARKERS = (
-    "no longer available",
-    "no longer accepting applications",
-    "position has been filled",
-    "job has expired",
-    "posting has expired",
-    "vacancy is closed",
-    "vacancy has closed",
-    "job not found",
-    "page not found",
-    "this job is closed",
-    "this position is closed",
-)
+_DEAD_LISTING_MARKERS = DEAD_LISTING_MARKERS  # shared with the Build CV liveness check
 
 
 def _build_search_terms(user: dict) -> list[str]:
@@ -73,12 +70,29 @@ def _build_search_terms(user: dict) -> list[str]:
 
 
 def _clean_html(text: str) -> str:
-    text = re.sub(r"<[^>]+>", "", text)
-    text = text.replace("&nbsp;", " ").replace("&amp;", "&")
+    # Strip, decode all entities, strip again: Greenhouse sends its content
+    # HTML-escaped ("&lt;p&gt;"), which only becomes real tags after decoding.
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    text = re.sub(r"<[^>]+>", " ", html.unescape(text))
     return re.sub(r"\s+", " ", text).strip()
 
 
-async def crawl_jobs_for_user_jooble(user: dict, max_stored: int | None = None) -> dict:
+def _mentions(term: str, text: str) -> bool:
+    """Whole-word, case-insensitive match: "Go" must not match "good"/"google".
+    A plural s/es is allowed ("API" matches "APIs"); symbols stay literal
+    ("C++", "C#", ".NET", "Node.js")."""
+    term = (term or "").strip().lower()
+    if not term:
+        return False
+    pattern = rf"(?<![a-z0-9]){re.escape(term)}(?:e?s)?(?![a-z0-9])"
+    return re.search(pattern, text.lower()) is not None
+
+
+async def crawl_jobs_for_user_jooble(
+    user: dict,
+    max_stored: int | None = None,
+    cache_max_age: int = search_cache.AUTO_MAX_AGE,
+) -> dict:
     db = get_database()
 
     # always fetch fresh preferences
@@ -104,9 +118,16 @@ async def crawl_jobs_for_user_jooble(user: dict, max_stored: int | None = None) 
     found = 0
     stored = 0
     skipped = 0
+    errors: list[dict] = []
+    dead = False  # quota / rate limit / auth: stop calling this source
+
+    if not settings.jooble_api_key:
+        print("[jooble] SKIPPED - JOOBLE_API_KEY not set in server .env")
+        se.add_error(errors, "jooble", se.MISSING_KEY)
+        return {"found": 0, "stored": 0, "skipped": 0, "errors": errors}
 
     def _at_cap() -> bool:
-        return max_stored is not None and stored >= max_stored
+        return dead or (max_stored is not None and stored >= max_stored)
 
     async with httpx.AsyncClient(timeout=15) as client:
         for term in search_terms:
@@ -116,9 +137,9 @@ async def crawl_jobs_for_user_jooble(user: dict, max_stored: int | None = None) 
                 if _at_cap():
                     break
                 jooble_loc = _jooble_location(raw_location)
-                await asyncio.sleep(1.5)
 
-                try:
+                async def _fetch(term=term, jooble_loc=jooble_loc):
+                    await asyncio.sleep(1.5)
                     resp = await client.post(
                         f"{JOOBLE_BASE}/{settings.jooble_api_key}",
                         json={
@@ -128,9 +149,19 @@ async def crawl_jobs_for_user_jooble(user: dict, max_stored: int | None = None) 
                         },
                     )
                     resp.raise_for_status()
-                    data = resp.json()
+                    return resp.json()
+
+                try:
+                    data = await search_cache.cached_fetch(
+                        "jooble", (term, jooble_loc), _fetch, cache_max_age
+                    )
                 except Exception as e:
                     print(f"[jooble] Error for '{term}' @ '{raw_location}': {e}")
+                    kind = se.classify_exception(e)
+                    se.add_error(errors, "jooble", kind)
+                    dead = kind in se.STOP_KINDS
+                    if dead:
+                        break
                     continue
 
                 # Jooble doesn't sort by date - newest first so the
@@ -184,6 +215,12 @@ async def crawl_jobs_for_user_jooble(user: dict, max_stored: int | None = None) 
                         skipped += 1
                         continue
 
+                    # Jooble's "updated" is an index refresh; the JD text often
+                    # still says "posted 5 weeks ago".
+                    if is_stale({"snippet": snippet, "full_text": full_text}):
+                        skipped += 1
+                        continue
+
                     # Expired listings on most boards redirect (200 OK) to a
                     # generic page instead of 404ing - catch that here so a
                     # dead posting doesn't get stored and shown as live.
@@ -223,13 +260,17 @@ async def crawl_jobs_for_user_jooble(user: dict, max_stored: int | None = None) 
                         "ratings": {},
                     }
 
-                    await db.jobs.insert_one(doc)
+                    if not await insert_job_if_new(
+                        db, doc
+                    ):  # another scraper stored it
+                        skipped += 1
+                        continue
                     stored += 1
                     print(
                         f"[jooble] Stored: {doc['title']} @ {doc['company']} ({raw_location})"
                     )
 
-    return {"found": found, "stored": stored, "skipped": skipped}
+    return {"found": found, "stored": stored, "skipped": skipped, "errors": errors}
 
 
 def _is_relevant_job(
@@ -247,9 +288,9 @@ def _is_relevant_job(
         key_skills = [s for s in all_skills if s not in skip][:5]
 
     if key_skills:
-        matches = sum(1 for sk in key_skills if sk.lower() in text)
+        matches = sum(1 for sk in key_skills if _mentions(sk, text))
         role = user.get("primary_role", "").lower()
-        if matches == 0 and (not role or role.split()[0] not in text):
+        if matches == 0 and (not role or not _mentions(role.split()[0], text)):
             return False
 
     return True
@@ -257,8 +298,14 @@ def _is_relevant_job(
 
 async def _fetch_full_text(client: httpx.AsyncClient, url: str) -> str:
     try:
-        headers = {"User-Agent": "Mozilla/5.0 (compatible; JobRadarBot/1.0)"}
-        r = await client.get(url, headers=headers, follow_redirects=True, timeout=10)
+        headers = {
+            "User-Agent": f"Mozilla/5.0 (compatible; {settings.app_name.replace(' ', '')}Bot/1.0)"
+        }
+        # Listing URLs are third-party: validate every redirect hop (SSRF), the
+        # page text gets stored and shown to the user.
+        from services.url_fetch import get_with_safe_redirects
+
+        r = await get_with_safe_redirects(client, url, headers=headers, timeout=10)
         if r.status_code == 200:
             return _clean_html(r.text[:20000])[:8000]
     except Exception:

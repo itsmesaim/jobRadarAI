@@ -6,6 +6,7 @@ import { Logo } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 import { NotificationBell } from "./NotificationBell";
 import { CvHistoryBell } from "./CvHistoryBell";
+import { APP_NAME } from "../config";
 
 interface Props {
   onHelpClick?: () => void;
@@ -18,15 +19,11 @@ export function Navbar({ onHelpClick }: Props = {}) {
   const { user } = useAuthStore();
   const links = [
     { to: "/", label: "Jobs", icon: LayoutGrid },
-    { to: "/kanban", label: "Track", icon: Kanban },
-    { to: "/settings", label: "Settings", icon: Settings },
+    { to: "/kanban", label: "Applications", icon: Kanban },
+    { to: "/settings", label: "Profile", icon: Settings },
   ];
 
-  const isAdmin = !!user?.isAdmin;
-  const adminBase = user?.adminBasePath;
-  const bottomNavLinks = isAdmin
-    ? [...links, { to: "/admin", label: "Admin", icon: Shield }]
-    : links;
+  const bottomNavLinks = links;
 
   return (
     <>
@@ -76,28 +73,6 @@ export function Navbar({ onHelpClick }: Props = {}) {
                 </Link>
               );
             })}
-            {isAdmin && (
-              <Link to="/admin" style={{ textDecoration: "none" }}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "var(--space-2)",
-                    padding: "var(--space-2) var(--space-4)",
-                    borderRadius: "var(--radius-sm)",
-                    fontSize: "var(--text-sm)",
-                    fontWeight: 500,
-                    color:
-                      location.pathname === "/admin" ? "var(--accent)" : "var(--text-secondary)",
-                    background:
-                      location.pathname === "/admin" ? "var(--accent-light)" : "transparent",
-                  }}
-                >
-                  <Shield size={15} />
-                  <span className="nav-label">Admin</span>
-                </div>
-              </Link>
-            )}
           </div>
 
           <div
@@ -114,7 +89,7 @@ export function Navbar({ onHelpClick }: Props = {}) {
                 onClick={onHelpClick}
                 className="btn btn-ghost"
                 style={{ padding: "var(--space-2) var(--space-3)" }}
-                title="How JobRadar works"
+                title={`How ${APP_NAME} works`}
                 aria-label="Help"
               >
                 <HelpCircle size={16} />

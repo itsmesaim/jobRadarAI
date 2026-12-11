@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 
 from database import get_database
+from services.job_age import is_stale
 from config import settings
 from services.ai_usage import (
     record_ai_usage,
@@ -36,7 +37,8 @@ from services.llm import (
     get_rating_llm,
     structured_output_kwargs,
 )
-from services.ai_models import get_cost_multiplier, get_default_model_for_provider
+from services import ai_events, work_rights
+from services.ai_models import ModelBusyError, ModelUnavailableError, pick_llm
 from services.cv_latex_boilerplate import format_boilerplate_section
 from services.cv_parser import flatten_skills
 from services.prompt_safety import fence
@@ -68,15 +70,16 @@ class JobRating(BaseModel):
     structural_mismatch: bool = Field(
         default=False,
         description="True if there's a categorical disqualifier (role-type, "
-        "core-domain mismatch, work authorization, or work mode) that cannot "
+        "core-domain mismatch, or work mode; never work authorization) that cannot "
         "be fixed by a better application, not a skill gap.",
     )
     verdict: str = Field(
         description="One sentence summary with an actionable suggestion"
     )
     auto_reject: bool = Field(
-        description="True if job requires visa/location candidate cannot meet, "
-        "or a hard skill they completely lack"
+        description="True only for a hard skill the candidate completely lacks. Never for "
+        "visa, sponsorship or right-to-work: that is decided separately from the "
+        "candidate's own answer."
     )
     tailoring_tips: list[str] = Field(
         default=[],
@@ -165,6 +168,16 @@ def _grounded_in_jd(tokens: set[str], jd_tokens: set[str]) -> bool:
     return len(tokens & jd_tokens) >= needed
 
 
+# A line that says something is NOT shown is a gap, whatever list the model put it in.
+_NEGATIVE_STRENGTH = re.compile(
+    r"\b(?:not|no|isn'?t|aren'?t|never)\s+(?:\w+\s+)?(?:evidenced|evidence|evident|shown|demonstrated|"
+    r"listed|mentioned|stated|present|proven|visible)\b|\bunevidenced\b|"
+    r"\b(?:lack|lacks|lacking)\s+(?:of\s+)?(?:evidence|experience|proof)\b|"
+    r"\bno\s+(?:direct\s+|demonstrated\s+|clear\s+)?(?:evidence|experience|proof)\b",
+    re.I,
+)
+
+
 def _clean_rating_lists(
     strengths: list[str],
     gaps: list[str],
@@ -191,6 +204,22 @@ def _clean_rating_lists(
 
     def norm(s: str) -> str:
         return _GAP_TAG_RE.sub("", s.strip()).lower()
+
+    # Validated in code, not only in the prompt: "X is not evidenced" never ships as a strength.
+    moved = [s for s in strengths if _NEGATIVE_STRENGTH.search(s)]
+    if moved:
+        strengths = [s for s in strengths if not _NEGATIVE_STRENGTH.search(s)]
+        have = {norm(g) for g in gaps}
+        for m in moved:
+            if norm(m) in have:
+                continue
+            tag = (
+                "[Essential]"
+                if re.search(r"must[- ]have|required|essential", m, re.I)
+                else "[Preferred]"
+            )
+            gaps = list(gaps) + [f"{tag} {m.strip()}"]
+            have.add(norm(m))
 
     seen_strengths: set[str] = set()
     deduped_strengths: list[str] = []
@@ -322,13 +351,10 @@ you penalise skill gaps, they are deal-breakers, not "areas to improve."
    essential") AND the candidate has zero exposure.
    If domain is just context ("join our payments team"), treat as nice-to-have.
 
-3. WORK AUTHORIZATION / SPONSORSHIP MISMATCH
-   Reason over the candidate's nationality, visa/permit status, and work
-   authorization together against the job's country and stated sponsorship
-   policy, use your own knowledge of how work rights/visas function for
-   that nationality in that country (no fixed rule table is provided).
-   If the JD says sponsorship is unavailable and the candidate cannot
-   legally work in that jurisdiction without it, auto_reject = true, score ≤ 2.
+3. WORK AUTHORIZATION / SPONSORSHIP
+   Not your call. The candidate's own answer decides it in code. Do not judge
+   visa, sponsorship or right-to-work from nationality or permit type, and do not
+   set auto_reject or cap the score for it.
 
 4. WORK MODE MISMATCH
    If the JD is strictly onsite and the candidate's acceptable work modes
@@ -559,6 +585,9 @@ def _build_constraints_block(user: dict) -> str:
         f"Nationality: {nationality or 'not specified'}",
         f"Visa/permit status: {visa_status or 'not specified'}",
         f"Work authorization: {work_auth or 'not specified'}",
+        work_rights.prompt_line(user),
+        "Work rights are decided in code from the line above: do not judge visa, "
+        "sponsorship or right-to-work yourself, and do not reject or lower the score for them.",
         f"Acceptable work modes: {modes_str}",
     ]
     if avoid_industries:
@@ -682,7 +711,10 @@ def is_billable_rating(rating: dict) -> bool:
 
 
 def unrated_jobs_filter(user_id: str) -> dict:
-    """Jobs eligible for bulk rating: never rated, failed (score ≤ 0), or thin JD re-rate."""
+    """Jobs eligible for bulk rating: never rated, a rating that FAILED, or thin JD re-rate.
+
+    A real score of 0 (the model read the job and said no fit) is a finished rating: it must not
+    be sent to the model again, or every rate-all pass re-bills every poor match."""
     rating_path = f"ratings.{user_id}"
     score_path = f"{rating_path}.score"
     verdict_path = f"{rating_path}.verdict"
@@ -691,7 +723,10 @@ def unrated_jobs_filter(user_id: str) -> dict:
         verdict_path: {"$ne": RATING_IN_PROGRESS},
         "$or": [
             {rating_path: {"$exists": False}},
-            {score_path: {"$lte": 0}},
+            {
+                score_path: {"$lte": 0},
+                verdict_path: {"$regex": r"^(Rating failed|No CV uploaded)"},
+            },
             {
                 "full_text": {
                     "$regex": r"^Job title:",
@@ -835,7 +870,9 @@ Education: {json.dumps(structured.get("education", []))}
 
     def _is_rate_limit_error(e: Exception) -> bool:
         msg = str(e)
-        return "429" in msg or "rate_limit" in msg.lower()
+        return (
+            "429" in msg or "rate_limit" in msg.lower() or isinstance(e, ModelBusyError)
+        )
 
     def _retry_after_seconds(e: Exception, default: float = 1.5) -> float:
         m = re.search(r"try again in ([\d.]+)\s*(ms|s)\b", str(e), re.IGNORECASE)
@@ -849,7 +886,6 @@ Education: {json.dumps(structured.get("education", []))}
         provider_label: str,
         model_label: str,
         max_attempts: int,
-        cost_multiplier: float = 1.0,
     ):
         """Retry a structured rating call against one LLM. Some providers
         (observed with DeepSeek) intermittently report finish_reason=
@@ -895,7 +931,6 @@ Education: {json.dumps(structured.get("education", []))}
                         model=model_label,
                         prompt_chars=prompt_chars,
                         completion_chars=completion_chars,
-                        cost_multiplier=cost_multiplier,
                     )
             else:
                 parsed = raw_result
@@ -907,7 +942,6 @@ Education: {json.dumps(structured.get("education", []))}
                         model=model_label,
                         llm_calls=1,
                         prompt_tokens=max(prompt_chars // 4, 1),
-                        cost_multiplier=cost_multiplier,
                     )
 
             if parsed is not None:
@@ -924,59 +958,18 @@ Education: {json.dumps(structured.get("education", []))}
         return None
 
     try:
-        user_provider = user.get("rating_provider") or None
-        user_model = user.get("rating_model") or (
-            await get_default_model_for_provider(user_provider, "rating")
-            if user_provider
-            else None
-        )
-        cost_multiplier = await get_cost_multiplier(user_provider, user_model, "rating")
-        llm = get_rating_llm(provider=user_provider, model=user_model)
-        provider = user_provider or settings.rating_provider or settings.llm_provider
-        model = getattr(
-            llm,
-            "model",
-            getattr(
-                llm, "model_name", user_model or settings.rating_model or "unknown"
-            ),
-        )
-        print(
-            f"[rating] [job] LLM invoke provider={provider} model={model} cost_multiplier={cost_multiplier}"
-        )
-        result = await _try_structured(
-            llm, provider, str(model), max_attempts=5, cost_multiplier=cost_multiplier
-        )
+        picked = await pick_llm(user, "rating", get_rating_llm)
+        llm, provider, model = picked.llm, picked.provider, picked.model
+        print(f"[rating] [job] LLM invoke provider={provider} model={model}")
+        result = await _try_structured(llm, provider, str(model), max_attempts=5)
         used_by = f"{provider}:{model}"
-
-        # If the (usually cheaper) rating provider keeps failing to return a
-        # valid structured response, fall back to the main LLM once before
-        # giving up, trades a bit of cost for not losing the rating outright
-        # to one provider's flakiness.
-        if result is None and settings.llm_provider != provider:
-            print(
-                f"[rating] [job] Falling back to main LLM_PROVIDER="
-                f"{settings.llm_provider} after {provider} failed all attempts"
-            )
-            # get_llm() (not get_rating_llm) would run at the provider's
-            # default sampling temperature instead of the deterministic 0.0
-            # used everywhere else in this function, silently making
-            # fallback-produced ratings less reproducible than normal ones.
-            fallback_llm = get_rating_llm(provider=settings.llm_provider)
-            fallback_model = getattr(
-                fallback_llm,
-                "model",
-                getattr(fallback_llm, "model_name", settings.openai_model or "unknown"),
-            )
-            result = await _try_structured(
-                fallback_llm, settings.llm_provider, str(fallback_model), max_attempts=2
-            )
-            used_by = f"{settings.llm_provider}:{fallback_model}"
+        # No fallback to another provider: user data only goes to the
+        # provider picked for rating (user choice, Admin default or .env).
 
         if result is None:
             raise ValueError(
                 "Rating LLM did not return a valid structured response "
-                "(no tool call, or arguments failed schema validation), "
-                "including after falling back to the main LLM provider"
+                "(no tool call, or arguments failed schema validation)"
             )
         print("[rating] [job] LLM response received successfully")
         rating_dict = result.model_dump()
@@ -1006,6 +999,7 @@ Education: {json.dumps(structured.get("education", []))}
         )
         if essential_gaps >= 2 and rating_dict.get("score") is not None:
             rating_dict["score"] = min(rating_dict["score"], 6)
+        rating_dict = work_rights.apply(rating_dict, job, user, jd_text)
         rating_dict["rated_by_model"] = used_by
         return rating_dict
     except Exception as e:
@@ -1020,7 +1014,12 @@ Education: {json.dumps(structured.get("education", []))}
             "score": 0,
             "matched_strengths": [],
             "gaps": [],
-            "verdict": f"Rating failed: {str(e)[:150]}",
+            # Raw error is in the log above; users see a plain message.
+            "verdict": (
+                f"Rating failed. {e}"
+                if isinstance(e, ModelUnavailableError)
+                else "Rating failed. Try again later."
+            ),
             "auto_reject": False,
             "rated_by_model": None,
         }
@@ -1039,6 +1038,8 @@ PROVIDER_CONCURRENCY_CAP = {"mistral": 1}
 # Jobs below this get a cheap low score (no full LLM call) to save tokens on irrelevant results from broad search.
 # Lower value = more jobs go through the expensive model.
 EMBEDDING_SIMILARITY_CUTOFF = 0.18
+# A past job counts as similar for calibration only at or above this cosine (job to job).
+SIMILAR_JOBS_MIN_COSINE = 0.30
 
 # Max jobs to pull in one rate-all run. Set high to process hundreds in one background task.
 RATE_ALL_MAX_JOBS = 2000
@@ -1070,7 +1071,14 @@ def _cv_embedding_text(user: dict) -> str:
     for exp in structured.get("experience", []):
         parts.append(f"{exp.get('title', '')} {exp.get('company', '')}")
         parts.extend(exp.get("bullets", [])[:2])
-    return " ".join(p for p in parts if p)[:8000]
+    # User-confirmed profile (About me, skill overrides incl. chat facts) so the
+    # cosine prefilter sees skills that are not on the CV. Kept short and placed
+    # last with a reserved share, so a long CV cannot truncate them away.
+    extras = [str(user.get("about_me") or "").strip()]
+    extras += [f"{k}: {v}" for k, v in (user.get("skill_overrides") or {}).items()]
+    extra_text = " ".join(e for e in extras if e)[:2000]
+    cv_text = " ".join(p for p in parts if p)[: 8000 - len(extra_text) - 1]
+    return " ".join(t for t in (cv_text, extra_text) if t)
 
 
 def _cv_embedding_content_hash(user: dict) -> str:
@@ -1208,19 +1216,27 @@ async def _get_jd_chunks(job: dict) -> list[dict]:
 
 
 async def _retrieve_relevant_jd_context(
-    job: dict, query_text: str, k: int = 6, char_budget: int = 4000
+    job: dict, query_text: str, k: int | None = None, char_budget: int = 4000
 ) -> str:
     """Retrieve the JD chunks most relevant to query_text, in original order.
 
+    A JD that fits char_budget is returned whole (no retrieval, no embedding
+    call). Otherwise k defaults to every chunk, ranked by relevance, and the
+    budget loop below decides how many are kept.
     Falls back to plain head-truncation if chunking/embedding isn't
     available (e.g. embeddings provider down), degrade gracefully instead
     of blocking rating.
     """
-    fallback = (job.get("full_text") or job.get("snippet", ""))[:char_budget]
+    jd_text = job.get("full_text") or job.get("snippet", "")
+    if len(jd_text) <= char_budget:
+        return jd_text
+    fallback = jd_text[:char_budget]
 
     jd_chunks = await _get_jd_chunks(job)
     if not jd_chunks:
         return fallback
+    if k is None:
+        k = len(jd_chunks)
 
     try:
         embeddings = get_embeddings()
@@ -1325,6 +1341,7 @@ async def _retrieve_similar_rated_jobs(
                     "verdict": rating.get("verdict", ""),
                     "feedback": user_feedback.get("comment", ""),
                     "stars": user_feedback.get("stars"),
+                    "sim": _cosine_similarity(current_job_embedding, c["jd_embedding"]),
                 }
             )
         if not texts:
@@ -1335,8 +1352,16 @@ async def _retrieve_similar_rated_jobs(
         if not index:
             return []
 
-        results = retrieve_top_k(index, current_job_embedding, k=k)
-        return [r.metadata for r in results]
+        results = retrieve_top_k(index, current_job_embedding, k=max(k * 3, 9))
+        # Only jobs that really look like this one (an unrelated job is noise, not calibration),
+        # and the ones the user left feedback on come first: those carry what they actually think.
+        near = [
+            r.metadata
+            for r in results
+            if r.metadata.get("sim", 0) >= SIMILAR_JOBS_MIN_COSINE
+        ]
+        near.sort(key=lambda m: bool(m.get("feedback") or m.get("stars")), reverse=True)
+        return near[:k]
     except Exception as e:
         print(
             f"[rating] similar-jobs lookup failed, continuing without calibration: {e}"
@@ -1376,9 +1401,32 @@ async def _fast_low_score_rating(sim: float = 0.0) -> dict:
 # ── Rate all (now fast for hundreds of jobs) ──────────────────────────────────
 
 
+async def pick_top_by_similarity(
+    jobs: list[dict], cv_embedding, embeddings, user_id: str, n: int
+) -> list[dict]:
+    """The n jobs closest to the CV (cosine similarity of embeddings). Jobs with no usable
+    embedding go last. Without embeddings the newest n are kept."""
+    if len(jobs) <= n:
+        return jobs
+    if not (cv_embedding and embeddings):
+        newest = sorted(jobs, key=lambda j: j.get("crawled_at") or 0, reverse=True)
+        return newest[:n]
+    scored = []
+    for job in jobs:
+        emb = await _get_jd_embedding(job, embeddings, user_id=user_id)
+        sim = _cosine_similarity(cv_embedding, emb) if emb else -1.0
+        scored.append((sim, job))
+    scored.sort(key=lambda t: t[0], reverse=True)
+    return [j for _, j in scored[:n]]
+
+
 @traceable(name="rate_all_jobs", run_type="chain")
-async def rate_all_jobs_for_user(user: dict, queue_filter: dict | None = None) -> dict:
-    """queue_filter overrides which jobs are eligible (defaults to the normal
+async def rate_all_jobs_for_user(
+    user: dict, queue_filter: dict | None = None, top_n: int | None = None
+) -> dict:
+    """top_n: score only the best n by embedding similarity and leave the rest for the
+    user's "Score the rest" button (None scores every queued job).
+    queue_filter overrides which jobs are eligible (defaults to the normal
     "unrated only" queue). Callers passing a wider filter, e.g. re-rating
     jobs the user already tracked in their Kanban pipeline, or (admin-only)
     every job regardless of score, must include the same
@@ -1390,16 +1438,15 @@ async def rate_all_jobs_for_user(user: dict, queue_filter: dict | None = None) -
     user = await _get_fresh_user(user_id)
     if not user:
         return {"rated": 0, "error": "User not found"}
-    user_email = user.get("email", user_id)
 
-    print(f"[rating] === START rate_all for user={user_email} (id={user_id}) ===")
+    print(f"[rating] === START rate_all for user={user_id} ===")
     print(
         f"[rating] [env] rating_provider={settings.rating_provider} rating_model={settings.rating_model} (llm_provider={settings.llm_provider})"
     )
 
     token_ok, token_msg = await check_ai_token_quota(user)
     if not token_ok:
-        print(f"[rating] Skipped for {user_email}: {token_msg}")
+        print(f"[rating] Skipped for {user_id}: {token_msg}")
         return {"rated": 0, "error": token_msg}
 
     # Freemium: peek first
@@ -1408,21 +1455,23 @@ async def rate_all_jobs_for_user(user: dict, queue_filter: dict | None = None) -
 
     if remaining <= 0:
         msg = "Free rating limit reached. Contact us for more access."
-        print(f"[rating] Skipped for {user_email}: {msg}")
+        print(f"[rating] Skipped for {user_id}: {msg}")
         return {"rated": 0, "error": msg}
 
     # Jobs matching queue_filter; per-job quota still enforced inside rate_and_store.
     jobs = await db.jobs.find(queue_filter).to_list(length=RATE_ALL_MAX_JOBS)
+    # Hold jobs that are likely weeks old: no tokens spent rating them.
+    jobs = [j for j in jobs if not is_stale(j)]
     print(
         f"[rating] [queue] jobs found in queue for user: {len(jobs)} (capped by remaining quota)"
     )
 
     if not jobs:
-        print(f"[rating] No unrated jobs found for {user_email}.")
+        print(f"[rating] No unrated jobs found for {user_id}.")
         return {"rated": 0}
 
     print(
-        f"[rating] Found {len(jobs)} unrated jobs for {user_email}, will attempt up to {min(len(jobs), remaining)} (quota remaining: {remaining})"
+        f"[rating] Found {len(jobs)} unrated jobs for {user_id}, will attempt up to {min(len(jobs), remaining)} (quota remaining: {remaining})"
     )
     print(
         f"[rating] [queue] Jobs in this rating batch: {[str(j.get('_id')) for j in jobs[:5]]}... (showing first 5)"
@@ -1443,6 +1492,15 @@ async def rate_all_jobs_for_user(user: dict, queue_filter: dict | None = None) -
         )
         print(
             f"[rating] EMBEDDING_SIMILARITY_CUTOFF={EMBEDDING_SIMILARITY_CUTOFF} (jobs below this get cheap pre-filter, no LLM call)"
+        )
+
+    if top_n and len(jobs) > top_n:
+        before = len(jobs)
+        jobs = await pick_top_by_similarity(
+            jobs, cv_embedding, embeddings, user_id, top_n
+        )
+        print(
+            f"[rating] auto-score: top {len(jobs)} of {before} by similarity, the rest wait"
         )
 
     provider = (
@@ -1510,7 +1568,7 @@ async def rate_all_jobs_for_user(user: dict, queue_filter: dict | None = None) -
 
             token_ok, token_msg = await check_ai_token_quota(fresh_user)
             if not token_ok:
-                print(f"[rating] Token cap hit mid-batch for {user_email}: {token_msg}")
+                print(f"[rating] Token cap hit mid-batch for {user_id}: {token_msg}")
                 await db.jobs.update_one(
                     {"_id": ObjectId(job["_id"])},
                     {"$unset": {f"ratings.{user_id}": ""}},
@@ -1521,7 +1579,7 @@ async def rate_all_jobs_for_user(user: dict, queue_filter: dict | None = None) -
                 fresh_user, jobs_to_rate=1
             )
             if not allowed:
-                print(f"[rating] Rating quota exhausted for {user_email}: {quota_msg}")
+                print(f"[rating] Rating quota exhausted for {user_id}: {quota_msg}")
                 await db.jobs.update_one(
                     {"_id": ObjectId(job["_id"])},
                     {"$unset": {f"ratings.{user_id}": ""}},
@@ -1581,6 +1639,13 @@ async def rate_all_jobs_for_user(user: dict, queue_filter: dict | None = None) -
                 )
                 error_count += 1
                 print(f"[rating] [{job_id}] UNEXPECTED ERROR during rating: {e}")
+                await ai_events.log_event(
+                    "ai_failure",
+                    operation="rating",
+                    user=user,
+                    detail=ai_events.brief(e),
+                    job_id=str(job_id),
+                )
                 return 0
 
     results = await asyncio.gather(
@@ -1595,7 +1660,7 @@ async def rate_all_jobs_for_user(user: dict, queue_filter: dict | None = None) -
 
     rated_count = sum(1 for r in results if r == 1)
 
-    print(f"[rating] === FINISHED {user_email} ===")
+    print(f"[rating] === FINISHED {user_id} ===")
     print(
         f"[rating] [queue] Summary: total_in_queue={len(jobs)} | skipped(already_rated)={skipped_count} | prefiltered(cheap,no-LLM)={prefilter_count} | llm_full={llm_count} | errors={error_count} | successfully_stored={rated_count}"
     )
@@ -1732,7 +1797,7 @@ async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
 
     when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     attribution = (
-        f"Built by JobRadarAI ({settings.frontend_url.rstrip('/')}) "
+        f"Built by {settings.app_name.replace(' ', '')} ({settings.frontend_url.rstrip('/')}) "
         f"for {user.get('name') or 'you'} on {when}"
     )
 

@@ -24,8 +24,38 @@ _FORBIDDEN = [
         r"\\csname\s*write",
         r"\\filename@parse",
         r"\\include\s*\{\s*\|",
+        # File reads: Tectonic happily reads absolute paths (verified with
+        # \input{/abs/path} landing in the PDF), which would leak backend/.env.
+        # An uploaded template is a single file, so it never needs to read others.
+        r"\\[@a-z_:]*input",  # \input, \@input, \InputIfFileExists, \file_input:n, \lstinputlisting
+        r"\\include",  # \include, \includeonly, \includegraphics (single file: no assets)
+        r"\\xetex(pdf|pic)file",  # XeTeX direct file embeds
+        r"\\verbatiminput",
+        r"\\[@a-z]*openin",
+        r"\{\s*(/|\.\.)",  # absolute / parent paths, e.g. \usepackage{/etc/x}
+        # Other file readers. Verified with Tectonic: \filesize and
+        # \mdfivesum file{\string/abs/path} print a server file's size/hash.
+        r"\\(pdf)?(file(dump|size|moddate)|mdfivesum)",
+        r"\\catchfile",  # catchfile package: \CatchFileDef\x{path}{}
+        r"\\(sub)?import\b",  # import package: \import{dir}{file}
+        r"\\(input|include)from",
+        r"\\read",  # \read, \readline
+        r"\\file_",  # expl3 file API: \file_get:nnN, \file_input:n ...
+        r"\\ior_",  # expl3 read streams
+        r"from_file",  # expl3 \tl_set_from_file:Nnn etc.
+        r"\\ExplSyntaxOn",
+        r"\\string",  # builds a path from tokens, e.g. {\string/etc/x}
+        r"\\detokenize",
+        # Ways to spell any of the above without writing it literally.
+        r"\^\^",  # ^^5c = backslash
+        r"\\csname",
+        r"\\scantokens",
+        r"\\lowercase",
+        r"\\uppercase",
     )
 ]
+# ponytail: blocklist, not a sandbox. Upgrade path if templates matter more:
+# run Tectonic in a container/namespace with only its temp dir readable.
 
 _REQUIRED_ANY = (
     "NAME_PLACEHOLDER",

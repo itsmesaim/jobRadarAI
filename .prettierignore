@@ -1,0 +1,2 @@
+# Byte-exact test snapshots (formatting would break the comparison)
+backend/tests/snapshots/

@@ -1,25 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://jobradar.saimjs.com/</loc>
+    <loc>https://__APP_DOMAIN__/</loc>
     <lastmod>2026-09-25</lastmod>
     <changefreq>monthly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://jobradar.saimjs.com/privacy</loc>
+    <loc>https://__APP_DOMAIN__/privacy</loc>
     <lastmod>2026-09-24</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.3</priority>
   </url>
   <url>
-    <loc>https://jobradar.saimjs.com/terms</loc>
+    <loc>https://__APP_DOMAIN__/terms</loc>
     <lastmod>2026-09-24</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.3</priority>
   </url>
   <url>
-    <loc>https://jobradar.saimjs.com/cookies</loc>
+    <loc>https://__APP_DOMAIN__/cookies</loc>
     <changefreq>yearly</changefreq>
     <priority>0.3</priority>
   </url>
