@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bell, X } from "lucide-react";
+import { Bell, Clock, Cpu, Target, X } from "lucide-react";
 import { userApi } from "../api/index";
 
 export function NotificationBell() {
@@ -42,8 +42,13 @@ export function NotificationBell() {
         setOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClickOutside);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   return (
@@ -61,38 +66,54 @@ export function NotificationBell() {
       </button>
 
       {open && (
-        <div className="notification-dropdown">
+        <div className="notification-dropdown" role="dialog" aria-label="Notifications">
+          <div className="notif-head">
+            <strong>Notifications</strong>
+            {notifications.length > 1 && (
+              <button
+                type="button"
+                className="notif-clear"
+                onClick={() => dismissMutation.mutate(notifications.map((n) => n.key))}
+              >
+                Clear all
+              </button>
+            )}
+          </div>
           {notifications.length === 0 ? (
-            <p className="notification-dropdown-empty">You're all caught up.</p>
+            <p className="notification-dropdown-empty">Nothing new. You are all caught up.</p>
           ) : (
-            notifications.map((n) => (
-              <div key={n.key} style={{ display: "flex", alignItems: "stretch" }}>
-                <button
-                  type="button"
-                  className="notification-dropdown-item"
-                  style={{ flex: 1 }}
-                  onClick={() => {
-                    setOpen(false);
-                    navigate(n.link);
-                  }}
-                >
-                  {n.message}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  title="Dismiss"
-                  aria-label="Dismiss"
-                  style={{ padding: "0 var(--space-2)" }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    dismissMutation.mutate(n.key);
-                  }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            ))
+            <ul className="notif-list">
+              {notifications.map((n) => {
+                const Icon =
+                  n.kind === "apply_soon" ? Target : n.kind === "stale_followup" ? Clock : Cpu;
+                return (
+                  <li key={n.key} className="notif-row">
+                    <button
+                      type="button"
+                      className="notif-main"
+                      onClick={() => {
+                        setOpen(false);
+                        navigate(n.link);
+                      }}
+                    >
+                      <span className={`notif-icon is-${n.kind}`} aria-hidden>
+                        <Icon size={16} />
+                      </span>
+                      <span className="notif-text">{n.message}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="notif-x"
+                      title="Dismiss"
+                      aria-label={`Dismiss: ${n.message}`}
+                      onClick={() => dismissMutation.mutate(n.key)}
+                    >
+                      <X size={15} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </div>
       )}

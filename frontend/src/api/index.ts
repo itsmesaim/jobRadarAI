@@ -569,8 +569,11 @@ export const userApi = {
     const res = await api.post("/users/notifications/seen");
     return res.data;
   },
-  dismissNotification: async (key: string) => {
-    const res = await api.post("/users/notifications/dismiss", { key });
+  dismissNotification: async (key: string | string[]) => {
+    const res = await api.post(
+      "/users/notifications/dismiss",
+      Array.isArray(key) ? { keys: key } : { key },
+    );
     return res.data;
   },
 

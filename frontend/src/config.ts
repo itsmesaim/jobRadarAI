@@ -11,3 +11,6 @@ export function wordmarkParts(name: string = APP_NAME): [string, string] {
   const m = first.match(/^(.+?)([A-Z].*)$/);
   return m ? [m[1], m[2]] : [first, ""];
 }
+
+// True only in the separate admin build (vite.admin.config.ts): no sign-up, no public pages.
+export const IS_ADMIN_APP = import.meta.env.VITE_ADMIN_APP === "1";

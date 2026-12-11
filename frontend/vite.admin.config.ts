@@ -12,6 +12,7 @@ export default defineConfig({
   plugins: [react(), brand(__dirname, "dist-admin")],
   // root is admin/, but the code lives in ../src: let "/src/..." point there.
   resolve: { alias: [{ find: /^\/src\//, replacement: path.resolve(__dirname, "src") + "/" }] },
+  define: { "import.meta.env.VITE_ADMIN_APP": JSON.stringify("1") },
   build: { outDir: "../dist-admin", emptyOutDir: true },
   server: {
     port: 5175,

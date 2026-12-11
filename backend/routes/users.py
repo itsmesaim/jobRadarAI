@@ -843,8 +843,14 @@ async def get_notifications(user=Depends(get_current_user)):
 
 @router.post("/notifications/dismiss")
 async def dismiss_notification(payload: dict, user=Depends(get_current_user)):
-    key = payload.get("key")
-    if not key:
+    # One key, or a list of keys ("Clear all"): a single write, so none of them is lost.
+    keys = (
+        payload.get("keys")
+        if isinstance(payload.get("keys"), list)
+        else [payload.get("key")]
+    )
+    keys = [k for k in keys if isinstance(k, str) and 0 < len(k) <= 120][:50]
+    if not keys:
         raise HTTPException(status_code=400, detail="key is required")
     db = get_database()
     now = datetime.now(timezone.utc)
@@ -854,7 +860,8 @@ async def dismiss_notification(payload: dict, user=Depends(get_current_user)):
     }
     # Self-pruning: no separate cleanup job needed for this volume.
     dismissed = {k: v for k, v in dismissed.items() if (now - v) < timedelta(days=30)}
-    dismissed[key] = now
+    for key in keys:
+        dismissed[key] = now
     await db.users.update_one(
         {"_id": ObjectId(user["_id"])},
         {"$set": {"dismissed_notifications": dismissed}},

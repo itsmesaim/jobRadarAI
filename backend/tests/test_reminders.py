@@ -343,3 +343,18 @@ async def test_bell_stale_followup_named(bell, monkeypatch):
 async def test_bell_dismiss_requires_key(bell):
     c, _, _ = bell
     assert (await c.post("/users/notifications/dismiss", json={})).status_code == 400
+
+
+@pytest.mark.anyio
+async def test_bell_dismiss_accepts_a_list_in_one_write(bell):
+    c, db, uid = bell
+    r = await c.post(
+        "/users/notifications/dismiss",
+        json={"keys": ["apply_soon", "stale_followup:x"]},
+    )
+    assert r.status_code == 200
+    user = await db.users.find_one({"_id": ObjectId(uid)})
+    assert set(user["dismissed_notifications"]) == {"apply_soon", "stale_followup:x"}
+    assert (
+        await c.post("/users/notifications/dismiss", json={"keys": []})
+    ).status_code == 400

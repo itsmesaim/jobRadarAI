@@ -207,3 +207,14 @@ async def test_accepted_fact_reaches_rating_prompt(two_users):
     )
     block = _build_overrides_block(await db.users.find_one({"_id": a["_id"]}))
     assert "kafka: I used Kafka at Acme for 2 years" in block
+
+
+@pytest.mark.anyio
+async def test_cleanup_delete_is_not_read_as_a_job_id(two_users):
+    """DELETE /jobs/cleanup must reach the cleanup route, not DELETE /jobs/{job_id}."""
+    c, db, a, b, job_id, _ = two_users
+    r = await c.request("DELETE", "/jobs/cleanup", json={"filter_type": "unrated"})
+    assert r.status_code == 200 and "deleted" in r.json()
+    assert (
+        await db.jobs.count_documents({"_id": ObjectId(job_id)}) == 1
+    )  # B's job untouched

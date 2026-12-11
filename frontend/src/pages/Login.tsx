@@ -6,10 +6,13 @@ import { AuthPageShell } from "../components/AuthPageShell";
 import { useAuthStore } from "../hooks/useStores";
 import { clearUserScopedCache } from "../queryClient";
 import { safeNextPath } from "../utils/safeRedirect";
+import { IS_ADMIN_APP } from "../config";
 
 export function LoginPage() {
   const [mode, setMode] = useState<"login" | "register">(() =>
-    new URLSearchParams(window.location.search).get("mode") === "register" ? "register" : "login",
+    !IS_ADMIN_APP && new URLSearchParams(window.location.search).get("mode") === "register"
+      ? "register"
+      : "login",
   );
   const [form, setForm] = useState({ name: "", email: "", password: "" });
   const [agreedToTerms, setAgreedToTerms] = useState(false);
@@ -138,10 +141,10 @@ export function LoginPage() {
   return (
     <AuthPageShell>
       <div className="card" style={{ padding: "var(--space-6)" }}>
-        {/* Mode toggle */}
+        {/* Mode toggle: the admin site has no sign-up */}
         <div
           style={{
-            display: "flex",
+            display: IS_ADMIN_APP ? "none" : "flex",
             background: "var(--bg-secondary)",
             borderRadius: "var(--radius)",
             padding: "var(--space-1)",
@@ -245,7 +248,7 @@ export function LoginPage() {
                 {errors.password}
               </p>
             )}
-            {mode === "login" && (
+            {mode === "login" && !IS_ADMIN_APP && (
               <p
                 style={{
                   margin: "var(--space-2) 0 0",

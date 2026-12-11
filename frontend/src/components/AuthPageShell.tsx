@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { APP_NAME } from "../config";
+import { APP_NAME, IS_ADMIN_APP } from "../config";
 import { ArrowLeft } from "lucide-react";
 import { LogoMark } from "./Logo";
 import { AuthStage } from "./AuthStage";
@@ -20,9 +20,11 @@ export function AuthPageShell({ children, title, subtitle, showBrand = true }: A
         <ThemeToggle />
       </div>
 
-      <Link to="/" className="auth-back">
-        <ArrowLeft size={16} aria-hidden /> Back to home
-      </Link>
+      {!IS_ADMIN_APP && (
+        <Link to="/" className="auth-back">
+          <ArrowLeft size={16} aria-hidden /> Back to home
+        </Link>
+      )}
 
       {showBrand && (
         <aside className="auth-aside">

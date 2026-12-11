@@ -1771,40 +1771,7 @@ _HIDE_REASON_COMMENTS = {
 }
 
 
-@router.delete("/{job_id}")
-async def hide_job(
-    job_id: str,
-    background_tasks: BackgroundTasks,
-    reason: Literal["too_senior", "location", "salary", "other"] | None = None,
-    user=Depends(get_current_user),
-):
-    db = get_database()
-    user_id = str(user["_id"])
-
-    try:
-        job = await db.jobs.find_one({"_id": ObjectId(job_id)})
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid job ID.")
-
-    if not job or job.get("crawled_by") != user_id:
-        raise HTTPException(status_code=404, detail="Job not found.")
-
-    if job.get("source") == "manual":
-        await db.jobs.delete_one({"_id": ObjectId(job_id)})
-        return {"message": "Job deleted."}
-
-    update: dict = {f"hidden_{user_id}": True}
-    if reason:
-        # ponytail: overwrites any earlier rating-feedback comment on this job,
-        # last reason wins. Fine in practice, nobody leaves feedback then hides.
-        update[f"rating_feedback.{user_id}.comment"] = _HIDE_REASON_COMMENTS[reason]
-        update[f"rating_feedback.{user_id}.created_at"] = datetime.now(timezone.utc)
-    await db.jobs.update_one({"_id": ObjectId(job_id)}, {"$set": update})
-    if reason:
-        background_tasks.add_task(regenerate_calibration_notes, user_id)
-    return {"message": "Job hidden."}
-
-
+# Registered before DELETE /{job_id}: otherwise "cleanup" is read as a job id and answers "Invalid job ID."
 # ── User-facing bulk cleanup ──────────────────────────────
 
 
@@ -1843,3 +1810,37 @@ async def execute_user_cleanup(req: UserCleanupRequest, user=Depends(get_current
     query = _build_user_cleanup_query(user_id, req)
     result = await db.jobs.delete_many(query)
     return {"deleted": result.deleted_count, "filter_type": req.filter_type}
+
+
+@router.delete("/{job_id}")
+async def hide_job(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    reason: Literal["too_senior", "location", "salary", "other"] | None = None,
+    user=Depends(get_current_user),
+):
+    db = get_database()
+    user_id = str(user["_id"])
+
+    try:
+        job = await db.jobs.find_one({"_id": ObjectId(job_id)})
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid job ID.")
+
+    if not job or job.get("crawled_by") != user_id:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    if job.get("source") == "manual":
+        await db.jobs.delete_one({"_id": ObjectId(job_id)})
+        return {"message": "Job deleted."}
+
+    update: dict = {f"hidden_{user_id}": True}
+    if reason:
+        # ponytail: overwrites any earlier rating-feedback comment on this job,
+        # last reason wins. Fine in practice, nobody leaves feedback then hides.
+        update[f"rating_feedback.{user_id}.comment"] = _HIDE_REASON_COMMENTS[reason]
+        update[f"rating_feedback.{user_id}.created_at"] = datetime.now(timezone.utc)
+    await db.jobs.update_one({"_id": ObjectId(job_id)}, {"$set": update})
+    if reason:
+        background_tasks.add_task(regenerate_calibration_notes, user_id)
+    return {"message": "Job hidden."}
