@@ -365,7 +365,7 @@ JobRadar/
 - MongoDB (local, VPS with auth, or Atlas)
 - Ollama running locally, or an API key for Mistral / OpenAI / DeepSeek / xAI
 - Jooble + JobsAPI API keys (for job search)
-- For PDF downloads on a VPS: Tectonic binary at `backend/bin/tectonic` (not in git). Warm `.tectonic_cache/` once. No TeXLive. See comments in `services/pdf_compile.py`.
+- For PDF downloads on a VPS: a Tectonic binary (not in git) and its package cache, plus `bubblewrap`. By default they are `backend/bin/tectonic` and `backend/.tectonic_cache/`; set `TECTONIC_BIN` and `TECTONIC_CACHE_DIR` to put them elsewhere. Warm the cache once with a throwaway compile. No TeXLive. See comments in `services/pdf_compile.py`.
 
 ### Backend
 ```bash
@@ -409,6 +409,7 @@ Secrets and infrastructure live in `.env`. **Models, prices, credits, free allow
 | `JOOBLE_API_KEY` / `JOBSAPI_KEY` / `JSEARCH_KEY` | Job sources (ATS boards need no key; JSearch is optional and capped by `JSEARCH_MAX_CALLS` per search and `JSEARCH_MONTHLY_CAP` per month) |
 | `AUTO_CRAWL_INTERVAL_HOURS` / `AUTO_CRAWL_MAX_STORED_PER_CYCLE` | Background crawl + rate cadence (default 12h, 25 new jobs per user per cycle) |
 | `SMTP_*` | Optional - password reset + job reminder emails |
+| `TECTONIC_BIN` / `TECTONIC_CACHE_DIR` | Where the PDF engine and its package cache live. Empty = `backend/bin/tectonic` and `backend/.tectonic_cache`. **Production sets `/opt/tectonic-app/tectonic` and `/opt/tectonic-app/cache`.** The sandbox mounts them read-only at the same fixed places inside the jail, so nothing else changes. |
 
 ### Product name, contact address and domain
 
@@ -451,6 +452,7 @@ Run these once on the new domain, with a throwaway account:
 
 ### Deploy checklist
 
+0. PDF engine: put the Tectonic binary at `/opt/tectonic-app/tectonic` and an empty cache folder at `/opt/tectonic-app/cache`, both readable by the API's Linux user (the cache writable), and set `TECTONIC_BIN=/opt/tectonic-app/tectonic` and `TECTONIC_CACHE_DIR=/opt/tectonic-app/cache` in the server `.env`. The deploy's `git reset --hard` never touches `/opt`, so the binary survives every deploy.
 1. Set `MFA_ENCRYPTION_KEY`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_SECRET_PATH`, `CORS_ORIGINS` for the new domain, and `DEBUG=false` in the server `.env`.
 2. Remove `FREE_*_TOKEN_LIMIT` and any `*_MODEL` lines.
 3. `uv sync`, build both frontends, restart.

@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     # LaTeX compile safety. "require" = tectonic runs in a bubblewrap jail that can read only
     # its own temp folder (fails closed if bwrap is missing); "off" only for dev machines.
     latex_sandbox: str = "require"
+    # Where the Tectonic binary and its package cache live. Empty = backend/bin/tectonic and
+    # backend/.tectonic_cache. Production sets /opt/tectonic-app/tectonic and /opt/tectonic-app/cache.
+    tectonic_bin: str = ""
+    tectonic_cache_dir: str = ""
     latex_max_concurrent: int = 3
     latex_queue_wait_s: int = 25
 

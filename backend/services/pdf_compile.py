@@ -3,7 +3,7 @@ LaTeX -> PDF compilation via a self-hosted Tectonic binary.
 
 Tectonic (github.com/tectonic-typesetting/tectonic) is a self-contained,
 statically-linked LaTeX engine, no system TeXLive install needed. The binary
-lives at backend/bin/tectonic (not in git, see deploy notes) and fetches/
+lives at backend/bin/tectonic by default, or wherever TECTONIC_BIN points (not in git, see deploy notes) and fetches/
 caches TeX packages into TECTONIC_CACHE_DIR on first use, instant afterward
 (measured: ~70s cold with an empty cache, ~1.2s once warm). Deploy should
 run one throwaway compile after install to warm the cache ahead of the
@@ -26,8 +26,22 @@ from config import settings
 log = logging.getLogger("jobradar.latex")
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
-TECTONIC_BIN = _BACKEND_DIR / "bin" / "tectonic"
-TECTONIC_CACHE_DIR = _BACKEND_DIR / ".tectonic_cache"
+
+
+def _tool_path(configured: str, default: Path) -> Path:
+    """TECTONIC_BIN / TECTONIC_CACHE_DIR from the environment or .env; empty keeps the default.
+    A relative value is taken from the backend folder."""
+    value = (configured or "").strip()
+    if not value:
+        return default
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else _BACKEND_DIR / path
+
+
+TECTONIC_BIN = _tool_path(settings.tectonic_bin, _BACKEND_DIR / "bin" / "tectonic")
+TECTONIC_CACHE_DIR = _tool_path(
+    settings.tectonic_cache_dir, _BACKEND_DIR / ".tectonic_cache"
+)
 
 
 class PdfCompileError(Exception):
@@ -127,7 +141,7 @@ def compile_tex_to_pdf(tex: str, timeout_s: int = 60) -> tuple[bytes, int]:
 
 
 def _compile(tex: str, timeout_s: int) -> tuple[bytes, int]:
-    TECTONIC_CACHE_DIR.mkdir(exist_ok=True)
+    TECTONIC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "TECTONIC_CACHE_DIR": str(TECTONIC_CACHE_DIR)}
 
     with tempfile.TemporaryDirectory(prefix="jobradar_tex_") as tmp:
