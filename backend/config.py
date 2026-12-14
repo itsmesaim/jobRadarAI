@@ -107,6 +107,8 @@ class Settings(BaseSettings):
     # DeepSeek - OpenAI-API-compatible endpoint, same shape as Mistral above.
     deepseek_api_key: str = ""
     deepseek_model: str = "deepseek-chat"
+    # Another OpenAI-compatible host serving DeepSeek models, e.g. an EU gateway.
+    deepseek_base_url: str = "https://api.deepseek.com"
 
     # Anthropic Claude
     anthropic_api_key: str = ""

@@ -736,7 +736,12 @@ async def admin_system_log(user=Depends(get_current_user)):
 
 # ── AI billing ───────────────────────────────────────────────────────────────
 class TopupBody(BaseModel):
-    amount_usd: float
+    amount: float | None = None  # before VAT, in `currency`
+    amount_usd: float | None = None  # the older form
+    currency: str = "USD"
+    usd_rate: float | None = None
+    vat_pct: float = 0.0
+    seller: str = ""
     note: str = ""
 
 
@@ -751,6 +756,9 @@ class PriceBody(BaseModel):
     output_per_m: float
     embedding_per_m: float = 0.0
     cached_input_per_m: float | None = None
+    currency: str = "USD"
+    usd_rate: float | None = None
+    seller: str = ""
 
 
 @router.get("/billing")
@@ -770,6 +778,7 @@ async def admin_billing(user=Depends(get_current_user)):
                 "embedding_per_m",
                 "cached_input_per_m",
                 "effective_from",
+                "seller",
             )
             if k in p
         }
@@ -838,12 +847,23 @@ async def admin_billing_topup(
     _require_admin(user)
     from services import ai_billing
 
+    amount = body.amount if body.amount is not None else body.amount_usd or 0
     try:
-        await ai_billing.add_topup(provider, body.amount_usd, body.note)
+        await ai_billing.add_topup(
+            provider,
+            amount,
+            body.note,
+            currency=body.currency,
+            usd_rate=body.usd_rate,
+            vat_pct=body.vat_pct,
+            seller=body.seller,
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     await _audit(
-        user, "billing_topup", f"{provider}: ${body.amount_usd:.2f} {body.note}".strip()
+        user,
+        "billing_topup",
+        f"{provider}: {amount:.2f} {body.currency} +{body.vat_pct:g}% VAT {body.note}".strip(),
     )
     return {"message": "Recorded."}
 
@@ -878,13 +898,16 @@ async def admin_billing_price(body: PriceBody, user=Depends(get_current_user)):
             output_per_m=body.output_per_m,
             embedding_per_m=body.embedding_per_m,
             cached_input_per_m=body.cached_input_per_m,
+            currency=body.currency,
+            usd_rate=body.usd_rate,
+            seller=body.seller,
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     await _audit(
         user,
         "billing_price",
-        f"{body.provider}/{body.model}: ${body.input_per_m}/M in, ${body.output_per_m}/M out",
+        f"{body.provider}/{body.model}: {body.input_per_m}/M in, {body.output_per_m}/M out {body.currency}",
     )
     return {"message": "Saved."}
 

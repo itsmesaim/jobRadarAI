@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from bson import ObjectId
 
@@ -136,6 +137,15 @@ DEFAULT_PROVIDER_NOTES = {
 NOTE_MAX = 160
 
 
+def default_provider_note(provider: str) -> str:
+    """What a user is told when the admin has not written a note."""
+    if provider == "deepseek":
+        host = urlparse(settings.deepseek_base_url).hostname
+        if host and host != "api.deepseek.com":
+            return f"DeepSeek model, processed by {host}."
+    return DEFAULT_PROVIDER_NOTES.get(provider, "")
+
+
 async def provider_notes() -> dict[str, str]:
     """provider -> note a user sees. A note the admin saved (even empty = none) wins over the default."""
     docs = (
@@ -144,7 +154,7 @@ async def provider_notes() -> dict[str, str]:
         .to_list(length=50)
     )
     saved = {d["provider"]: d.get("note") or "" for d in docs}
-    return {p: saved.get(p, DEFAULT_PROVIDER_NOTES.get(p, "")) for p in PROVIDERS}
+    return {p: saved.get(p, default_provider_note(p)) for p in PROVIDERS}
 
 
 async def set_provider_note(provider: str, note: str) -> dict:
@@ -175,7 +185,7 @@ async def provider_status() -> list[dict]:
             "has_key": bool(provider_api_key(p)),
             "enabled": p not in off and bool(provider_api_key(p)),
             "note": notes[p],
-            "note_default": DEFAULT_PROVIDER_NOTES.get(p, ""),
+            "note_default": default_provider_note(p),
             "min_interval_ms": intervals[p],
         }
         for p in PROVIDERS

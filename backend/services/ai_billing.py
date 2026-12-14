@@ -47,10 +47,19 @@ async def set_price(
     output_per_m: float,
     embedding_per_m: float = 0.0,
     cached_input_per_m: float | None = None,
+    currency: str = "USD",
+    usd_rate: float | None = None,
+    seller: str = "",
 ) -> None:
-    """One writer for prices: also appends the change to the price history."""
+    """One writer for prices: also appends the change to the price history.
+    Prices are stored in USD; a euro price list is converted with the admin's rate."""
     from services import ai_credits
 
+    rate = _usd_rate(currency, usd_rate)
+    input_per_m, output_per_m = input_per_m * rate, output_per_m * rate
+    embedding_per_m *= rate
+    if cached_input_per_m is not None:
+        cached_input_per_m *= rate
     await ai_credits.set_model_price(
         _provider(provider),
         model,
@@ -59,6 +68,36 @@ async def set_price(
         cached_input_per_m=cached_input_per_m,
         embedding_per_m=embedding_per_m,
     )
+    await get_database().ai_prices.update_one(
+        {"_id": f"{_provider(provider)}|{model}"},
+        {"$set": {"seller": seller.strip()[:80]}},
+    )
+
+
+def _usd_rate(currency: str, usd_rate: float | None) -> float:
+    """Dollars per unit of `currency`. Typed by the admin, never guessed."""
+    if currency == "USD":
+        return 1.0
+    if currency != "EUR":
+        raise ValueError("Currency must be USD or EUR.")
+    if not usd_rate or not 0.5 <= usd_rate <= 2:
+        raise ValueError("Enter how many dollars one euro cost you (0.5 to 2).")
+    return float(usd_rate)
+
+
+def _paid_totals(topups: list[dict]) -> dict:
+    """Per currency: before VAT, VAT, and what left the bank."""
+    totals: dict[str, dict] = {}
+    for t in topups:
+        row = totals.setdefault(
+            t.get("currency", "USD"), {"net": 0.0, "vat": 0.0, "total": 0.0}
+        )
+        net = t.get("amount", t.get("amount_usd", 0.0))
+        total = t.get("total_paid", net)
+        row["net"] = round(row["net"] + net, 2)
+        row["total"] = round(row["total"] + total, 2)
+        row["vat"] = round(row["total"] - row["net"], 2)
+    return totals
 
 
 def _flat_cost(prompt: int, completion: int, embedding: int) -> float | None:
@@ -129,18 +168,35 @@ async def record_spend(
         log.warning("ai spend bookkeeping failed", exc_info=True)
 
 
-async def add_topup(provider: str, amount_usd: float, note: str = "") -> None:
-    if not (0 < amount_usd <= 1_000_000):
+async def add_topup(
+    provider: str,
+    amount: float,
+    note: str = "",
+    *,
+    currency: str = "USD",
+    usd_rate: float | None = None,
+    vat_pct: float = 0.0,
+    seller: str = "",
+) -> None:
+    """`amount` is before VAT, in `currency`. Only that becomes AI balance."""
+    if not (0 < amount <= 1_000_000):
         raise ValueError("Amount must be more than 0.")
-    provider = _provider(provider)
+    if not 0 <= vat_pct <= 50:
+        raise ValueError("VAT must be between 0 and 50 percent.")
+    amount_usd = round(float(amount) * _usd_rate(currency, usd_rate), 4)
     await get_database().ai_balance.update_one(
-        {"_id": provider},
+        {"_id": _provider(provider)},
         {
-            "$inc": {"paid_usd": float(amount_usd)},
+            "$inc": {"paid_usd": amount_usd},
             "$setOnInsert": {"spent_usd": 0.0, "low_usd": DEFAULT_LOW_USD},
             "$push": {
                 "topups": {
-                    "amount_usd": float(amount_usd),
+                    "amount_usd": amount_usd,
+                    "amount": float(amount),
+                    "currency": currency,
+                    "vat_pct": float(vat_pct),
+                    "total_paid": round(amount * (1 + vat_pct / 100), 2),
+                    "seller": seller.strip()[:80],
                     "note": note[:200],
                     "at": _now(),
                 }
@@ -194,6 +250,7 @@ async def overview() -> dict:
             "remaining_usd": None,
             "low_usd": None,
             "topups": [],
+            "paid_totals": {},
             "week_cost_usd": round(week_cost.get(p, 0.0), 4),
             "month_cost_usd": round(month_cost.get(p, 0.0), 4),
             "per_day_usd": round(per_day, 4),
@@ -217,6 +274,7 @@ async def overview() -> dict:
                 remaining_usd=round(remaining, 4),
                 low_usd=low,
                 topups=b.get("topups", [])[-10:],
+                paid_totals=_paid_totals(b.get("topups", [])),
                 runway_days=runway,
                 status=status,
             )

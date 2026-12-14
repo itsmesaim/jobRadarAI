@@ -186,7 +186,7 @@ def _make_llm(provider: str, model: str, **extra) -> BaseChatModel:
         params = {
             "api_key": _require_key("deepseek", provider_api_key("deepseek")),
             "model": resolved_model,
-            "base_url": "https://api.deepseek.com",
+            "base_url": settings.deepseek_base_url,
             "temperature": 0.1,
             **extra,
         }

@@ -725,8 +725,8 @@ export const adminApi = {
     const res = await api.get(`${basePath}/billing`);
     return res.data as { providers: any[]; prices: any[] };
   },
-  billingTopup: async (basePath: string, provider: string, amount_usd: number, note: string) => {
-    await api.post(`${basePath}/billing/${provider}/topup`, { amount_usd, note });
+  billingTopup: async (basePath: string, provider: string, body: Record<string, unknown>) => {
+    await api.post(`${basePath}/billing/${provider}/topup`, body);
   },
   billingThreshold: async (basePath: string, provider: string, low_usd: number) => {
     await api.put(`${basePath}/billing/${provider}/threshold`, { low_usd });

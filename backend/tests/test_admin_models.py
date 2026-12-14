@@ -310,6 +310,8 @@ async def test_a_non_admin_can_neither_read_nor_change_any_of_it(
 async def test_provider_data_note_defaults_edit_clear_and_user_picker(
     admin, monkeypatch
 ):
+    # Whatever the local .env says, this test is about the direct DeepSeek API.
+    monkeypatch.setattr(settings, "deepseek_base_url", "https://api.deepseek.com")
     c, db = admin
     monkeypatch.setattr(settings, "deepseek_api_key", "dk-fake")
     rows = {

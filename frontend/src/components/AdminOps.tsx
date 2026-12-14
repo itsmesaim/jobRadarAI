@@ -42,6 +42,7 @@ const STATUS_COLOR: Record<string, string> = {
 
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString() : "never");
 const usd = (n: number | null | undefined, d = 2) => (n == null ? "-" : `$${n.toFixed(d)}`);
+const money = (n: number, currency: string) => `${currency === "EUR" ? "€" : "$"}${n.toFixed(2)}`;
 const errText = (e: any) => {
   const d = e?.response?.data?.detail;
   return typeof d === "string" ? d : "Something went wrong";
@@ -711,19 +712,30 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
   const [provider, setProvider] = useState("openai");
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
+  const [pay, setPay] = useState({ currency: "EUR", vat: "23", rate: "", seller: "" });
   const [price, setPrice] = useState({
     provider: "openai",
     model: "",
     input: "",
     output: "",
     cached: "",
+    currency: "EUR",
+    rate: "",
+    seller: "",
   });
 
   if (!data) return <p>Loading...</p>;
 
   const topup = async () => {
     try {
-      await adminApi.billingTopup(basePath, provider.trim().toLowerCase(), Number(amount), note);
+      await adminApi.billingTopup(basePath, provider.trim().toLowerCase(), {
+        amount: Number(amount),
+        currency: pay.currency,
+        usd_rate: pay.rate === "" ? null : Number(pay.rate),
+        vat_pct: Number(pay.vat || 0),
+        seller: pay.seller,
+        note,
+      });
       toast.success("Recorded");
       setAmount("");
       setNote("");
@@ -740,6 +752,9 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
         input_per_m: Number(price.input),
         output_per_m: Number(price.output),
         cached_input_per_m: price.cached === "" ? null : Number(price.cached),
+        currency: price.currency,
+        usd_rate: price.rate === "" ? null : Number(price.rate),
+        seller: price.seller,
       });
       toast.success("Price saved");
       setPrice({ ...price, model: "", input: "", output: "", cached: "" });
@@ -850,6 +865,12 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
           <div className="ops-sub" style={{ margin: "6px 0 0" }}>
             This month {usd(p.month_cost_usd, 4)}, last 7 days {usd(p.week_cost_usd, 4)}.
           </div>
+          {Object.entries(p.paid_totals || {}).map(([currency, t]: [string, any]) => (
+            <div key={currency} className="ops-sub" style={{ margin: "4px 0 0" }}>
+              Paid in total {money(t.total, currency)} ({money(t.net, currency)} +{" "}
+              {money(t.vat, currency)} VAT)
+            </div>
+          ))}
           {p.unpriced_models.length > 0 && (
             <div className="ops-banner k-downtime" style={{ marginTop: 10 }}>
               <div>
@@ -864,7 +885,10 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
                 <div key={i}>
                   <span className="ops-dot" aria-hidden="true" />
                   <span>
-                    {usd(t.amount_usd)}
+                    {t.total_paid != null
+                      ? `${money(t.amount, t.currency)} + ${t.vat_pct}% VAT = ${money(t.total_paid, t.currency)}`
+                      : usd(t.amount_usd)}
+                    {t.seller ? `, ${t.seller}` : ""}
                     {t.note ? ` (${t.note})` : ""}
                   </span>
                   <small>{new Date(t.at).toLocaleDateString()}</small>
@@ -889,18 +913,72 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
             placeholder="openai"
           />
         </label>
+        <div className="ops-field-row">
+          <label className="ops-field">
+            <span>Amount before VAT</span>
+            <input
+              className="input"
+              type="number"
+              min="0"
+              step="0.01"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="5.00"
+            />
+          </label>
+          <label className="ops-field">
+            <span>Currency</span>
+            <select
+              className="input"
+              value={pay.currency}
+              onChange={(e) => setPay({ ...pay, currency: e.target.value })}
+            >
+              <option>EUR</option>
+              <option>USD</option>
+            </select>
+          </label>
+          <label className="ops-field">
+            <span>VAT %</span>
+            <input
+              className="input"
+              type="number"
+              min="0"
+              max="50"
+              step="0.5"
+              value={pay.vat}
+              onChange={(e) => setPay({ ...pay, vat: e.target.value })}
+            />
+          </label>
+        </div>
+        {pay.currency === "EUR" && (
+          <label className="ops-field">
+            <span>Dollars per 1 euro (from your bank statement)</span>
+            <input
+              className="input"
+              type="number"
+              min="0.5"
+              max="2"
+              step="0.0001"
+              value={pay.rate}
+              onChange={(e) => setPay({ ...pay, rate: e.target.value })}
+            />
+          </label>
+        )}
         <label className="ops-field">
-          <span>Amount (USD)</span>
+          <span>Paid to</span>
           <input
             className="input"
-            type="number"
-            min="0"
-            step="0.01"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="20.00"
+            value={pay.seller}
+            onChange={(e) => setPay({ ...pay, seller: e.target.value })}
+            placeholder="Nodion, or the provider itself"
           />
         </label>
+        <p className="ops-sub">
+          Total paid:{" "}
+          <strong>
+            {money((Number(amount) || 0) * (1 + (Number(pay.vat) || 0) / 100), pay.currency)}
+          </strong>
+        </p>
         <label className="ops-field">
           <span>Note (optional)</span>
           <input
@@ -911,7 +989,11 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
           />
         </label>
         <div className="ops-actions">
-          <button className="btn btn-primary" disabled={!(Number(amount) > 0)} onClick={topup}>
+          <button
+            className="btn btn-primary"
+            disabled={!(Number(amount) > 0) || (pay.currency === "EUR" && !pay.rate)}
+            onClick={topup}
+          >
             Add payment
           </button>
         </div>
@@ -919,7 +1001,43 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
 
       <section className="ops-card">
         <h3>Set a price by hand</h3>
-        <p className="ops-sub">USD per 1 million tokens. Cached input is optional.</p>
+        <p className="ops-sub">Per 1 million tokens. Cached input is optional.</p>
+        <div className="ops-field-row">
+          <label className="ops-field">
+            <span>Sold by</span>
+            <input
+              className="input"
+              value={price.seller}
+              onChange={(e) => setPrice({ ...price, seller: e.target.value })}
+              placeholder="Official, or Nodion (Verda)"
+            />
+          </label>
+          <label className="ops-field">
+            <span>Currency</span>
+            <select
+              className="input"
+              value={price.currency}
+              onChange={(e) => setPrice({ ...price, currency: e.target.value })}
+            >
+              <option>EUR</option>
+              <option>USD</option>
+            </select>
+          </label>
+          {price.currency === "EUR" && (
+            <label className="ops-field">
+              <span>Dollars per 1 euro</span>
+              <input
+                className="input"
+                type="number"
+                min="0.5"
+                max="2"
+                step="0.0001"
+                value={price.rate}
+                onChange={(e) => setPrice({ ...price, rate: e.target.value })}
+              />
+            </label>
+          )}
+        </div>
         <div className="ops-field-row">
           <label className="ops-field">
             <span>Provider</span>
@@ -984,6 +1102,41 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
           </button>
         </div>
       </section>
+      {data.prices.length > 0 && (
+        <section className="ops-card bill-wide">
+          <h3>What each model costs</h3>
+          <p className="ops-sub">
+            USD per 1 million tokens. The last column is one CV and cover letter (about 23,000
+            tokens in, 6,000 out).
+          </p>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", textAlign: "left" }}>
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Sold by</th>
+                  <th>Input</th>
+                  <th>Output</th>
+                  <th>One CV pack</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.prices.map((m: any) => (
+                  <tr key={`${m.provider}|${m.model}`}>
+                    <td>
+                      {providerName(m.provider)} / {m.model}
+                    </td>
+                    <td>{m.seller || "-"}</td>
+                    <td>{usd(m.input_per_m, 3)}</td>
+                    <td>{usd(m.output_per_m, 3)}</td>
+                    <td>{usd((m.input_per_m * 23000 + m.output_per_m * 6000) / 1e6, 4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       <AdminCredits basePath={basePath} />
     </div>
   );

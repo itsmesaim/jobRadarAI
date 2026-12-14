@@ -5,6 +5,12 @@
   It can be skipped, and restarted from Help, "Show me around".
 - Help lists what the app does, and common questions.
 
+## Admin and AI models
+- AI billing records amount, currency, VAT and total paid, and who was paid.
+- Model prices can be entered in euro, with who sells the model, and are listed
+  with the cost of one CV and cover letter.
+- DeepSeek models can come from another host: `DEEPSEEK_BASE_URL`.
+
 ## Countries
 - One card per country in Settings, Job search. Each card has cities, an expected
   salary (amount, currency, per year or month), a sponsorship answer, a visa type

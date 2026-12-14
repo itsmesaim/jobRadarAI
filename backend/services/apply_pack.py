@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from config import settings
 from services import bullet_review, cover_letter, keyword_coverage
@@ -266,6 +266,14 @@ class SelectedProject(BaseModel):
         "same XYZ/X-Z rules as experience bullets. Trim a long MASTER CV list; pad a short "
         "one from that project's own description/tech, never invent."
     )
+
+    @field_validator("bullets", mode="before")
+    @classmethod
+    def _plain_bullets(cls, value):
+        """Some models copy the job-bullet shape ({"text": ...}) here."""
+        if not isinstance(value, list):
+            return value
+        return [b["text"] if isinstance(b, dict) and "text" in b else b for b in value]
 
 
 class SelectedSkillGroup(BaseModel):
