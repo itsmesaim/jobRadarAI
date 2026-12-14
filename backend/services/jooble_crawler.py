@@ -16,6 +16,7 @@ from bson import ObjectId
 
 from config import settings
 from database import get_database
+from services.markets import search_locations
 from services.cv_parser import flatten_skills, search_skills_from_cv
 from services import search_cache
 from services import source_errors as se
@@ -42,6 +43,9 @@ def _build_search_terms(user: dict) -> list[str]:
         for r in [user.get("primary_role"), *(user.get("secondary_roles") or [])]
         if r and str(r).strip()
     ]
+    level = user.get("experience_level")
+    if level in ("intern", "graduate"):
+        roles = [role if level in role.lower() else f"{level} {role}" for role in roles]
 
     key_skills = user.get("key_skills", [])
     if not key_skills:
@@ -101,9 +105,7 @@ async def crawl_jobs_for_user_jooble(
         user = fresh_user
 
     search_terms = _build_search_terms(user)
-    locations = [
-        loc for loc in (user.get("preferred_locations") or []) if str(loc).strip()
-    ]
+    locations = search_locations(user)
 
     # normalize "remote" to empty string (Jooble = worldwide when blank)
     def _jooble_location(loc: str) -> str:

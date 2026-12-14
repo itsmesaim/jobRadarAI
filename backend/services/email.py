@@ -182,7 +182,9 @@ def send_model_request_admin_email(
         "apply_pack": "apply pack / tailored CV",
         "cv_parsing": "CV-parsing",
     }.get(purpose, purpose)
-    admin_url = f"{settings.frontend_url.rstrip('/')}/{(settings.admin_secret_path or '').strip('/')}"
+    admin_url = settings.admin_url.rstrip("/") or (
+        f"{settings.frontend_url.rstrip('/')}/{(settings.admin_secret_path or '').strip('/')}"
+    )
     note_line = f"\nNote: {note}" if note else ""
     text = f"""Hi,
 

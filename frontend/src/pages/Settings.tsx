@@ -49,38 +49,32 @@ import { RatingProviderConfirmModal } from "../components/RatingProviderConfirmM
 import { RequestModelModal } from "../components/RequestModelModal";
 import { Overlay } from "../components/Modal";
 import { MarketingToggle, SupportForm } from "../components/SupportForm";
+import { MarketCards } from "../components/MarketCards";
+import { marketsError } from "../utils/markets";
+import { mergeServerPrefs } from "../utils/mergePrefs";
 import { getMissingProfileFields } from "../utils/profileCompleteness";
 import type { AiModelCatalogEntry, DataSummary, ModelPurpose, UserPreferences } from "../types";
 import { APP_NAME } from "../config";
 
 const CV_UPLOAD_MESSAGES = [
   "Uploading your CV...",
-  "Parsing with AI...",
-  "Extracting skills, projects, and experience...",
-  "Almost done...",
+  "Reading your CV...",
+  "Picking out your skills, projects and experience...",
+  "Still working. Longer CVs take more time.",
 ];
 
 const DEFAULT_PREFS: UserPreferences = {
-  preferred_locations: [],
+  markets: [],
+  switching_from: "",
+  switching_to: "",
   primary_role: "",
   secondary_roles: [],
-  job_types: {
-    full_time: true,
-    internship: false,
-    contract: false,
-    remote: true,
-    graduate: false,
-  },
-  min_salary: 0,
   use_salary_in_rating: false,
   key_skills: [],
   experience_level: "mid",
   nationality: "",
   visa_status: "",
   work_authorization: "",
-  visa_country: "",
-  visa_type: "",
-  can_work_without_sponsorship: "",
   avoid_industries: [],
   work_mode: { remote: true, hybrid: true, onsite: false },
   about_me: "",
@@ -108,6 +102,12 @@ const DEFAULT_PREFS: UserPreferences = {
   },
   ats_boards: [],
 };
+
+const fromServer = (prefs: UserPreferences): UserPreferences => ({
+  ...DEFAULT_PREFS,
+  ...prefs,
+  work_mode: { ...DEFAULT_PREFS.work_mode, ...(prefs.work_mode || {}) },
+});
 
 const CV_TEMPLATE_PRESETS: { id: string; label: string; hint: string }[] = [
   { id: "slate", label: "Slate", hint: "Clean sans-serif, slate accent (default)" },
@@ -141,12 +141,12 @@ const EXPERIENCE_LEVELS: {
   label: string;
   hint: string;
 }[] = [
+  { value: "intern", label: "Intern", hint: "Placements" },
+  { value: "graduate", label: "Graduate", hint: "Just finished" },
   { value: "junior", label: "Junior", hint: "0-2 years" },
   { value: "mid", label: "Mid-level", hint: "2-5 years" },
   { value: "senior", label: "Senior", hint: "5+ years" },
 ];
-
-const CURRENCIES = ["EUR", "USD", "INR", "AED", "GBP", "SGD"];
 
 const REMINDER_HOUR_OPTIONS: { hour: number; label: string }[] = [
   { hour: 6, label: "6am" },
@@ -158,15 +158,6 @@ const REMINDER_HOUR_OPTIONS: { hour: number; label: string }[] = [
   { hour: 21, label: "9pm" },
 ];
 const DEFAULT_REMINDER_HOURS_LABEL = "9am, 2pm, 7pm";
-
-const LOCATION_EXAMPLES = [
-  "Dublin Ireland",
-  "Remote",
-  "Bangalore India",
-  "Dubai UAE",
-  "London UK",
-  "Berlin Germany",
-];
 
 const SETTINGS_GROUPS: {
   id: string;
@@ -202,7 +193,7 @@ const SETTINGS_GROUPS: {
 
 const AUTOFILL_LABELS: Record<string, string> = {
   primary_role: "your role",
-  preferred_locations: "location",
+  markets: "countries",
   key_skills: "key skills",
   about_me_from_cv: "CV summary",
 };
@@ -300,6 +291,10 @@ export function SettingsPage() {
   const [changingPassword, setChangingPassword] = useState(false);
   const [localPrefs, setLocalPrefs] = useState<UserPreferences>(DEFAULT_PREFS);
   const [dirty, setDirty] = useState(false);
+  const serverPrefs = useRef<UserPreferences>(DEFAULT_PREFS);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+  const [tidied, setTidied] = useState<string | null>(null);
   const navigate = useNavigate();
   // ?group=account opens that group (the two-step nudge links to it).
   const [activeGroup, setActiveGroup] = useState(() => {
@@ -307,17 +302,11 @@ export function SettingsPage() {
     return SETTINGS_GROUPS.find((x) => x.id === g)?.id ?? SETTINGS_GROUPS[0].id;
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [newLocation, setNewLocation] = useState("");
   const [newAtsBoard, setNewAtsBoard] = useState("");
   const [newShowcase, setNewShowcase] = useState("");
   const [newSkill, setNewSkill] = useState("");
   const [newRole, setNewRole] = useState("");
   const [newIndustry, setNewIndustry] = useState("");
-  const [salaryCurrency, setSalaryCurrency] = useState("EUR");
-  // Raw text for the salary field so it can be genuinely emptied while
-  // typing, binding straight to a number forces it back to "0" on every
-  // keystroke once cleared, making it impossible to type a fresh value.
-  const [minSalaryInput, setMinSalaryInput] = useState<string>(String(DEFAULT_PREFS.min_salary));
   const [newOverrideSkill, setNewOverrideSkill] = useState("");
   const [newOverrideContext, setNewOverrideContext] = useState("");
   const [addingOverride, setAddingOverride] = useState(false);
@@ -367,26 +356,33 @@ export function SettingsPage() {
 
   // sync server prefs into local state once loaded
   useEffect(() => {
-    if (prefs) {
-      setLocalPrefs({
-        ...DEFAULT_PREFS,
-        ...prefs,
-        job_types: { ...DEFAULT_PREFS.job_types, ...(prefs.job_types || {}) },
-        work_mode: { ...DEFAULT_PREFS.work_mode, ...(prefs.work_mode || {}) },
-      });
-      setMinSalaryInput(String(prefs.min_salary ?? DEFAULT_PREFS.min_salary));
-      setDirty(false);
-    }
+    if (!prefs) return;
+    const next = fromServer(prefs);
+    const before = serverPrefs.current;
+    serverPrefs.current = next;
+    if (dirtyRef.current) setLocalPrefs((local) => mergeServerPrefs(local, before, next));
+    else setLocalPrefs(next);
   }, [prefs]);
 
   const saveMutation = useMutation({
-    mutationFn: () => userApi.updatePreferences(localPrefs),
+    mutationFn: async () => {
+      const problem = marketsError(localPrefs.markets);
+      if (problem) throw new Error(problem);
+      return userApi.updatePreferences(localPrefs);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["prefs"] });
       setDirty(false);
       toast.success("Preferences saved");
     },
-    onError: () => toast.error("Failed to save"),
+    onError: (e: any) =>
+      toast.error(
+        e.response?.status === 429
+          ? e.response.data.detail
+          : e.response
+            ? "Failed to save"
+            : e.message,
+      ),
   });
 
   const addOverrideMutation = useMutation({
@@ -494,14 +490,6 @@ export function SettingsPage() {
     }
   };
 
-  const addLocation = () => {
-    if (!newLocation.trim()) return;
-    update({
-      preferred_locations: [...localPrefs.preferred_locations, newLocation.trim()],
-    });
-    setNewLocation("");
-  };
-
   const addShowcase = (name: string) => {
     const n = name.trim();
     if (!n) return;
@@ -526,6 +514,39 @@ export function SettingsPage() {
       showcase_projects: localPrefs.showcase_projects.filter((x) => x !== name),
     });
   };
+
+  const tidyNotes = async () => {
+    try {
+      setTidied(await userApi.tidyNotes(localPrefs.about_me));
+    } catch (e: any) {
+      toast.error(e.response?.data?.detail || "Could not tidy the notes");
+    }
+  };
+
+  const addBoard = async () => {
+    const v = newAtsBoard.trim();
+    const boards = localPrefs.ats_boards || [];
+    if (!v || boards.length >= 40) return;
+    if (boards.includes(v)) return setNewAtsBoard("");
+    try {
+      const got = await userApi.checkBoard(v);
+      // A bad link stays in the box so it can be fixed.
+      if (!got.ok) return void toast.error(got.message);
+      setLocalPrefs((p) => ({ ...p, ats_boards: [...(p.ats_boards || []), v] }));
+      setDirty(true);
+      setNewAtsBoard("");
+      toast.success(got.message);
+    } catch (e: any) {
+      toast.error(e.response?.data?.detail || "Could not check that link");
+    }
+  };
+
+  const onCv = new Set([
+    ...(cv?.structured?.projects || []).map((p) => (p.name || "").trim()),
+    ...(cv?.structured?.experience || []).map((e) =>
+      [e.title, e.company].filter(Boolean).join(" @ "),
+    ),
+  ]);
 
   const clearShowcase = () => {
     update({ showcase_projects: [] });
@@ -556,16 +577,7 @@ export function SettingsPage() {
   const overrides: { skill: string; context: string }[] = overridesData?.overrides ?? [];
 
   const discardChanges = () => {
-    if (prefs) {
-      setLocalPrefs({
-        ...DEFAULT_PREFS,
-        ...prefs,
-        job_types: { ...DEFAULT_PREFS.job_types, ...(prefs.job_types || {}) },
-        work_mode: { ...DEFAULT_PREFS.work_mode, ...(prefs.work_mode || {}) },
-      });
-    } else {
-      setLocalPrefs(DEFAULT_PREFS);
-    }
+    setLocalPrefs(prefs ? fromServer(prefs) : DEFAULT_PREFS);
     setDirty(false);
   };
 
@@ -693,6 +705,7 @@ export function SettingsPage() {
             {/* CV Section */}
             <Section
               title="Your CV"
+              usedBy="rating, CV and job chat"
               subtitle="Upload once. We use it to score jobs and to write tailored CVs."
             >
               {uploading ? (
@@ -829,6 +842,7 @@ export function SettingsPage() {
 
             <Section
               title="Flagship work"
+              usedBy="rating and CV"
               subtitle="Click in the order you want them on the tailored CV. 1 is first. Drop one from Your order, or clear all. Save after you pick."
             >
               <div className="settings-pick-why">
@@ -912,7 +926,12 @@ export function SettingsPage() {
                         <span className="settings-pick-num" aria-hidden>
                           {i + 1}
                         </span>
-                        <span className="settings-pick-order-name">{p}</span>
+                        <span className="settings-pick-order-name">
+                          {p}
+                          {cv?.structured && !onCv.has(p) && (
+                            <span className="settings-pick-meta">not on your CV</span>
+                          )}
+                        </span>
                         <button
                           type="button"
                           className="settings-pick-order-remove"
@@ -936,25 +955,61 @@ export function SettingsPage() {
 
             <Section
               title="Your notes"
+              usedBy="rating, CV and job chat"
               subtitle="What you want the rater to know that is not obvious from the CV. Re-uploading a CV never overwrites this."
             >
               <textarea
                 className="input"
                 placeholder="e.g. Looking to move from backend into AI engineering. Built production LangChain apps but PyTorch isn't on my CV, comfortable learning on the job. Not interested in pure enterprise Java roles."
                 value={localPrefs.about_me}
+                maxLength={5000}
                 onChange={(e) => update({ about_me: e.target.value })}
                 rows={6}
                 style={{ resize: "vertical", lineHeight: 1.6 }}
               />
+              {tidied === null ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={!localPrefs.about_me.trim()}
+                  onClick={tidyNotes}
+                >
+                  Tidy up
+                </button>
+              ) : (
+                <div>
+                  <p className="label">Suggested rewrite. Nothing changes unless you accept.</p>
+                  <p style={{ whiteSpace: "pre-wrap", fontSize: "var(--text-sm)" }}>{tidied}</p>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      update({ about_me: tidied.slice(0, 5000) });
+                      setTidied(null);
+                    }}
+                  >
+                    Accept
+                  </button>{" "}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setTidied(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
             </Section>
             <Section
               title="From your CV"
+              usedBy="rating only"
               subtitle="Parsed from the latest upload. Updates when you re-upload. Used for rating alongside your notes."
             >
               <textarea
                 className="input"
                 placeholder="Upload a CV and the professional summary lands here."
                 value={localPrefs.about_me_from_cv}
+                maxLength={5000}
                 onChange={(e) => update({ about_me_from_cv: e.target.value })}
                 rows={5}
                 style={{ resize: "vertical", lineHeight: 1.6 }}
@@ -1145,7 +1200,7 @@ export function SettingsPage() {
                 show up when you want senior.
               </p>
               {/* Role */}
-              <Section title="Role" subtitle="What titles should we search for?">
+              <Section title="Role" usedBy="search" subtitle="What titles should we search for?">
                 <div style={{ marginBottom: "var(--space-3)" }}>
                   <label className="label">Primary role</label>
                   <input
@@ -1188,6 +1243,7 @@ export function SettingsPage() {
               {/* Experience level */}
               <Section
                 title="Experience level"
+                usedBy="rating and CV; intern and graduate also change search"
                 subtitle="Helps us spot jobs that are too senior or too junior for you."
               >
                 <div className="settings-exp-levels">
@@ -1234,8 +1290,9 @@ export function SettingsPage() {
 
               {/* Nationality + visa status */}
               <Section
-                title="Nationality & visa status"
-                subtitle="Your answer to the sponsorship question below decides whether a job that says 'no sponsorship' is rejected. Everything else here is context and a note. Visa country and type also print on your generated CV."
+                title="Nationality and permit"
+                usedBy="rating and CV"
+                subtitle="Background for every country. Sponsorship and visa type are asked per country below."
               >
                 <div style={{ marginBottom: "var(--space-3)" }}>
                   <label className="label">Nationality</label>
@@ -1254,82 +1311,6 @@ export function SettingsPage() {
                     value={localPrefs.visa_status}
                     onChange={(e) => update({ visa_status: e.target.value })}
                   />
-                </div>
-                <div style={{ marginBottom: "var(--space-3)" }}>
-                  <label className="label">
-                    Can you work in {localPrefs.visa_country || "that country"} without sponsorship?
-                  </label>
-                  <div className="radio-row" role="radiogroup">
-                    {(
-                      [
-                        ["yes", "Yes"],
-                        ["no", "No"],
-                        ["complicated", "It's complicated"],
-                      ] as const
-                    ).map(([v, label]) => (
-                      <label key={v} className="radio-pill">
-                        <input
-                          type="radio"
-                          name="can_work_without_sponsorship"
-                          checked={(localPrefs.can_work_without_sponsorship || "") === v}
-                          onChange={() => update({ can_work_without_sponsorship: v })}
-                        />
-                        {label}
-                      </label>
-                    ))}
-                  </div>
-                  <p className="work-rights-help">
-                    Only "No" can reject a job, and only when the posting itself says it offers no
-                    sponsorship. Other answers just add a note to the rating.
-                  </p>
-                </div>
-                <div
-                  style={{ display: "flex", gap: "var(--space-3)", marginBottom: "var(--space-2)" }}
-                >
-                  <div style={{ flex: 1 }}>
-                    <label className="label">Visa held for (country)</label>
-                    <input
-                      className="input"
-                      placeholder="e.g. Germany"
-                      value={localPrefs.visa_country}
-                      onChange={(e) => update({ visa_country: e.target.value })}
-                    />
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <label className="label">Visa type</label>
-                    <input
-                      className="input"
-                      placeholder="e.g. EU Blue Card"
-                      value={localPrefs.visa_type}
-                      onChange={(e) => update({ visa_type: e.target.value })}
-                    />
-                  </div>
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: "var(--space-2)",
-                    marginTop: "var(--space-2)",
-                  }}
-                >
-                  <Info
-                    size={13}
-                    style={{ color: "var(--text-muted)", flexShrink: 0, marginTop: 1 }}
-                  />
-                  <p
-                    style={{
-                      fontSize: "var(--text-xs)",
-                      color: "var(--text-muted)",
-                      margin: 0,
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    Name the actual permit and what it currently allows, "EU citizen, no
-                    restrictions" or "H-1B, transfer required" are both more useful than just naming
-                    a country. "Visa held for" and "Visa type" are what actually print on your CV,
-                    e.g. "Indian national - eligible to work in Germany (EU Blue Card)".
-                  </p>
                 </div>
               </Section>
 
@@ -1373,81 +1354,64 @@ export function SettingsPage() {
                 </Section>
               </MoreOptions>
 
-              {/* Locations */}
               <Section
-                title="Locations"
-                subtitle="Every location gets its own separate search. Add as many as you want."
+                title="Where do you want to work"
+                subtitle="One card per country. Switch one off to pause it without losing its details."
+                usedBy="search, rating, CV and job chat"
               >
-                <div
-                  style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    gap: "var(--space-2)",
-                    marginBottom: "var(--space-2)",
-                  }}
-                >
-                  {localPrefs.preferred_locations.map((l) => (
-                    <Tag
-                      key={l}
-                      label={l}
-                      onRemove={() =>
-                        update({
-                          preferred_locations: localPrefs.preferred_locations.filter(
-                            (x) => x !== l,
-                          ),
-                        })
-                      }
-                    />
-                  ))}
-                </div>
-                <TagInput
-                  value={newLocation}
-                  onChange={setNewLocation}
-                  onAdd={addLocation}
-                  placeholder="e.g. Dublin Ireland"
-                />
-                {/* quick-add examples */}
-                <div style={{ marginTop: "var(--space-3)" }}>
-                  <p
-                    style={{
-                      fontSize: "var(--text-xs)",
-                      color: "var(--text-muted)",
-                      margin: "0 0 6px",
-                    }}
-                  >
-                    Quick add:
+                {!!prefs?.locations_left_out?.length && (
+                  <p className="work-rights-help">
+                    Not carried over (limit of 8 countries, 5 cities each):{" "}
+                    {prefs.locations_left_out.join(", ")}. Add the ones you still want.
                   </p>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
-                    {LOCATION_EXAMPLES.filter(
-                      (ex) => !localPrefs.preferred_locations.includes(ex),
-                    ).map((ex) => (
-                      <button
-                        key={ex}
-                        onClick={() =>
-                          update({
-                            preferred_locations: [...localPrefs.preferred_locations, ex],
-                          })
-                        }
-                        style={{
-                          fontSize: "var(--text-xs)",
-                          padding: "3px 9px",
-                          borderRadius: "var(--radius-pill)",
-                          cursor: "pointer",
-                          border: "1px dashed var(--border)",
-                          background: "transparent",
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        + {ex}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                )}
+                <MarketCards
+                  markets={localPrefs.markets}
+                  onChange={(markets) => update({ markets })}
+                />
+                <label className="radio-pill" style={{ marginTop: "var(--space-3)" }}>
+                  <input
+                    type="checkbox"
+                    checked={!!localPrefs.use_salary_in_rating}
+                    onChange={(e) => update({ use_salary_in_rating: e.target.checked })}
+                  />
+                  Score jobs lower when they state pay below my salary for that country
+                </label>
+              </Section>
+
+              <Section
+                title="Changing stack or field"
+                subtitle="Optional. Treated as your goal, never as experience you have."
+                usedBy="rating and CV"
+              >
+                <label className="label" htmlFor="switching-from">
+                  From
+                </label>
+                <input
+                  id="switching-from"
+                  className="input settings-field-narrow"
+                  maxLength={100}
+                  placeholder="e.g. Java backend"
+                  value={localPrefs.switching_from}
+                  onChange={(e) => update({ switching_from: e.target.value })}
+                />
+                <label className="label" htmlFor="switching-to">
+                  To
+                </label>
+                <input
+                  id="switching-to"
+                  className="input settings-field-narrow"
+                  maxLength={100}
+                  placeholder="e.g. AI engineering"
+                  value={localPrefs.switching_to}
+                  onChange={(e) => update({ switching_to: e.target.value })}
+                />
               </Section>
 
               <MoreOptions label="Company career pages">
                 <Section
                   title="Company career boards"
+                  usedBy="search"
                   subtitle="Optional. Paste Greenhouse / Lever / Ashby careers URLs (or greenhouse:stripe). Searched with Jooble + Indeed - free public feeds, no API key."
                 >
                   <div
@@ -1473,17 +1437,7 @@ export function SettingsPage() {
                   <TagInput
                     value={newAtsBoard}
                     onChange={setNewAtsBoard}
-                    onAdd={() => {
-                      const v = newAtsBoard.trim();
-                      if (!v) return;
-                      if ((localPrefs.ats_boards || []).includes(v)) {
-                        setNewAtsBoard("");
-                        return;
-                      }
-                      if ((localPrefs.ats_boards || []).length >= 40) return;
-                      update({ ats_boards: [...(localPrefs.ats_boards || []), v] });
-                      setNewAtsBoard("");
-                    }}
+                    onAdd={addBoard}
                     placeholder="https://boards.greenhouse.io/stripe"
                   />
                   <p
@@ -1501,6 +1455,7 @@ export function SettingsPage() {
               {/* Work mode */}
               <Section
                 title="Work mode"
+                usedBy="rating"
                 subtitle="Onsite-only roles will be flagged as a mismatch if not selected here."
               >
                 <div style={{ display: "flex", gap: "var(--space-4)", flexWrap: "wrap" }}>
@@ -1535,45 +1490,10 @@ export function SettingsPage() {
                 </div>
               </Section>
 
-              {/* Job types */}
-              <Section title="Job types" subtitle="What types of roles to include?">
-                <div style={{ display: "flex", gap: "var(--space-3)", flexWrap: "wrap" }}>
-                  {(Object.keys(localPrefs.job_types) as (keyof typeof localPrefs.job_types)[])
-                    .filter((key) => key !== "remote")
-                    .map((key) => (
-                      <label
-                        key={key}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "var(--space-2)",
-                          cursor: "pointer",
-                          fontSize: "var(--text-sm)",
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={localPrefs.job_types[key]}
-                          onChange={(e) =>
-                            update({
-                              job_types: {
-                                ...localPrefs.job_types,
-                                [key]: e.target.checked,
-                              },
-                            })
-                          }
-                        />
-                        <span style={{ color: "var(--text)", textTransform: "capitalize" }}>
-                          {key.replace("_", " ")}
-                        </span>
-                      </label>
-                    ))}
-                </div>
-              </Section>
-
               {/* Avoid industries */}
               <Section
                 title="Industries to avoid"
+                usedBy="rating"
                 subtitle="Jobs in these sectors will be flagged even if technically a skills fit."
               >
                 <div
@@ -1609,6 +1529,7 @@ export function SettingsPage() {
               {/* Key skills */}
               <Section
                 title="Key skills"
+                usedBy="search"
                 subtitle="Search queries only, keep this to about 8 short names (Python, FastAPI, React). The full skill list on your CV is already used for rating. Re-upload refreshes this list from the new CV."
               >
                 <div
@@ -1641,99 +1562,11 @@ export function SettingsPage() {
                 />
               </Section>
 
-              {/* Minimum salary */}
-              <Section
-                title="Minimum salary"
-                subtitle="Only used when the option below is on. Pick the currency that matches your target market."
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "var(--space-3)",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <select
-                    value={salaryCurrency}
-                    onChange={(e) => setSalaryCurrency(e.target.value)}
-                    className="input"
-                    style={{ maxWidth: 90, cursor: "pointer" }}
-                  >
-                    {CURRENCIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    className="input"
-                    type="number"
-                    value={minSalaryInput}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setMinSalaryInput(raw);
-                      if (raw !== "") update({ min_salary: parseInt(raw, 10) || 0 });
-                    }}
-                    onBlur={() => {
-                      if (minSalaryInput === "") {
-                        setMinSalaryInput("0");
-                        update({ min_salary: 0 });
-                      }
-                    }}
-                    style={{ maxWidth: 140 }}
-                  />
-                  <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
-                    per year
-                  </span>
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: "var(--space-2)",
-                    marginTop: "var(--space-2)",
-                  }}
-                >
-                  <Info
-                    size={13}
-                    style={{ color: "var(--text-muted)", flexShrink: 0, marginTop: 1 }}
-                  />
-                  <p
-                    style={{
-                      fontSize: "var(--text-xs)",
-                      color: "var(--text-muted)",
-                      margin: 0,
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    €40-70k is mid-level in Ireland · ₹20-40 LPA is strong in India · AED 15-25k/mo
-                    is good in UAE (tax-free, higher real value than EUR equivalent).
-                  </p>
-                </div>
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    marginTop: "var(--space-3)",
-                    fontSize: "var(--text-sm)",
-                    cursor: "pointer",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={!!localPrefs.use_salary_in_rating}
-                    onChange={(e) => update({ use_salary_in_rating: e.target.checked })}
-                  />
-                  Use my minimum salary when rating (jobs that state lower pay score lower)
-                </label>
-              </Section>
-
               {/* Skill overrides */}
               <MoreOptions label="Skills not on your CV">
                 <Section
                   title="Skill overrides"
+                  usedBy="rating, CV and job chat"
                   subtitle="Skills you have that are not on your CV. We count them when scoring jobs, so they stop showing as gaps."
                 >
                   {overrides.length > 0 && (
@@ -2324,19 +2157,23 @@ function AiModelPicker({
     !models.some((m) => m.provider === currentProvider && m.model === currentModel);
 
   const switchMutation = useMutation({
-    mutationFn: (next: { provider: string; model: string; label: string }) =>
-      userApi.updatePreferences({
+    mutationFn: async (next: { provider: string; model: string; label: string }) => {
+      const problem = marketsError(localPrefs.markets);
+      if (problem) throw new Error(problem);
+      return userApi.updatePreferences({
         ...localPrefs,
         [providerField]: next.provider,
         [modelField]: next.model,
-      }),
+      });
+    },
     onSuccess: (_data, next) => {
       setLocalPrefs((p) => ({ ...p, [providerField]: next.provider, [modelField]: next.model }));
       queryClient.invalidateQueries({ queryKey: ["prefs"] });
       toast.success(`${title} switched to ${next.label}`);
       setPendingSelection(null);
     },
-    onError: () => toast.error(`Failed to switch ${title.toLowerCase()}`),
+    onError: (e: any) =>
+      toast.error(e.response ? `Failed to switch ${title.toLowerCase()}` : e.message),
   });
 
   const requestMutation = useMutation({
@@ -2351,7 +2188,8 @@ function AiModelPicker({
       toast.success("Request sent, we'll email you when it's ready");
       setShowRequestModel(false);
     },
-    onError: () => toast.error("Failed to send request"),
+    onError: (e: any) =>
+      toast.error(e.response?.status === 429 ? e.response.data.detail : "Failed to send request"),
   });
 
   const handleSelect = (value: string) => {
@@ -3337,16 +3175,19 @@ function SectionGroup({
 function Section({
   title,
   subtitle,
+  usedBy,
   children,
 }: {
   title: string;
   subtitle: string;
+  usedBy?: string;
   children: React.ReactNode;
 }) {
   return (
     <div className="card settings-section-card">
       <h3 className="settings-section-title">{title}</h3>
       <p className="settings-section-sub">{subtitle}</p>
+      {usedBy && <p className="settings-used-by">Used by: {usedBy}</p>}
       {children}
     </div>
   );

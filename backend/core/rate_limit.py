@@ -26,6 +26,8 @@ _LIMITS: dict[str, tuple[int, int]] = {
     "job_chat": (30, 60),
     "cv_upload": (20, 60),
     "cv_preview": (30, 60),
+    "prefs_save": (20, 60),  # also the notes tidy-up, which calls the LLM
+    "model_request": (3, 3600),  # emails the admin
 }
 
 # Prune stale keys every N calls to prevent unbounded memory growth on long-running servers

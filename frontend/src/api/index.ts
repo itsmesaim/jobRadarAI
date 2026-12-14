@@ -473,6 +473,14 @@ export const userApi = {
     const res = await api.patch("/users/preferences", prefs);
     return res.data;
   },
+  tidyNotes: async (text: string) => {
+    const res = await api.post("/users/notes/tidy", { text });
+    return res.data.text as string;
+  },
+  checkBoard: async (entry: string) => {
+    const res = await api.post("/users/ats-boards/check", { entry });
+    return res.data as { ok: boolean; openings: number; message: string };
+  },
   getCvTemplates: async () => {
     const res = await api.get("/users/cv-templates");
     return res.data as {

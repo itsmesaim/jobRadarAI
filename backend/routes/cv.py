@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from database import get_database
 from deps import get_current_user
+from services.markets import MAX_MARKETS, Market, markets_of, split_location
 from services.cv_parser import process_cv, search_skills_from_cv
 from services.limits import (
     check_ai_token_quota,
@@ -157,11 +158,21 @@ def _autofill_preferences_from_cv(structured: dict, user: dict | None = None) ->
         fields["primary_role"] = experience[0]["title"]
 
     location = (structured.get("location") or "").strip()
-    existing_locations = [
-        loc for loc in (user.get("preferred_locations") or []) if str(loc).strip()
-    ]
-    if location and not existing_locations:
-        fields["preferred_locations"] = [location]
+    saved = user.get("markets")
+    nothing_chosen = saved == [] or (
+        saved is None
+        and not any(str(x).strip() for x in user.get("preferred_locations") or [])
+    )
+    if location and nothing_chosen:
+        country, city = split_location(location)
+        cards = markets_of(user)  # may hold a switched-off card with the visa answer
+        card = next((c for c in cards if c["country"] == country), None)
+        if not card:
+            card = Market(country=country).model_dump()
+            cards.append(card)
+        card["active"] = True
+        card["cities"] = [city] if city else []
+        fields["markets"] = cards[:MAX_MARKETS]
 
     search = search_skills_from_cv(structured.get("skills") or [])
     if search:
@@ -169,7 +180,7 @@ def _autofill_preferences_from_cv(structured: dict, user: dict | None = None) ->
 
     summary = (structured.get("summary") or "").strip()
     if summary:
-        fields["about_me_from_cv"] = summary
+        fields["about_me_from_cv"] = summary[:5000]  # the Settings save cap
 
     return fields
 

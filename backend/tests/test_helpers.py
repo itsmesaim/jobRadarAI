@@ -26,7 +26,6 @@ from services.rating import (
 )
 from services.vectorstore import build_faiss_index, chunk_text
 
-
 # ── security ────────────────────────────────────────────────────────────────
 
 

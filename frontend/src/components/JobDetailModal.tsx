@@ -28,23 +28,10 @@ const MIN_APPLY_PACK_SCORE = 6;
 
 // Rotates under the button while draft/ATS/revision run (often minutes).
 const PACK_WAIT_LINES = [
-  "WIRE: Better days are coming. This pack is one of them. Hang on.",
-  "Tolstoy: “The two most powerful warriors are patience and time.”",
-  "FACT: Honey never spoils. Neither did your CV. We're just tailoring it.",
-  "DISPATCH: Octopuses have three hearts. This pack has three passes. You're on them.",
-  "Edison: “Everything comes to him who hustles while he waits.” That's you.",
-  "FACT: A banana is a berry. A strawberry isn't. We're still writing bullets.",
-  "NOTE: Oxford is older than the Aztec Empire. This wait is not.",
-  "Rousseau: “Patience is bitter, but its fruit is sweet.” PDF incoming.",
-  "FACT: The shortest war lasted 38 minutes. You're already past that.",
-  "WIRE: A day on Venus is longer than its year. This wait is not.",
-  "FACT: Wombats poop cubes. We output PDFs. Both take a minute.",
-  "DISPATCH: There's a jellyfish that can reverse aging. Your cover letter cannot. Yet.",
-  "NOTE: Cleopatra lived closer to the Moon landing than to the pyramids. Perspective.",
-  "WIRE: A flock of flamingos is a flamboyance. A flock of bullets is a CV.",
-  "FACT: Shakespeare coined “swagger.” Your summary is getting some.",
-  "Better days are called Saturday, Sunday, and “apply pack ready.” Almost.",
-  "You can close this. Come back in a few minutes. It keeps cooking in the background.",
+  "Writing your tailored CV and cover letter. This can take a few minutes.",
+  "The draft is checked against your CV before you see it.",
+  "You can close this window and come back. The pack keeps building.",
+  "When it is ready, read the CV and letter before you send them.",
 ];
 
 interface Props {

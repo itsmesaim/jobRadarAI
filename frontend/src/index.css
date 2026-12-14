@@ -9010,3 +9010,9 @@
     color: var(--text);
   }
 }
+
+.settings-used-by {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}

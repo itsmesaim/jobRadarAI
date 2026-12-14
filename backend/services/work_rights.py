@@ -28,9 +28,30 @@ _NO_SPONSOR = [
 # Country answers are matched against the job's location text. Small on purpose:
 # an unknown location is treated as "not the same country" and only gets a note.
 _COUNTRY_WORDS = {
+    "india": [
+        "india",
+        "bangalore",
+        "bengaluru",
+        "mumbai",
+        "hyderabad",
+        "delhi",
+        "pune",
+        "chennai",
+    ],
+    "united arab emirates": [
+        "united arab emirates",
+        "uae",
+        "dubai",
+        "abu dhabi",
+        "sharjah",
+    ],
+    "saudi arabia": ["saudi arabia", "riyadh", "jeddah", "dammam"],
+    "qatar": ["qatar", "doha"],
     "ireland": ["ireland", "dublin", "cork", "galway", "limerick", "waterford"],
     "united kingdom": [
         "united kingdom",
+        "northern ireland",
+        "belfast",
         "uk",
         "england",
         "scotland",
@@ -55,6 +76,7 @@ _COUNTRY_WORDS = {
 }
 _ALIAS = {
     "uk": "united kingdom",
+    "uae": "united arab emirates",
     "great britain": "united kingdom",
     "britain": "united kingdom",
     "usa": "united states",
@@ -64,6 +86,12 @@ _ALIAS = {
     "holland": "netherlands",
     "republic of ireland": "ireland",
 }
+
+
+def has_word(text: str, word: str) -> bool:
+    """Whole word, and "Northern Ireland" is not "Ireland"."""
+    skip = r"(?<!northern )" if word == "ireland" else ""
+    return bool(re.search(rf"{skip}\b{re.escape(word)}\b", text, re.I))
 
 
 def says_no_sponsorship(text: str) -> str | None:
@@ -92,14 +120,36 @@ def in_country(job: dict, country: str) -> bool:
         return True
     where = " ".join(str(job.get(k) or "") for k in ("location", "country")).lower()
     words = _COUNTRY_WORDS.get(want, [want])
-    return any(re.search(rf"\b{re.escape(w)}\b", where) for w in words)
+    return any(has_word(where, w) for w in words)
 
 
-def prompt_line(user: dict) -> str:
-    country = (user.get("visa_country") or "").strip() or "the target country"
-    ans = normalize_answer(user.get("can_work_without_sponsorship"))
+def _answer(user: dict, job: dict | None) -> tuple[str, str, bool]:
+    """(country, yes|no|complicated|"", does the answer apply to this job)."""
+    if user.get("markets") is None:  # saved before country cards: the one old answer
+        country = (user.get("visa_country") or "").strip()
+        applies = in_country(job or {}, country)
+        return (
+            country,
+            normalize_answer(user.get("can_work_without_sponsorship")),
+            applies,
+        )
+
+    from services.markets import work_market  # markets imports this module
+
+    card = work_market(user, job)
+    if not card:
+        return "", "", False
+    ans = {"not_needed": "yes", "needed": "no"}.get(
+        card.get("sponsorship"), card.get("sponsorship") or ""
+    )
+    return card["country"], ans, True
+
+
+def prompt_line(user: dict, job: dict | None = None) -> str:
+    country, ans, _ = _answer(user, job)
     return (
-        f"Can work in {country} without sponsorship: {LABELS.get(ans, 'not answered')}"
+        f"Can work in {country or 'the target country'} without sponsorship: "
+        f"{LABELS.get(ans, 'not answered')}"
     )
 
 
@@ -107,10 +157,10 @@ def apply(rating: dict, job: dict, user: dict, jd_text: str) -> dict:
     phrase = says_no_sponsorship(jd_text)
     if not phrase:
         return rating
-    ans = normalize_answer(user.get("can_work_without_sponsorship"))
+    _, ans, applies = _answer(user, job)
     if ans == "yes":
         return rating
-    if ans == "no" and in_country(job, user.get("visa_country") or ""):
+    if ans == "no" and applies:
         rating["auto_reject"] = True
         rating["structural_mismatch"] = True
         rating["score"] = min(int(rating.get("score") or 0), 2)

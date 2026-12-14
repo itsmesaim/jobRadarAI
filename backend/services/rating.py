@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 
 from database import get_database
+from services.markets import market_for_job, salary_text
 from services.job_age import is_stale
 from config import settings
 from services.ai_usage import (
@@ -51,7 +52,6 @@ from services.limits import (
     refund_rating,
 )
 from services.vectorstore import build_faiss_index, chunk_text, retrieve_top_k
-
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
@@ -568,7 +568,7 @@ to be roasted. Do not soften it into generic encouragement.
 # ── Context builders ──────────────────────────────────────────────────────────
 
 
-def _build_constraints_block(user: dict) -> str:
+def _build_constraints_block(user: dict, job: dict | None = None) -> str:
     """Candidate stated preferences injected into the rating prompt."""
     experience_level = user.get("experience_level", "mid")
     nationality = user.get("nationality", "")
@@ -585,20 +585,28 @@ def _build_constraints_block(user: dict) -> str:
         f"Nationality: {nationality or 'not specified'}",
         f"Visa/permit status: {visa_status or 'not specified'}",
         f"Work authorization: {work_auth or 'not specified'}",
-        work_rights.prompt_line(user),
+        work_rights.prompt_line(user, job),
         "Work rights are decided in code from the line above: do not judge visa, "
         "sponsorship or right-to-work yourself, and do not reject or lower the score for them.",
         f"Acceptable work modes: {modes_str}",
     ]
     if avoid_industries:
         lines.append(f"Industries to avoid: {', '.join(avoid_industries)}")
-    # Opt-in only: the candidate asked for salary to count when rating.
-    min_salary = user.get("min_salary", 0) or 0
-    if user.get("use_salary_in_rating") and min_salary > 0:
+    # Opt-in only, and only the figure saved for this job's own country.
+    salary = salary_text(market_for_job(user, job))
+    if user.get("use_salary_in_rating") and salary:
         lines.append(
-            f"Minimum salary: {min_salary} per year (currency not stated). Lower the "
-            "score only when the JD states pay that is clearly below this in a "
-            "comparable currency. If no pay is listed, ignore salary."
+            f"Expected salary for this country: {salary}. Lower the score only when "
+            "the JD states pay clearly below this in the same currency. Never "
+            "convert currencies."
+        )
+    switching_from = str(user.get("switching_from") or "").strip()
+    switching_to = str(user.get("switching_to") or "").strip()
+    if switching_from or switching_to:
+        lines.append(
+            f"The candidate says they are switching from {switching_from or 'their current work'} "
+            f"to {switching_to or 'something new'}. This is their goal, not experience: "
+            "do not credit work they have not done."
         )
 
     return "\n".join(lines)
@@ -795,7 +803,7 @@ Education: {json.dumps(structured.get("education", []))}
     # Build all context blocks
     about_me_block = _build_about_me_block(user)
     overrides_block = _build_overrides_block(user)
-    constraints_block = _build_constraints_block(user)
+    constraints_block = _build_constraints_block(user, job)
     calibration_block = _build_calibration_notes_block(user)
 
     from services.jd_text import is_incomplete_jd
@@ -1771,7 +1779,7 @@ async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
     )
 
     about_me = user.get("about_me", "").strip()
-    constraints_text = _build_constraints_block(user)
+    constraints_text = _build_constraints_block(user, job)
 
     from services.jd_text import is_incomplete_jd
 

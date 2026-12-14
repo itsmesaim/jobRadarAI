@@ -89,13 +89,15 @@ async def draft_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict
     draft_llm = llm.with_structured_output(
         ap.ApplyPackDraft, include_raw=True, method="function_calling", **kwargs
     )
-    draft_human = f"""
+    draft_human = (
+        f"""
     {state["job_header"]}
 
     {state["jd_block"]}
 
     {state["master_cv"]}
-    """.strip()  # the CV goes in once: a JSON copy of it (cv_context) only doubled the input tokens
+    """.strip()
+    )  # the CV goes in once: a JSON copy of it (cv_context) only doubled the input tokens
     draft = await ap._run_structured(
         draft_llm,
         [

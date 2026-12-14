@@ -8,6 +8,7 @@ Free, keyless board APIs. User supplies board URLs or `ats:slug` entries in
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timezone
 
 from config import settings
@@ -39,7 +40,16 @@ _LEVER_HOSTS = ("jobs.lever.co", "api.lever.co", "api.eu.lever.co")
 _ASHBY_HOSTS = ("jobs.ashbyhq.com", "api.ashbyhq.com")
 
 
+_SLUG = re.compile(r"[\w-][\w.-]*")
+
+
 def parse_ats_board(entry: str) -> tuple[str, str] | None:
+    """(ats, slug) for a usable entry. The slug goes into an API URL, so it is checked."""
+    board = _parse_entry(entry)
+    return board if board and _SLUG.fullmatch(board[1]) else None
+
+
+def _parse_entry(entry: str) -> tuple[str, str] | None:
     """Return (ats, slug) from a URL or `greenhouse:stripe` / bare slug guess."""
     raw = (entry or "").strip()
     if not raw:
@@ -194,6 +204,34 @@ _FETCHERS = {
     "lever": _fetch_lever,
     "ashby": _fetch_ashby,
 }
+
+
+async def check_board(entry: str) -> tuple[bool, int, str]:
+    """(ok, openings, message) for one careers link the user wants to add."""
+    board = parse_ats_board(entry)
+    if not board:
+        return False, 0, "Paste a Greenhouse, Lever or Ashby careers link."
+    name, slug = board
+    statuses: list[int] = []
+
+    async def note(response: httpx.Response) -> None:
+        statuses.append(response.status_code)
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=15,
+            headers={"User-Agent": _USER_AGENT},
+            event_hooks={"response": [note]},
+        ) as client:
+            openings = len(await _FETCHERS[name](client, slug))
+    except Exception:
+        return False, 0, "Could not reach that careers page. Try again in a minute."
+    if not openings:
+        # A 404 means no such company; an empty list is a real one not hiring today.
+        if statuses and all(s == 404 for s in statuses):
+            return False, 0, f"No careers page found for {slug}. Check the link."
+        return True, 0, f"Added. {slug} has 0 open jobs right now."
+    return True, openings, f"{openings} open jobs found."
 
 
 async def crawl_jobs_for_user_ats_boards(

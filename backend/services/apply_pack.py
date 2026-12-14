@@ -722,7 +722,7 @@ def _format_skills_by_category(skills: list) -> str:
     return "  " + ", ".join(skills)
 
 
-def _format_master_cv(user: dict) -> str:
+def _format_master_cv(user: dict, job: dict | None = None) -> str:
     """Human-readable master CV, source of truth for tailoring (not marketing copy)."""
     cv = user.get("cv", {})
     structured = cv.get("structured", {}) or {}
@@ -790,7 +790,7 @@ KNOWLEDGE OVERRIDES:
 {overrides_text}
 
 CONSTRAINTS:
-{_build_constraints_block(user)}
+{_build_constraints_block(user, job)}
 
 EXPERIENCE:
 {experience_text}
@@ -810,7 +810,7 @@ LANGUAGES:
 """.strip()
 
 
-def _cv_context(user: dict) -> str:
+def _cv_context(user: dict, job: dict | None = None) -> str:
     cv = user.get("cv", {})
     structured = cv.get("structured", {}) or {}
     overrides = user.get("skill_overrides", {}) or {}
@@ -825,7 +825,7 @@ def _cv_context(user: dict) -> str:
         "languages": structured.get("languages", []),
         "about_me": user.get("about_me", ""),
         "skill_overrides": overrides,
-        "constraints": _build_constraints_block(user),
+        "constraints": _build_constraints_block(user, job),
     }
     return json.dumps(payload, indent=2)[:12000]
 
@@ -965,9 +965,7 @@ def build_one_shot_instructions(user: dict, job: dict, rating: dict) -> str:
         f"FIT SCORE is {score}/10, below 7, so lead Key Projects with the single most directly "
         "relevant Production-tier project rather than spreading emphasis evenly across several."
         if isinstance(score, (int, float)) and score < 7
-        else f"FIT SCORE is {score}/10."
-        if score is not None
-        else ""
+        else f"FIT SCORE is {score}/10." if score is not None else ""
     )
     return f"""
 ══════════════════════════════════════════════════════════════
@@ -1445,7 +1443,7 @@ async def generate_apply_pack_stream(
     usage_kwargs = dict(user_id=user_id, provider=provider, model=model)
 
     jd_block = fence("JOB DESCRIPTION", jd_text)
-    master_cv = _format_master_cv(user)
+    master_cv = _format_master_cv(user, job)
     job_identity = fence(
         "JOB TITLE / COMPANY / LOCATION",
         f"Title: {job.get('title')}\nCompany: {job.get('company')}\nLocation: {job.get('location', '')}",
@@ -1574,7 +1572,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             job_header=job_header,
             jd_block=jd_block,
             master_cv=master_cv,
-            cv_context=_cv_context(user),
+            cv_context=_cv_context(user, job),
             llm=llm,
             kwargs=kwargs,
             usage_kwargs=usage_kwargs,

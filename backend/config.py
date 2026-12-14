@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
     password_reset_expire_minutes: int = 60  # reset link validity
     frontend_url: str = "http://localhost:5173"
+    # Admin site address for links in admin mail. Empty: frontend_url/<admin path>.
+    admin_url: str = ""
 
     # Optional SMTP - required to email reset links in production
     smtp_host: str = ""
@@ -70,7 +72,7 @@ class Settings(BaseSettings):
         "http://localhost:5175",  # admin app dev
         "http://127.0.0.1:5175",
         # "http://localhost:3000",  # CRA / Next dev
-        # Both addresses work until the server is switched (see README, Switching the public address).
+        # Both addresses work until the server is switched (see guides/deployment.md, Switching the public address).
         "https://jobradar.saimjs.com",
         "https://candour.saimjs.com",
     ]
@@ -113,7 +115,9 @@ class Settings(BaseSettings):
     # Lets you mix providers, e.g. parse CV with OpenAI, rate jobs with fast Grok.
     # Control everything via .env (RATING_MODEL, RATING_PROVIDER, etc.)
     rating_model: str = ""
-    rating_provider: str = ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
+    rating_provider: str = (
+        ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
+    )
     # Max concurrent LLM calls during bulk rating. Every call now uses the
     # full-length prompt (see rating.py), so this directly controls tokens/min
     # sent to your rating provider - lower it if you hit 429 TPM rate limits

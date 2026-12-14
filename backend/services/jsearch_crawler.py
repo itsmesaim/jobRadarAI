@@ -18,6 +18,7 @@ from services import api_quota, search_cache
 from services import source_errors as se
 from services.jd_text import is_incomplete_jd
 from services.job_dedup import content_fingerprint, hash_url, insert_job_if_new
+from services.markets import search_locations
 from services.jobsapi_indeed_crawler import (
     _build_search_terms,
     _detect_country_code,
@@ -93,7 +94,7 @@ async def crawl_jobs_for_user_jsearch(
     user_id = str(user["_id"])
 
     terms = _build_search_terms(user)
-    locations = [x for x in (user.get("preferred_locations") or []) if str(x).strip()]
+    locations = search_locations(user)
     # ponytail: first terms x first locations until the call cap; smarter spreading if the plan grows
     pairs = [(t, loc) for t in terms for loc in locations][: settings.jsearch_max_calls]
 

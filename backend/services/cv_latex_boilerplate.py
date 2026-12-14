@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
+from services.markets import work_market
 from services import keyword_coverage
 
 # Geometry skins for cv_template_preset (slate | classic | compact | technical).
@@ -360,7 +361,7 @@ def _contact_line(user: dict) -> str:
     return _SEP.join(parts)
 
 
-def _header_links_line(user: dict) -> str:
+def _header_links_line(user: dict, job: dict | None = None) -> str:
     """Second header line from THIS user's links + visa/location, not a fixed Ireland line."""
     structured = (user.get("cv") or {}).get("structured") or {}
     links = structured.get("links") or {}
@@ -375,7 +376,7 @@ def _header_links_line(user: dict) -> str:
     github = _safe_url(links.get("github"))
     if github:
         parts.append(f"\\href{{{github}}}{{GitHub}}")
-    auth = _work_auth_line(user)
+    auth = _work_auth_line(user, job)
     if auth:
         parts.append(auth)
     if not parts:
@@ -383,12 +384,21 @@ def _header_links_line(user: dict) -> str:
     return _SEP.join(parts)
 
 
-def _work_auth_line(user: dict) -> str:
+def _work_auth_line(user: dict, job: dict | None = None) -> str:
     """Built only from what the user explicitly declared in Settings
     (nationality, visa_country, visa_type) - never guessed from the CV's
     free-text location, which conflates city and country."""
-    country = (user.get("visa_country") or "").strip()
-    visa_type = (user.get("visa_type") or "").strip()
+    if user.get("markets") is None:  # saved before country cards
+        country = (user.get("visa_country") or "").strip()
+        visa_type = (user.get("visa_type") or "").strip()
+    else:
+        card = work_market(user, job) or {}
+        answer = card.get("sponsorship")
+        visa_type = card.get("visa_type") or ""
+        # Never claim eligibility the user did not state for this country.
+        claim = answer == "not_needed" or (visa_type and answer != "needed")
+        country = card.get("country", "") if claim else ""
+        visa_type = visa_type if claim else ""
 
     lead = ""  # hard rule: never put nationality in the CV header
     if country and visa_type:
@@ -502,6 +512,7 @@ def personalize_boilerplate(
     projects_override: str | None = None,
     summary_override: str | None = None,
     skills_override: str | None = None,
+    job: dict | None = None,
 ) -> str:
     """Fill header placeholders from parsed CV; leave body placeholders for external LLM.
 
@@ -590,7 +601,7 @@ def personalize_boilerplate(
     replacements = {
         "NAME_PLACEHOLDER": _latex_escape(name),
         "{{{CONTACT_LINE}}}": _contact_line(user),
-        "{{{LINKS_LINE}}}": _header_links_line(user),
+        "{{{LINKS_LINE}}}": _header_links_line(user, job),
         "{{{SUMMARY_PLACEHOLDER}}}": summary,
         "{{{SKILLS_PLACEHOLDER}}}": skills,
         "{{{EXPERIENCE_PLACEHOLDER}}}": experience,
@@ -701,7 +712,7 @@ def assemble_cover_letter_tex(user: dict, job: dict, parsed) -> str:
     replacements = {
         "NAME_PLACEHOLDER": _latex_escape(name),
         "{{{CONTACT_LINE}}}": _contact_line(user),
-        "{{{LINKS_LINE}}}": _header_links_line(user),
+        "{{{LINKS_LINE}}}": _header_links_line(user, job),
         "{{{DATE_PLACEHOLDER}}}": datetime.now(timezone.utc).strftime("%B %-d, %Y"),
         "{{{ROLE_PLACEHOLDER}}}": _latex_escape(job.get("title") or "the role"),
         "{{{COMPANY_PLACEHOLDER}}}": _latex_escape(
@@ -819,6 +830,7 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
         projects_override=projects_tex,
         summary_override=summary_tex,
         skills_override=skills_tex,
+        job=job,
     )
     return tex, dropped
 
@@ -900,7 +912,7 @@ def compile_apply_pack_cv_pdf(
 
 def format_boilerplate_section(user: dict, job: dict) -> str:
     filename = suggested_tex_filename(user, job)
-    body = personalize_boilerplate(user)
+    body = personalize_boilerplate(user, job=job)
     custom_warning = (
         "WARNING: custom .tex template in use. The pipe-rendering/ligature fix "
         "(fontspec Ligatures={NoCommon,NoDiscretionary}, \\clubpenalty/\\widowpenalty) is "

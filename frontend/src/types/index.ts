@@ -136,27 +136,31 @@ export interface WorkMode {
   onsite: boolean;
 }
 
+export interface Market {
+  country: string;
+  cities: string[];
+  active: boolean;
+  sponsorship: "" | "not_needed" | "needed" | "complicated";
+  visa_type: string;
+  salary_amount: number | null;
+  salary_currency: string;
+  salary_period: "" | "year" | "month";
+}
+
 export interface UserPreferences {
-  preferred_locations: string[];
+  markets: Market[];
+  /** Old locations that did not fit on the cards. Read only. */
+  locations_left_out?: string[];
+  switching_from: string;
+  switching_to: string;
   primary_role: string;
   secondary_roles: string[];
-  job_types: {
-    full_time: boolean;
-    internship: boolean;
-    contract: boolean;
-    remote: boolean;
-    graduate: boolean;
-  };
-  min_salary: number;
   use_salary_in_rating?: boolean;
   key_skills: string[];
-  experience_level: "junior" | "mid" | "senior";
+  experience_level: "intern" | "graduate" | "junior" | "mid" | "senior";
   nationality: string;
-  can_work_without_sponsorship?: "" | "yes" | "no" | "complicated";
   visa_status: string;
   work_authorization: string;
-  visa_country: string;
-  visa_type: string;
   avoid_industries: string[];
   work_mode: WorkMode;
   about_me: string;

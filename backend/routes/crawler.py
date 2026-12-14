@@ -16,6 +16,7 @@ from database import get_database
 from deps import get_current_user
 from services import search_cache
 from services import source_errors as se
+from services.markets import search_locations
 from services.ats_boards_crawler import crawl_jobs_for_user_ats_boards
 from services.job_age import is_open, open_fields, open_job_query
 from services.jooble_crawler import crawl_jobs_for_user_jooble
@@ -30,7 +31,6 @@ from services.limits import (
     release_task,
     task_running,
 )
-
 
 router = APIRouter(prefix="/crawler", tags=["crawler"])
 
@@ -142,6 +142,18 @@ async def manual_search(user=Depends(get_current_user)):
         )
     charged = False
     try:
+        # Cards exist but all are off: say so before anything is charged.
+        # Career boards do not need a country, so they can still be searched.
+        if (
+            user.get("markets")
+            and not search_locations(user)
+            and not user.get("ats_boards")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Switch on at least one country in Settings, then search.",
+            )
+
         # Freemium check
         allowed, message, remaining = await check_and_increment_search(user)
         if not allowed:

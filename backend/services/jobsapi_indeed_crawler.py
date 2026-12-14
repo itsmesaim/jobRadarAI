@@ -15,6 +15,7 @@ from config import settings
 from database import get_database
 from services import search_cache
 from services import source_errors as se
+from services.markets import search_locations
 from services.cv_parser import flatten_skills, search_skills_from_cv
 from services.jooble_crawler import _mentions
 from services.jd_text import MIN_JD_LENGTH, is_incomplete_jd
@@ -35,6 +36,9 @@ def _build_search_terms(user: dict) -> list[str]:
         for r in [user.get("primary_role"), *(user.get("secondary_roles") or [])]
         if r and str(r).strip()
     ]
+    level = user.get("experience_level")
+    if level in ("intern", "graduate"):
+        roles = [role if level in role.lower() else f"{level} {role}" for role in roles]
 
     key_skills = user.get("key_skills", [])
     if not key_skills:
@@ -79,12 +83,22 @@ def _detect_country_code(location: str) -> str:
         ]
     ):
         return "in"
-    if any(f" {x} " in loc for x in ["uae", "dubai", "abu dhabi", "sharjah"]):
+    if any(
+        f" {x} " in loc
+        for x in ["uae", "united arab emirates", "dubai", "abu dhabi", "sharjah"]
+    ):
         return "ae"
+    if any(f" {x} " in loc for x in ["saudi arabia", "riyadh", "jeddah", "dammam"]):
+        return "sa"
+    if any(f" {x} " in loc for x in ["qatar", "doha"]):
+        return "qa"
     if any(
         f" {x} " in loc
         for x in [
             "uk",
+            "united kingdom",
+            "england",
+            "scotland",
             "london",
             "manchester",
             "birmingham",
@@ -174,9 +188,7 @@ async def crawl_jobs_for_user_jobsapi(
         user = fresh_user
 
     search_terms = _build_search_terms(user)
-    locations = [
-        loc for loc in (user.get("preferred_locations") or []) if str(loc).strip()
-    ]
+    locations = search_locations(user)
 
     headers = _jobsapi_headers()
 

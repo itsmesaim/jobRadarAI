@@ -8,6 +8,7 @@ Allowlist beats a model refuse-flag on on-topic asks; do not roast on LLM errors
 from __future__ import annotations
 
 import logging
+from services.markets import market_for_job, salary_text
 from services.tracing import trace
 import re
 from datetime import datetime, timezone
@@ -101,6 +102,7 @@ ON-TOPIC reply format (plain text, use **bold** for labels):
 2) Blank line, then bullets starting with "- "
 3) End with **Next:** and one concrete action
 If answering form questions: fill answers[] (one per question) and keep reply short.
+For expected salary use only EXPECTED_SALARY from MASTER_CV. Never estimate or convert one.
 If USER_MESSAGE states first-hand experience with a skill, also fill proposed_fact
 (skill + exact quote from USER_MESSAGE) and still answer the request in full.
 CHAT_HISTORY (when present) is the earlier part of this conversation, including
@@ -517,6 +519,15 @@ def plain_cv_words(text: str | None) -> str:
     return _MASTER_CV_RE.sub("your CV", (text or "").strip())
 
 
+def _chat_cv(user: dict, job: dict) -> str:
+    """The CV plus the salary the user saved for this job's country. Part of MASTER_CV
+    so the fact checker accepts it too."""
+    salary = salary_text(market_for_job(user, job)) or (
+        "not given. If a form asks, write [your expected salary]."
+    )
+    return f"{_format_master_cv(user, job)}\n\nEXPECTED_SALARY: {salary}"
+
+
 @trace("job_chat.reply")
 async def reply_to_job_chat(
     *,
@@ -539,7 +550,7 @@ async def reply_to_job_chat(
         return routed
 
     jd = (job.get("full_text") or "")[:JOB_CHAT_JD_CHARS]
-    master = _format_master_cv(user)
+    master = _chat_cv(user, job)
     rating_blob = (
         f"score={rating.get('score')}\n"
         f"strengths={rating.get('matched_strengths')}\n"

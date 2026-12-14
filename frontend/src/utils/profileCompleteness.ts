@@ -19,8 +19,8 @@ export function getMissingProfileFields(
   if (!prefs?.primary_role?.trim()) {
     missing.push({ key: "primary_role", label: "Primary role", group: "search" });
   }
-  if (!prefs?.preferred_locations?.length) {
-    missing.push({ key: "preferred_locations", label: "Job location", group: "search" });
+  if (!prefs?.markets?.some((m) => m.active)) {
+    missing.push({ key: "markets", label: "A country to search", group: "search" });
   }
   if (!prefs?.experience_level) {
     missing.push({ key: "experience_level", label: "Experience level", group: "search" });

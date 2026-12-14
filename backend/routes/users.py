@@ -19,7 +19,7 @@ from typing import Literal
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from config import settings
 from core.rate_limit import enforce_rate_limit
@@ -27,27 +27,20 @@ from core.security import verify_password
 from database import get_database
 from deps import get_current_user
 from models.user import DeleteAccountRequest
+from services.ats_boards_crawler import check_board
 from services.cv_parser import flatten_skills
 from services.email import send_model_request_admin_email, smtp_configured
-from services.limits import get_user_usage
+from services.limits import check_ai_token_quota, get_user_usage
 from services.ai_models import PURPOSE_USER_FIELDS, PURPOSES, get_model, list_models
 from services.calibration import (
     MIN_FEEDBACK_FOR_CALIBRATION,
     regenerate_calibration_notes,
 )
-from services import work_rights
+from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_of
 from services.text_cleanup import clean_candidate_text
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
 
 router = APIRouter(prefix="/users", tags=["users"])
-
-
-class JobTypes(BaseModel):
-    full_time: bool = True
-    internship: bool = False
-    contract: bool = False
-    remote: bool = True
-    graduate: bool = False
 
 
 class WorkMode(BaseModel):
@@ -57,31 +50,32 @@ class WorkMode(BaseModel):
 
 
 class UserPreferences(BaseModel):
-    preferred_locations: list[str] = []
+    # None on the fields below means "leave what is saved" (an older open tab).
+    markets: list[Market] | None = Field(None, max_length=MAX_MARKETS)
+    switching_from: str | None = Field(None, max_length=100)
+    switching_to: str | None = Field(None, max_length=100)
+    experience_level: (
+        Literal["intern", "graduate", "junior", "mid", "senior"] | None
+    ) = None
     primary_role: str = ""
     secondary_roles: list[str] = []
-    job_types: JobTypes = JobTypes()
-    min_salary: int = 0
     use_salary_in_rating: bool = False  # opt-in: rating may weigh min_salary
     key_skills: list[str] = []
-    experience_level: str = "mid"
     nationality: str = ""
     visa_status: str = ""
     work_authorization: str = ""
-    visa_country: str = ""  # country the held visa/permit is valid in, e.g. "Germany"
-    visa_type: str = ""  # e.g. "EU Blue Card", "H-1B", "Stamp 1G"
-    can_work_without_sponsorship: str = ""  # yes | no | complicated | "" (not answered)
     avoid_industries: list[str] = []
     work_mode: WorkMode = WorkMode()
-    about_me: str = ""  # user's own notes, never overwritten by CV parse
-    about_me_from_cv: str = ""  # CV summary, refreshed on each upload
-    showcase_projects: list[
-        str
-    ] = []  # flagship work to lead tailored CVs, any user's list
+    # Capped: both go into every rating prompt.
+    about_me: str = ""  # user's notes, CV parse never writes it
+    about_me_from_cv: str = ""  # CV summary, set on upload
+    showcase_projects: list[str] = (
+        []
+    )  # flagship work to lead tailored CVs, any user's list
     email_reminders_enabled: bool = True  # daily high-score apply nudges via SMTP
-    reminder_hours: list[
-        int
-    ] = []  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
+    reminder_hours: list[int] = (
+        []
+    )  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
     timezone: str = ""  # IANA tz; empty = UTC until they pick one in Settings
     # "" = app default. Otherwise must match an active entry in the
     # admin-managed AI model catalog (services/ai_models.py), validated in
@@ -166,18 +160,18 @@ async def cv_preview(
 
 
 @router.patch("/preferences")
-async def update_preferences(payload: UserPreferences, user=Depends(get_current_user)):
+async def update_preferences(
+    payload: UserPreferences, request: Request, user=Depends(get_current_user)
+):
+    enforce_rate_limit(request, "prefs_save", ident=str(user["_id"]))
     db = get_database()
     prefs = payload.model_dump()
-
-    # Only re-run the LLM cleanup when about_me actually changed, this
-    # endpoint saves EVERY preference (including a bare rating-model switch),
-    # and re-cleaning unchanged text on every save made unrelated saves (e.g.
-    # picking a new rating model) wait on a full LLM round-trip for nothing.
-    if prefs["about_me"].strip() and prefs["about_me"] != user.get("about_me", ""):
-        prefs["about_me"] = await clean_candidate_text(
-            prefs["about_me"], "candidate career summary", user_id=str(user["_id"])
-        )
+    # Text saved before the cap may be sent back unchanged, never made longer.
+    for field in ("about_me", "about_me_from_cv"):
+        if len(prefs[field]) > 5000 and prefs[field] != user.get(field):
+            raise HTTPException(
+                status_code=422, detail="Notes must be 5000 characters or fewer."
+            )
 
     async def _validate_model_choice(provider_key: str, model_key: str, purpose: str):
         if prefs[provider_key]:
@@ -203,22 +197,13 @@ async def update_preferences(payload: UserPreferences, user=Depends(get_current_
     reminder_hours = sorted({h for h in prefs["reminder_hours"] if 0 <= h <= 23})
 
     updates = {
-        "preferred_locations": prefs["preferred_locations"],
         "primary_role": prefs["primary_role"],
         "secondary_roles": prefs["secondary_roles"],
-        "job_types": prefs["job_types"],
-        "min_salary": prefs["min_salary"],
         "use_salary_in_rating": prefs["use_salary_in_rating"],
         "key_skills": prefs["key_skills"],
-        "experience_level": prefs["experience_level"],
         "nationality": prefs["nationality"],
         "visa_status": prefs["visa_status"],
         "work_authorization": prefs["work_authorization"],
-        "visa_country": prefs["visa_country"].strip(),
-        "visa_type": prefs["visa_type"].strip(),
-        "can_work_without_sponsorship": work_rights.normalize_answer(
-            prefs["can_work_without_sponsorship"]
-        ),
         "avoid_industries": prefs["avoid_industries"],
         "work_mode": prefs["work_mode"],
         "about_me": prefs["about_me"],
@@ -243,6 +228,9 @@ async def update_preferences(payload: UserPreferences, user=Depends(get_current_
             if isinstance(s, str) and s.strip()
         ][:40],
     }
+    for key in ("markets", "switching_from", "switching_to", "experience_level"):
+        if prefs[key] is not None:
+            updates[key] = prefs[key]
     # Switching provider sends the user's CV/job data to a different company,
     # record when they last consented to that (surfaced as a confirm popup in
     # Settings before this request is even sent). Picking a different model
@@ -258,6 +246,38 @@ async def update_preferences(payload: UserPreferences, user=Depends(get_current_
 
     await db.users.update_one({"_id": ObjectId(user["_id"])}, {"$set": updates})
     return {"message": "Preferences updated.", "preferences": prefs}
+
+
+class NotesText(BaseModel):
+    text: str = Field(..., max_length=5000)
+
+
+@router.post("/notes/tidy")
+async def tidy_notes(
+    payload: NotesText, request: Request, user=Depends(get_current_user)
+):
+    """A rewrite to preview. Nothing is saved until the user accepts and saves."""
+    enforce_rate_limit(request, "prefs_save", ident=str(user["_id"]))
+    allowed, message = await check_ai_token_quota(user)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=message)
+    text = await clean_candidate_text(
+        payload.text, "candidate career summary", user_id=str(user["_id"])
+    )
+    return {"text": text}
+
+
+class BoardEntry(BaseModel):
+    entry: str = Field(..., max_length=300)
+
+
+@router.post("/ats-boards/check")
+async def check_ats_board(
+    payload: BoardEntry, request: Request, user=Depends(get_current_user)
+):
+    enforce_rate_limit(request, "fetch_url", ident=str(user["_id"]))
+    ok, openings, message = await check_board(payload.entry)
+    return {"ok": ok, "openings": openings, "message": message}
 
 
 @router.get("/faq")
@@ -294,20 +314,18 @@ async def get_faq(q: str = "", user=Depends(get_current_user)):
 @router.get("/preferences")
 async def get_preferences(user=Depends(get_current_user)):
     return {
-        "preferred_locations": user.get("preferred_locations", []),
+        "markets": markets_of(user),
+        "locations_left_out": dropped_from_legacy(user),
+        "switching_from": user.get("switching_from", ""),
+        "switching_to": user.get("switching_to", ""),
         "primary_role": user.get("primary_role", ""),
         "secondary_roles": user.get("secondary_roles", []),
-        "job_types": user.get("job_types", {}),
-        "min_salary": user.get("min_salary", 0),
         "use_salary_in_rating": bool(user.get("use_salary_in_rating", False)),
         "key_skills": user.get("key_skills", []),
         "experience_level": user.get("experience_level", "mid"),
         "nationality": user.get("nationality", ""),
         "visa_status": user.get("visa_status", ""),
         "work_authorization": user.get("work_authorization", ""),
-        "visa_country": user.get("visa_country", ""),
-        "visa_type": user.get("visa_type", ""),
-        "can_work_without_sponsorship": user.get("can_work_without_sponsorship", ""),
         "avoid_industries": user.get("avoid_industries", []),
         "work_mode": user.get(
             "work_mode", {"remote": True, "hybrid": True, "onsite": False}
@@ -369,7 +387,11 @@ async def get_available_ai_models(
         m["data_note"] = notes.get(m["provider"], "")
 
     op = {"apply_pack": "pack", "rating": "rating"}.get(purpose)
-    for m in models:  # what one use costs on this model, from its real price (no price is shown, only credits)
+    for (
+        m
+    ) in (
+        models
+    ):  # what one use costs on this model, from its real price (no price is shown, only credits)
         est = (
             await ai_credits.estimate_credits(op, m["provider"], m["model"])
             if op
@@ -377,7 +399,9 @@ async def get_available_ai_models(
         )
         m["est_credits"] = est["credits"] if est else None
     chosen = None
-    if op:  # what this user's next call would really use, so the page can say "about N credits" first
+    if (
+        op
+    ):  # what this user's next call would really use, so the page can say "about N credits" first
         from services.ai_models import chosen_model
 
         p, mdl = await chosen_model(user, purpose)
@@ -648,17 +672,20 @@ async def add_master_cv_skills(
 
 
 class ModelRequest(BaseModel):
-    requested_model: str
-    note: str = ""
+    requested_model: str = Field(..., max_length=100)
+    note: str = Field("", max_length=500)
     purpose: Literal["rating", "apply_pack", "cv_parsing"] = "rating"
 
 
 @router.post("/rating-model-request")
-async def request_model(payload: ModelRequest, user=Depends(get_current_user)):
+async def request_model(
+    payload: ModelRequest, request: Request, user=Depends(get_current_user)
+):
     """User asks for a model outside the self-service catalog, for either
     purpose. Admin sees it as a badge in the admin panel and grants it via
     the matching override route, this just records the ask and best-effort
     pings the admin."""
+    enforce_rate_limit(request, "model_request", ident=str(user["_id"]))  # sends mail
     requested_model = payload.requested_model.strip()
     if not requested_model:
         raise HTTPException(status_code=400, detail="requested_model is required.")
@@ -979,7 +1006,7 @@ async def get_data_summary(user=Depends(get_current_user)):
         "cv": cv_summary,
         "preferences": {
             "has_preferences": bool(user.get("primary_role")),
-            "locations_count": len(user.get("preferred_locations", [])),
+            "locations_count": len(markets_of(user)),
             "skills_count": len(user.get("key_skills", [])),
             "about_me_chars": len(user.get("about_me", "") or ""),
             "has_work_authorization": bool(user.get("work_authorization")),
@@ -1015,9 +1042,7 @@ async def get_data_summary(user=Depends(get_current_user)):
             {
                 "key": "preferences",
                 "label": "Job preferences (roles, locations, salary, about you)",
-                "stored": bool(
-                    user.get("primary_role") or user.get("preferred_locations")
-                ),
+                "stored": bool(user.get("primary_role") or markets_of(user)),
             },
             {
                 "key": "skill_overrides",
@@ -1086,10 +1111,11 @@ async def export_my_data(user=Depends(get_current_user)):
         },
         "cv": cv_export,
         "preferences": {
-            "preferred_locations": user.get("preferred_locations", []),
+            "markets": markets_of(user),
+            "switching_from": user.get("switching_from", ""),
+            "switching_to": user.get("switching_to", ""),
             "primary_role": user.get("primary_role"),
             "secondary_roles": user.get("secondary_roles", []),
-            "job_types": user.get("job_types", {}),
             "min_salary": user.get("min_salary", 0),
             "key_skills": user.get("key_skills", []),
             "experience_level": user.get("experience_level"),

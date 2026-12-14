@@ -135,7 +135,8 @@ def _cap(d: dict) -> dict:
 
 def _split_headline(line: str) -> tuple[str, str, str]:
     """'Backend Developer, Northwind Billing, Dublin (hybrid)' -> title, company, location.
-    Only when the first part names a role, the second does not, and there is no other cue."""
+    Only when the first part names a role, the second does not, and there is no other cue.
+    """
     parts = [_clean(p) for p in _HEAD_SEP.split(line)]
     parts = [p for p in parts if p]
     if len(parts) < 2 or len(parts) > 4:

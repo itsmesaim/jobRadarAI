@@ -48,10 +48,7 @@ async def _prompt(llm, **fields):  # noqa: F811
             {"calibration_notes": "Rate fintech roles lower."},
             "Rate fintech roles lower.",
         ),
-        (
-            {"use_salary_in_rating": True, "min_salary": 55000},
-            "Minimum salary: 55000 per year",
-        ),
+        ({"switching_to": "AI engineering"}, "to AI engineering"),
     ],
 )
 async def test_setting_reaches_rating_prompt(llm, fields, expected):  # noqa: F811
@@ -59,9 +56,9 @@ async def test_setting_reaches_rating_prompt(llm, fields, expected):  # noqa: F8
 
 
 @pytest.mark.anyio
-async def test_salary_ignored_unless_user_opts_in(llm):  # noqa: F811
-    prompt = await _prompt(llm, min_salary=55000, use_salary_in_rating=False)
-    assert "Minimum salary" not in prompt
+async def test_a_saved_salary_without_a_currency_is_never_sent(llm):  # noqa: F811
+    prompt = await _prompt(llm, min_salary=55000, use_salary_in_rating=True)
+    assert "55000" not in prompt
 
 
 @pytest.mark.anyio

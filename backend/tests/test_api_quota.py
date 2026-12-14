@@ -8,7 +8,11 @@ import pytest
 from config import settings
 from services import api_quota
 from services import jsearch_crawler as js
-from tests.test_jsearch_search import FakeJSearch, _user, key  # noqa: F401  (key is a fixture)
+from tests.test_jsearch_search import (
+    FakeJSearch,
+    _user,
+    key,
+)  # noqa: F401  (key is a fixture)
 
 DEC = datetime(2026, 12, 15, tzinfo=timezone.utc)
 JAN = datetime(2027, 1, 2, tzinfo=timezone.utc)

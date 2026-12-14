@@ -36,42 +36,12 @@ async def api(mongo_db):
 
 
 @pytest.mark.anyio
-async def test_visa_country_type_and_answer_are_saved_and_returned(api):
-    c, db, uid = api
-    body = {
-        "visa_country": "Ireland",
-        "visa_type": "Stamp 1G",
-        "can_work_without_sponsorship": "yes",
-    }
-    r = await c.patch("/users/preferences", json=body)
-    assert r.status_code == 200, r.text
-    saved = await db.users.find_one({"_id": uid})
-    assert saved["visa_country"] == "Ireland" and saved["visa_type"] == "Stamp 1G"
-    assert saved["can_work_without_sponsorship"] == "yes"
-    got = (await c.get("/users/preferences")).json()
-    assert (
-        got["visa_country"],
-        got["visa_type"],
-        got["can_work_without_sponsorship"],
-    ) == ("Ireland", "Stamp 1G", "yes")
-
-
-@pytest.mark.anyio
-async def test_unknown_answer_is_stored_as_not_answered(api):
-    c, db, uid = api
-    await c.patch(
-        "/users/preferences", json={"can_work_without_sponsorship": "maybe??"}
-    )
-    assert (await db.users.find_one({"_id": uid}))["can_work_without_sponsorship"] == ""
-
-
-@pytest.mark.anyio
 async def test_saved_visa_fields_reach_the_cv_header(api):
     from services.cv_latex_boilerplate import _work_auth_line
 
     c, db, uid = api
-    await c.patch(
-        "/users/preferences", json={"visa_country": "Ireland", "visa_type": "Stamp 1G"}
+    await db.users.update_one(
+        {"_id": uid}, {"$set": {"visa_country": "Ireland", "visa_type": "Stamp 1G"}}
     )
     assert (
         _work_auth_line(await db.users.find_one({"_id": uid}))
@@ -147,7 +117,9 @@ async def test_irish_stamp_1g_user_is_not_rejected_by_a_no_sponsorship_job(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("answer", ["complicated", ""])
-async def test_complicated_or_unanswered_is_a_note_not_a_rejection(llm, answer):  # noqa: F811
+async def test_complicated_or_unanswered_is_a_note_not_a_rejection(
+    llm, answer
+):  # noqa: F811
     r = await _rate(llm, answer, job_extra=IRISH_JOB)
     assert r["auto_reject"] is False and r["score"] == 8
     assert "sponsorship" in r["work_rights_note"].lower()
