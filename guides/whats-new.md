@@ -1,5 +1,10 @@
 # What's new (December 2026)
 
+## First visit and Help
+- A new user is asked for a CV, then offered a six step walk through of Settings.
+  It can be skipped, and restarted from Help, "Show me around".
+- Help lists what the app does, and common questions.
+
 ## Countries
 - One card per country in Settings, Job search. Each card has cities, an expected
   salary (amount, currency, per year or month), a sponsorship answer, a visa type
@@ -10,6 +15,10 @@
   migration step. An old salary has no currency, so it must be entered again.
 
 ## Profile
+- "Links on your CV": correct or remove LinkedIn, GitHub and portfolio links.
+  A new upload keeps your edits.
+- Link addresses hidden behind a word or icon are now read from PDF, Word and ODT.
+- A template preview that fails now says why and can be retried.
 - Experience levels: intern, graduate, junior, mid, senior.
 - "Switching from / to" for a change of stack or field.
 - "Tidy up" previews an AI rewrite of your notes. Saving no longer rewrites them.

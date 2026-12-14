@@ -74,7 +74,8 @@ class Settings(BaseSettings):
         # "http://localhost:3000",  # CRA / Next dev
         # Both addresses work until the server is switched (see guides/deployment.md, Switching the public address).
         "https://jobradar.saimjs.com",
-        "https://candour.saimjs.com",
+        "https://candourai.saimjs.com",
+        "https://admin.candourai.saimjs.com",
     ]
 
     #  LLM

@@ -51,7 +51,7 @@ class Digest:
     new_today: int
     applied_this_week: int
     slot: str  # "Morning" / "Afternoon" / "Evening"
-    app_url: str  # frontend root, e.g. https://candour.saimjs.com
+    app_url: str  # frontend root, e.g. https://candourai.saimjs.com
 
     @property
     def more(self) -> int:

@@ -149,6 +149,10 @@ export interface Market {
 
 export interface UserPreferences {
   markets: Market[];
+  /** Printed on the CV header. Empty hides it. */
+  link_linkedin: string;
+  link_github: string;
+  link_website: string;
   /** Old locations that did not fit on the cards. Read only. */
   locations_left_out?: string[];
   switching_from: string;

@@ -9016,3 +9016,149 @@
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
+
+/* Help window */
+.help-window {
+  position: relative;
+  width: 100%;
+  max-width: 520px;
+  max-height: min(88vh, 720px);
+  overflow: auto;
+  padding: var(--space-6);
+}
+.help-close {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  display: flex;
+  padding: var(--space-2);
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted);
+}
+.help-title {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-xl);
+}
+.help-tabs,
+.help-search {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+.help-search .input {
+  flex: 1;
+  min-width: 0;
+}
+.help-offers {
+  list-style: none;
+  margin: 0 0 var(--space-5);
+  padding: 0;
+  display: grid;
+  gap: var(--space-4);
+}
+.help-offers li {
+  display: flex;
+  gap: var(--space-3);
+}
+.help-offers li > span:last-child {
+  display: grid;
+  gap: 2px;
+  font-size: var(--text-sm);
+}
+.help-offers li > span:last-child > span {
+  color: var(--text-secondary);
+}
+.help-offer-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius);
+  background: var(--accent-light);
+  color: var(--accent);
+}
+.help-tour-button {
+  width: 100%;
+  justify-content: center;
+}
+.help-reply {
+  margin-bottom: var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--accent-light);
+  font-size: var(--text-sm);
+}
+.help-empty {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.help-question {
+  border-bottom: 1px solid var(--border);
+}
+.help-question button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3) 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  font-weight: 600;
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+.help-question button svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.help-question button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.help-answer {
+  padding-bottom: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* First-run tour */
+.tour-card {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 900;
+  width: min(360px, calc(100vw - 2 * var(--space-4)));
+  padding: var(--space-4);
+  border: 2px solid var(--accent);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--text-sm);
+}
+.tour-card h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-base);
+}
+.tour-card p {
+  margin: 0 0 var(--space-3);
+}
+.tour-count {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.tour-target {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  scroll-margin-top: 80px;
+}
+@media (max-width: 768px) {
+  .tour-card {
+    bottom: 76px;
+  }
+}

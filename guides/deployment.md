@@ -31,14 +31,14 @@ They live in one place per side. Backend: `APP_NAME` and `CONTACT_EMAIL` in `bac
 
 ## Switching the public address
 
-The app answers at `jobradar.saimjs.com` and `candour.saimjs.com` until you retire the old one (the backend allows both in `CORS_ORIGINS` by default). To move to the new address:
+The app answers at `jobradar.saimjs.com` and `candourai.saimjs.com` until you retire the old one (the backend allows both in `CORS_ORIGINS` by default). To move to the new address:
 
 1. DNS: add an `A` record for `candour` pointing at the same server as the old name.
-2. CloudPanel: add a site for `candour.saimjs.com` with the same app settings, then issue its SSL certificate. Do the same for the admin host if it has its own name.
-3. Backend `.env`: set `FRONTEND_URL=https://candour.saimjs.com` (every customer email link uses it), `ADMIN_URL=https://admin.candour.saimjs.com` (admin email links), `CORS_ORIGINS` (keep the old origin until the redirect is live), `APP_NAME=Candour`, `CONTACT_EMAIL`.
-4. Frontend `.env`: set `VITE_APP_NAME=Candour` and `VITE_APP_DOMAIN=candour.saimjs.com`.
+2. CloudPanel: add a site for `candourai.saimjs.com` with the same app settings, then issue its SSL certificate. Do the same for the admin host if it has its own name.
+3. Backend `.env`: set `FRONTEND_URL=https://candourai.saimjs.com` (every customer email link uses it), `ADMIN_URL=https://admin.candourai.saimjs.com` (admin email links), `CORS_ORIGINS` (keep the old origin until the redirect is live), `APP_NAME=Candour`, `CONTACT_EMAIL`.
+4. Frontend `.env`: set `VITE_APP_NAME=Candour` and `VITE_APP_DOMAIN=candourai.saimjs.com`.
 5. Rebuild both frontends (`npm run build` and `npm run build:admin`) and restart `jobradar-api`.
-6. Add a permanent 301 redirect from `jobradar.saimjs.com` to `candour.saimjs.com`, so old bookmarks and password-reset links keep working. Then remove the old origin from `CORS_ORIGINS`.
+6. Add a permanent 301 redirect from `jobradar.saimjs.com` to `candourai.saimjs.com`, so old bookmarks and password-reset links keep working. Then remove the old origin from `CORS_ORIGINS`.
 
 The server folders, PM2 names (`jobradar-api`, `jobradar-frontend`), database name and repo name keep the old name on purpose. Renaming them breaks the deploy script.
 

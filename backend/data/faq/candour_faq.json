@@ -55,7 +55,7 @@
       "how to start",
       "best way to use"
     ],
-    "answer": "**Best path:**\n1. Settings, upload CV, set role / location / skills\n2. Dashboard, **Search jobs** (or Paste JD, on the dashboard or from any job chat)\n3. **Rate now** so scores appear\n4. Click a job, its chat opens: read the rating summary\n5. Say **make a CV and cover** or tap Build CV + cover\n6. Download CV / cover from the left rail\n7. Paste employer form questions for draft answers\n8. Switch to another job from the Jobs list in the same chat panel, no need to go back\n9. Move the job on **Track** when you apply\n\n**Next:** if something is missing, finish the red checklist items in Settings."
+    "answer": "**Best path:**\n1. Settings, upload CV, set your role and skills, and add a country card\n2. Dashboard, **Search jobs** (or Paste JD, on the dashboard or from any job chat)\n3. **Rate now** so scores appear\n4. Click a job, its chat opens: read the rating summary\n5. Say **make a CV and cover** or tap Build CV + cover\n6. Download CV / cover from the left rail\n7. Paste employer form questions for draft answers\n8. Switch to another job from the Jobs list in the same chat panel, no need to go back\n9. Move the job on **Track** when you apply\n\n**Next:** if something is missing, finish the red checklist items in Settings."
   },
   {
     "id": "job-chat",
@@ -147,7 +147,10 @@
       "what is track",
       "kanban",
       "pipeline board",
-      "application tracker"
+      "application tracker",
+      "jobs I applied to",
+      "my applications",
+      "application status board"
     ],
     "answer": "**Track** (formerly Pipeline) is your application board: New, Saved, Applied, Interviewing, Offer (and related statuses). Drag jobs as you progress.\n\n**Next:** open Track from the top nav after you have a few scored roles."
   },
@@ -165,7 +168,7 @@
       "roles are too junior",
       "i need senior jobs"
     ],
-    "answer": "Search follows **your Settings**, not the chat.\n\nFix it like this:\n- Settings, Search, set **Experience level** to Senior / Lead (whatever matches you)\n- Set **Primary role** and **Key skills** to the titles you actually want\n- Turn off internship / junior-leaning job types if those are enabled\n- Run **Search jobs** again, then **Rate now**\n\nRatings also use your MASTER CV. If the CV reads mid-level, senior scores stay low even when senior jobs appear.\n\n**Next:** update Experience level + Primary role, Search again, then open a job chat if a score still looks wrong."
+    "answer": "Search follows **your Settings**, not the chat.\n\nFix it like this:\n- Settings, set **Experience level** (Intern, Graduate, Junior, Mid or Senior)\n- Set **Primary role** and **Key skills** to the titles you actually want\n- Run **Search jobs** again, then **Rate now**\n\nRatings also use your MASTER CV. If the CV reads mid-level, senior scores stay low even when senior jobs appear.\n\n**Next:** update Experience level + Primary role, Search again, then open a job chat if a score still looks wrong."
   },
   {
     "id": "wrong-roles",
@@ -177,18 +180,7 @@
       "bad search results",
       "jobs do not match"
     ],
-    "answer": "Results come from Jooble + Indeed (+ optional company boards) using your preferences.\n\nTighten the net:\n- Primary role and optional role keywords\n- Preferred locations\n- Key skills (these drive matching)\n- Company career boards only if you want those employers\n\nThen Search again. Use score filters (7+, 8+) on the dashboard so weak fits stay out of the way.\n\n**Next:** Settings, Search, save, then Search jobs."
-  },
-  {
-    "id": "faq-no-llm",
-    "question": "Which AI model answers FAQ questions?",
-    "aliases": [
-      "faq model",
-      "which model for help",
-      "does faq use tokens",
-      "free model faq"
-    ],
-    "answer": "FAQ / Help answers come from a **fixed knowledge base** (RAG over curated Q&A). They do **not** burn your job-chat or apply-pack model quota.\n\nJob chat still uses your selected rating / apply-pack models only for role-specific asks (fit explainers, form answers, CV packs).\n\n**Next:** ask a product question here, or open a job card for role-specific help."
+    "answer": "Results come from Jooble + Indeed (+ optional company boards) using your preferences.\n\nTighten the net:\n- Primary role and optional role keywords\n- Your country cards: cities, and switch off countries you have paused\n- Key skills (these drive matching)\n- Company career boards only if you want those employers\n\nThen Search again. Use score filters (7+, 8+) on the dashboard so weak fits stay out of the way.\n\n**Next:** Settings, Search, save, then Search jobs."
   },
   {
     "id": "master-cv",
@@ -233,5 +225,49 @@
       "score 0"
     ],
     "answer": "The AI provider answered that it is too busy, so your request was not completed. You are not charged for a failed call. A job that failed to rate shows 0 and is picked up again on the next rating run.\n\nWait a minute and try again. If it keeps happening, pick another model in Settings, AI & usage.\n\n**Next:** retry in a minute."
+  },
+  {
+    "id": "countries-salary",
+    "question": "How do I search another country and set my salary?",
+    "aliases": [
+      "salary expectation",
+      "add a country",
+      "sponsorship",
+      "work visa",
+      "change market",
+      "relocate",
+      "search jobs in another country",
+      "search in Europe, US or Gulf",
+      "expected pay",
+      "set my expected salary",
+      "do I need a visa"
+    ],
+    "answer": "Open Settings, Job search, **Where do you want to work** and add one card per country.\n- Cities (up to 5), or leave empty for the whole country\n- The salary you expect **there**, with currency, per year or month\n- Whether you need visa sponsorship, and your visa type\n- A switch to pause the country without losing it\n\n{{app}} never converts or guesses a salary. A job is rejected for visa reasons only when you need sponsorship and the posting says it offers none.\n\n**Next:** add the card, press Save, then Search jobs."
+  },
+  {
+    "id": "career-change",
+    "question": "I am changing stack or field. How do I set that?",
+    "aliases": [
+      "switch career",
+      "change stack",
+      "switching from to",
+      "career change",
+      "moving to a different field",
+      "moving from one role to another",
+      "change profession"
+    ],
+    "answer": "Fill in **Changing stack or field** in Settings: what you do now and what you are moving to. It is treated as your goal, never as experience you have, so nothing is invented on your CV.\n\nAlso set **Primary role** to the job you want, because search uses it.\n\n**Next:** save, then Search jobs."
+  },
+  {
+    "id": "cv-links",
+    "question": "How do I change the LinkedIn or GitHub link on my CV?",
+    "aliases": [
+      "linkedin link",
+      "github link",
+      "portfolio link",
+      "remove link from cv",
+      "wrong link"
+    ],
+    "answer": "Open Settings, Profile & CV, **Links on your CV**. LinkedIn, GitHub and Portfolio are filled from your CV.\n- Type over one to correct it. A new upload keeps your change\n- Empty it to keep it off your CV\n\nA link hidden behind a word or icon in your CV is read too. If yours is missing, upload the CV again or type it in.\n\n**Next:** save, then preview your CV template."
   }
 ]

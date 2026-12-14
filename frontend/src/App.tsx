@@ -17,6 +17,7 @@ import { MfaRequiredPage } from "./components/MfaSetup";
 import { Navbar } from "./components/Navbar";
 import { AnnouncementBar } from "./components/AnnouncementBar";
 import { WelcomeModal } from "./components/WelcomeModal";
+import { SetupTour } from "./components/SetupTour";
 import { MfaNudge } from "./components/MfaNudge";
 import { useAuthStore } from "./hooks/useStores";
 import { authApi } from "./api";
@@ -31,6 +32,7 @@ function Layout({ children }: { children: React.ReactNode }) {
       <AnnouncementBar />
       <MfaNudge />
       <main className="app-main">{children}</main>
+      <SetupTour />
       <WelcomeModal forceOpen={showWelcome} onClose={() => setShowWelcome(false)} />
     </div>
   );

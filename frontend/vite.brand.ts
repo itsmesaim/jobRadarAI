@@ -8,7 +8,7 @@ export function brand(envDir: string, outDir: string): Plugin {
   const env = loadEnv("production", envDir, "VITE_");
   const vals: Record<string, string> = {
     __APP_NAME__: env.VITE_APP_NAME || "Candour",
-    __APP_DOMAIN__: env.VITE_APP_DOMAIN || "candour.saimjs.com",
+    __APP_DOMAIN__: env.VITE_APP_DOMAIN || "candourai.saimjs.com",
   };
   const fill = (s: string) => Object.entries(vals).reduce((t, [k, v]) => t.split(k).join(v), s);
   return {

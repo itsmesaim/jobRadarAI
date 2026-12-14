@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { CREDITS_REFETCH, fmtCredits } from "../utils/credits";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -67,6 +67,9 @@ const DEFAULT_PREFS: UserPreferences = {
   markets: [],
   switching_from: "",
   switching_to: "",
+  link_linkedin: "",
+  link_github: "",
+  link_website: "",
   primary_role: "",
   secondary_roles: [],
   use_salary_in_rating: false,
@@ -302,6 +305,13 @@ export function SettingsPage() {
     return SETTINGS_GROUPS.find((x) => x.id === g)?.id ?? SETTINGS_GROUPS[0].id;
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  // The setup tour changes ?group= while this page stays open.
+  const { search } = useLocation();
+  useEffect(() => {
+    const g = new URLSearchParams(search).get("group");
+    const found = SETTINGS_GROUPS.find((x) => x.id === g);
+    if (found) setActiveGroup(found.id);
+  }, [search]);
   const [newAtsBoard, setNewAtsBoard] = useState("");
   const [newShowcase, setNewShowcase] = useState("");
   const [newSkill, setNewSkill] = useState("");
@@ -377,7 +387,7 @@ export function SettingsPage() {
     },
     onError: (e: any) =>
       toast.error(
-        e.response?.status === 429
+        e.response?.status === 429 || typeof e.response?.data?.detail === "string"
           ? e.response.data.detail
           : e.response
             ? "Failed to save"
@@ -841,6 +851,37 @@ export function SettingsPage() {
             )}
 
             <Section
+              tour="links"
+              title="Links on your CV"
+              usedBy="CV"
+              subtitle="Filled from your CV. Correct them here. Leave one empty to keep it off your CV."
+            >
+              {(
+                [
+                  ["link_linkedin", "LinkedIn", "linkedin.com/in/your-name"],
+                  ["link_github", "GitHub", "github.com/your-name"],
+                  ["link_website", "Portfolio", "your-site.com"],
+                ] as const
+              ).map(([key, label, example]) => (
+                <div key={key} style={{ marginBottom: "var(--space-2)" }}>
+                  <label className="label" htmlFor={key}>
+                    {label}
+                  </label>
+                  <input
+                    id={key}
+                    className="input"
+                    inputMode="url"
+                    maxLength={300}
+                    placeholder={example}
+                    value={localPrefs[key] ?? ""}
+                    onChange={(e) => update({ [key]: e.target.value })}
+                  />
+                </div>
+              ))}
+            </Section>
+
+            <Section
+              tour="flagship"
               title="Flagship work"
               usedBy="rating and CV"
               subtitle="Click in the order you want them on the tailored CV. 1 is first. Drop one from Your order, or clear all. Save after you pick."
@@ -954,6 +995,7 @@ export function SettingsPage() {
             </Section>
 
             <Section
+              tour="notes"
               title="Your notes"
               usedBy="rating, CV and job chat"
               subtitle="What you want the rater to know that is not obvious from the CV. Re-uploading a CV never overwrites this."
@@ -1200,7 +1242,12 @@ export function SettingsPage() {
                 show up when you want senior.
               </p>
               {/* Role */}
-              <Section title="Role" usedBy="search" subtitle="What titles should we search for?">
+              <Section
+                tour="role"
+                title="Role"
+                usedBy="search"
+                subtitle="What titles should we search for?"
+              >
                 <div style={{ marginBottom: "var(--space-3)" }}>
                   <label className="label">Primary role</label>
                   <input
@@ -1242,6 +1289,7 @@ export function SettingsPage() {
 
               {/* Experience level */}
               <Section
+                tour="level"
                 title="Experience level"
                 usedBy="rating and CV; intern and graduate also change search"
                 subtitle="Helps us spot jobs that are too senior or too junior for you."
@@ -1355,6 +1403,7 @@ export function SettingsPage() {
               </MoreOptions>
 
               <Section
+                tour="markets"
                 title="Where do you want to work"
                 subtitle="One card per country. Switch one off to pause it without losing its details."
                 usedBy="search, rating, CV and job chat"
@@ -2940,8 +2989,14 @@ function TemplatePicker({
 }) {
   const { data } = useQuery({ queryKey: ["cv-templates"], queryFn: userApi.getCvTemplates });
   const [shown, setShown] = useState(selected);
-  const { data: prev, isFetching } = useQuery({
+  const {
+    data: prev,
+    isFetching,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ["cv-preview", shown],
+    retry: false,
     queryFn: () => userApi.getCvPreview(shown),
     staleTime: 5 * 60_000,
   });
@@ -2976,6 +3031,20 @@ function TemplatePicker({
           opacity: isFetching ? 0.5 : 1,
         }}
       >
+        {!prev && (
+          <div style={{ padding: 16, color: "#444", fontSize: "var(--text-sm)" }}>
+            {error && !isFetching ? (
+              <>
+                <p style={{ marginBottom: 8 }}>{(error as Error).message}</p>
+                <button type="button" className="btn btn-secondary" onClick={() => refetch()}>
+                  Try again
+                </button>
+              </>
+            ) : (
+              "Drawing your preview..."
+            )}
+          </div>
+        )}
         {prev && (
           <img
             src={prev.url}
@@ -3176,15 +3245,17 @@ function Section({
   title,
   subtitle,
   usedBy,
+  tour,
   children,
 }: {
   title: string;
   subtitle: string;
   usedBy?: string;
+  tour?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="card settings-section-card">
+    <div className="card settings-section-card" data-tour={tour}>
       <h3 className="settings-section-title">{title}</h3>
       <p className="settings-section-sub">{subtitle}</p>
       {usedBy && <p className="settings-used-by">Used by: {usedBy}</p>}

@@ -495,7 +495,10 @@ export const userApi = {
     const res = await fetch(buildUrl(`/users/cv-preview?preset=${encodeURIComponent(preset)}`), {
       headers: authHeaders(),
     });
-    if (!res.ok) throw new Error("Could not draw the preview");
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error(body?.detail || "Could not draw the preview. Try again.");
+    }
     return {
       url: URL.createObjectURL(await res.blob()),
       sample: res.headers.get("X-Preview-Sample") === "true",

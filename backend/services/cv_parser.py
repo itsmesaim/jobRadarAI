@@ -17,6 +17,7 @@ import fitz  # PyMuPDF
 from docx import Document as DocxDocument
 from odf import teletype
 from odf.opendocument import load as load_odf
+from odf.text import A as OdfLink
 from langchain_core.messages import HumanMessage, SystemMessage
 from langsmith import traceable
 
@@ -41,9 +42,9 @@ def extract_text_from_pdf(pdf_bytes: bytes) -> str:
         for link in page.get_links():
             uri = link.get("uri")
             if link.get("kind") == fitz.LINK_URI and uri:
-                label = page.get_textbox(link["from"]).strip()
-                if label:
-                    link_notes.append(f"[{label}: {uri}]")
+                # An icon link has no text under it, the address still matters.
+                label = page.get_textbox(link["from"]).strip() or "link"
+                link_notes.append(f"[{label}: {uri}]")
     doc.close()
     raw = "\n".join(pages).strip()
     if not raw:
@@ -51,6 +52,16 @@ def extract_text_from_pdf(pdf_bytes: bytes) -> str:
     if link_notes:
         raw += "\n\n" + "\n".join(link_notes)
     return raw
+
+
+def _with_links(raw: str, urls) -> str:
+    """Append web addresses that are not already written out in the text."""
+    notes = [
+        f"[link: {url}]"
+        for url in dict.fromkeys(str(u or "") for u in urls)
+        if url.startswith(("http://", "https://")) and url not in raw
+    ]
+    return raw + ("\n\n" + "\n".join(notes) if notes else "")
 
 
 def extract_text_from_docx(file_bytes: bytes) -> str:
@@ -64,7 +75,18 @@ def extract_text_from_docx(file_bytes: bytes) -> str:
     raw = "\n".join(paragraphs).strip()
     if not raw:
         raise ValueError("Word document appears to be empty.")
-    return raw
+    # .text drops hyperlink addresses. Contact links often sit in the page header.
+    parts = [doc.part]
+    for section in doc.sections:
+        if not section.header.is_linked_to_previous:
+            parts.append(section.header.part)
+    urls = (
+        rel.target_ref
+        for part in parts
+        for rel in part.rels.values()
+        if rel.is_external and rel.reltype.endswith("/hyperlink")
+    )
+    return _with_links(raw, urls)
 
 
 def extract_text_from_odt(file_bytes: bytes) -> str:
@@ -74,7 +96,8 @@ def extract_text_from_odt(file_bytes: bytes) -> str:
     raw = teletype.extractText(doc.text).strip()
     if not raw:
         raise ValueError("ODT document appears to be empty.")
-    return raw
+    urls = (a.getAttribute("href") for a in doc.getElementsByType(OdfLink))
+    return _with_links(raw, urls)
 
 
 def extract_text_from_plain(file_bytes: bytes) -> str:

@@ -14,6 +14,7 @@ DELETE /users/skill-overrides/{skill}, remove a specific override
 
 Also adds about_me to UserPreferences.
 """
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -36,10 +37,12 @@ from services.calibration import (
     MIN_FEEDBACK_FOR_CALIBRATION,
     regenerate_calibration_notes,
 )
+from services.cv_latex_boilerplate import LINK_KEYS, clean_link, cv_links, links_of
 from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_of
 from services.text_cleanup import clean_candidate_text
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/users", tags=["users"])
 
 
@@ -57,6 +60,9 @@ class UserPreferences(BaseModel):
     experience_level: (
         Literal["intern", "graduate", "junior", "mid", "senior"] | None
     ) = None
+    link_linkedin: str | None = Field(None, max_length=300)
+    link_github: str | None = Field(None, max_length=300)
+    link_website: str | None = Field(None, max_length=300)
     primary_role: str = ""
     secondary_roles: list[str] = []
     use_salary_in_rating: bool = False  # opt-in: rating may weigh min_salary
@@ -141,7 +147,8 @@ async def cv_preview(
         raise HTTPException(status_code=400, detail=str(exc))
     except PdfBusyError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
-    except PdfCompileError:
+    except PdfCompileError as exc:
+        logger.warning("CV preview failed (%s): %s", preset, exc)
         raise HTTPException(
             status_code=500, detail="Could not draw the preview. Try again."
         )
@@ -231,6 +238,21 @@ async def update_preferences(
     for key in ("markets", "switching_from", "switching_to", "experience_level"):
         if prefs[key] is not None:
             updates[key] = prefs[key]
+    # Store only what differs from the CV, so untouched links follow new uploads.
+    sent = {k: prefs[f"link_{k}"] for k in LINK_KEYS if prefs[f"link_{k}"] is not None}
+    if sent:
+        links, from_cv = dict(user.get("links") or {}), cv_links(user)
+        for key, value in sent.items():
+            url = clean_link(value)
+            if value.strip() and not url:
+                raise HTTPException(
+                    status_code=422, detail=f"That {key} address does not look right."
+                )
+            if url == from_cv[key]:
+                links.pop(key, None)
+            else:
+                links[key] = url
+        updates["links"] = links
     # Switching provider sends the user's CV/job data to a different company,
     # record when they last consented to that (surfaced as a confirm popup in
     # Settings before this request is even sent). Picking a different model
@@ -316,6 +338,7 @@ async def get_preferences(user=Depends(get_current_user)):
     return {
         "markets": markets_of(user),
         "locations_left_out": dropped_from_legacy(user),
+        **{f"link_{key}": url for key, url in links_of(user).items()},
         "switching_from": user.get("switching_from", ""),
         "switching_to": user.get("switching_to", ""),
         "primary_role": user.get("primary_role", ""),
@@ -1114,6 +1137,7 @@ async def export_my_data(user=Depends(get_current_user)):
             "markets": markets_of(user),
             "switching_from": user.get("switching_from", ""),
             "switching_to": user.get("switching_to", ""),
+            "links": links_of(user),
             "primary_role": user.get("primary_role"),
             "secondary_roles": user.get("secondary_roles", []),
             "min_salary": user.get("min_salary", 0),

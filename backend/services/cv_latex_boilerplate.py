@@ -361,10 +361,29 @@ def _contact_line(user: dict) -> str:
     return _SEP.join(parts)
 
 
+LINK_KEYS = ("website", "linkedin", "github")
+
+
+def clean_link(value: str | None) -> str:
+    """A usable web address, or "". A bare word passes as a host name, so require a dot."""
+    url = _safe_url(value)
+    return url if url and "." in url.split("/")[2] else ""
+
+
+def cv_links(user: dict) -> dict[str, str]:
+    """Links as the CV parse gave them, cleaned. Unusable ones are empty."""
+    found = ((user.get("cv") or {}).get("structured") or {}).get("links") or {}
+    return {key: clean_link(found.get(key)) for key in LINK_KEYS}
+
+
+def links_of(user: dict) -> dict[str, str]:
+    """What gets printed: the user's edit where there is one ("" hides it), else the CV."""
+    return {**cv_links(user), **(user.get("links") or {})}
+
+
 def _header_links_line(user: dict, job: dict | None = None) -> str:
     """Second header line from THIS user's links + visa/location, not a fixed Ireland line."""
-    structured = (user.get("cv") or {}).get("structured") or {}
-    links = structured.get("links") or {}
+    links = links_of(user)
     parts = []
     website = _safe_url(links.get("website"))
     if website:
@@ -457,7 +476,7 @@ def _render_skills(skills_data: list, paragraphs: bool = False) -> str:
 
 
 def _project_links_line(p: dict) -> str:
-    """candour.saimjs.com | github.com/user/repo, not the words Live/Code.
+    """candourai.saimjs.com | github.com/user/repo, not the words Live/Code.
     p["url"] is the legacy pre-live_url/repo_url field."""
     live = _safe_url(p.get("live_url") or p.get("url"))
     repo = _safe_url(p.get("repo_url"))

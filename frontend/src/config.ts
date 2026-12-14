@@ -3,7 +3,7 @@
 // The backend reads APP_NAME and CONTACT_EMAIL from backend/.env.
 export const APP_NAME = import.meta.env.VITE_APP_NAME || "Candour";
 export const CONTACT_EMAIL = import.meta.env.VITE_CONTACT_EMAIL || "contact@saimjs.com";
-export const APP_DOMAIN = import.meta.env.VITE_APP_DOMAIN || "candour.saimjs.com";
+export const APP_DOMAIN = import.meta.env.VITE_APP_DOMAIN || "candourai.saimjs.com";
 
 // Logo wordmark: first word split at its second capital, e.g. "Candour" -> ["Job", "Radar"].
 export function wordmarkParts(name: string = APP_NAME): [string, string] {
