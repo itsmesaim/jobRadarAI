@@ -477,59 +477,10 @@ async def test_no_blank_line_when_why_this_job_is_empty(monkeypatch):
     assert letter.count("\n\n") <= 1
 
 
-# ── humanizer integrity: gap-sentence terms are not "new terms" ──────────────
-from services.apply_pack_backstops import (
-    humanizer_integrity_failures as _hif,
-)  # noqa: E402
-
-
-def _pack(
-    strongest="I build FastAPI services.",
-    gaps=("I have not used Kubernetes yet.",),
-    exp="Built FastAPI services",
-):
-    return {
-        "tailored_summary": "Backend developer.",
-        "tailored_experience": [{"company": "Acme", "bullets": [{"text": exp}]}],
-        "cover_letter": {
-            "strongest_match": strongest,
-            "concrete_example": "At Acme I shipped APIs.",
-            "gaps_named": list(gaps),
-            "close": "Happy to talk.",
-        },
-    }
-
-
-@pytest.mark.parametrize(
-    "gap",
-    [
-        "I have not used SQL or CI/CD in production, though I work with Docker daily.",
-        "My CV has no REST API design work, Git team workflows or Jest tests yet.",
-        "I have not used Terraform; my deployments use Docker.",
-    ],
-)
-def test_terms_named_in_a_gap_sentence_are_not_new_terms(gap):
-    assert _hif(_pack(), _pack(gaps=[gap])) == []
-
-
-def test_same_term_claimed_outside_a_gap_sentence_is_still_new():
-    fails = _hif(
-        _pack(),
-        _pack(
-            strongest="I build FastAPI services with Terraform.",
-            gaps=["I have not used Terraform."],
-        ),
-    )
-    assert any("terraform" in f for f in fails)
-
-
-def test_numbers_in_a_gap_sentence_are_still_checked():
-    fails = _hif(_pack(), _pack(gaps=["I have 9 years of Kubernetes."]))
-    assert any("new number: 9" in f for f in fails)
+# ── compounds and gap terms ──────────────
 
 
 def test_hyphenated_compound_of_a_known_term_is_not_new():
-    assert _hif(_pack(), _pack(strongest="I build FastAPI-based services.")) == []
     assert not any(
         "react-based" in f
         for f in check_pack(

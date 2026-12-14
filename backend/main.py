@@ -9,7 +9,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-import uvicorn
 
 from pathlib import Path
 
@@ -18,7 +17,6 @@ from dotenv import load_dotenv
 _BACKEND_DIR = Path(__file__).resolve().parent
 load_dotenv(_BACKEND_DIR / ".env")
 
-import os
 from config import settings
 
 from services.tracing import apply_env

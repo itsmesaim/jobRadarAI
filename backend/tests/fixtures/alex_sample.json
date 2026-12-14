@@ -1,0 +1,123 @@
+{
+ "cv": {
+  "name": "Alex Sample",
+  "email": "alex@example.com",
+  "phone": "+353 1 000 0000",
+  "location": "Dublin, Ireland",
+  "summary": "Backend engineer with four years building APIs and data pipelines in Python.",
+  "links": {
+   "linkedin": "https://linkedin.com/in/alex-sample",
+   "github": "https://github.com/alex-sample"
+  },
+  "experience": [
+   {
+    "title": "Software Engineer",
+    "company": "Northwind Labs",
+    "start": "2023",
+    "end": "Present",
+    "bullets": [
+     "Built FastAPI services handling 2 million requests a day",
+     "Moved batch jobs to async workers, cutting run time from 3 hours to 40 minutes",
+     "Owned MongoDB schema design and indexing for the billing service",
+     "Added pytest coverage and GitHub Actions CI for five repositories"
+    ]
+   },
+   {
+    "title": "Junior Developer",
+    "company": "Contoso",
+    "start": "2021",
+    "end": "2023",
+    "bullets": [
+     "Built React dashboards for the support team",
+     "Wrote REST integrations with payment and email providers",
+     "Containerised services with Docker"
+    ]
+   }
+  ],
+  "projects": [
+   {
+    "name": "DocSearch",
+    "description": "Retrieval augmented search over product manuals",
+    "bullets": [
+     "Built ingestion and retrieval with LangChain and FAISS",
+     "Added an evaluation set of 100 questions"
+    ],
+    "tech": [
+     "Python",
+     "LangChain",
+     "FAISS"
+    ]
+   },
+   {
+    "name": "Ledger",
+    "description": "Expense tracker",
+    "bullets": [
+     "Built the API and web client"
+    ],
+    "tech": [
+     "TypeScript",
+     "React",
+     "PostgreSQL"
+    ]
+   }
+  ],
+  "skills": [
+   {
+    "category": "Backend",
+    "items": [
+     "Python",
+     "FastAPI",
+     "MongoDB",
+     "PostgreSQL",
+     "REST"
+    ]
+   },
+   {
+    "category": "Tools",
+    "items": [
+     "Docker",
+     "GitHub Actions",
+     "pytest"
+    ]
+   },
+   {
+    "category": "AI",
+    "items": [
+     "LangChain",
+     "FAISS"
+    ]
+   }
+  ],
+  "education": [
+   {
+    "degree": "BSc Computer Science",
+    "institution": "Sample University",
+    "start": "2017",
+    "end": "2021"
+   }
+  ]
+ },
+ "about_me": "Want to move towards AI features.",
+ "showcase_projects": [
+  "DocSearch"
+ ],
+ "job": {
+  "title": "Backend Engineer",
+  "company": "Acme Cloud",
+  "location": "Dublin",
+  "full_text": "Backend Engineer, Acme Cloud, Dublin (hybrid).\nWe build a data platform used by finance teams. You will design and run Python services, own APIs end to end and help us add AI search to the product.\nEssential: 3+ years of Python in production; FastAPI or a similar framework; a document or relational database; Docker; automated testing and CI.\nPreferred: Kubernetes; LangChain or other retrieval augmented generation work; Kafka; AWS.\nResponsibilities: design REST APIs, improve reliability and performance, review code, mentor juniors, work with product managers."
+ },
+ "rating": {
+  "score": 8,
+  "matched_strengths": [
+   "Python",
+   "FastAPI",
+   "MongoDB",
+   "Docker"
+  ],
+  "gaps": [
+   "[Preferred] Kubernetes",
+   "[Preferred] Kafka"
+  ]
+ }
+}

@@ -113,7 +113,6 @@ def migrate(
         "templates_copied": 0,
     }
     users_out, jobs_out = [], []
-    failed_templates: set = set()
 
     for user in src.users.find({}):
         out["users"] += 1

@@ -34,7 +34,6 @@ from services.limits import (
 
 router = APIRouter(prefix="/crawler", tags=["crawler"])
 
-MANUAL_DAILY_LIMIT = 20
 STALE_FOLLOWUP_STATUSES = ["APPLIED", "HALF_APPLIED", "SAVED"]
 
 

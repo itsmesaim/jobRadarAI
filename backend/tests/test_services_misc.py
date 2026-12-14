@@ -181,21 +181,6 @@ def test_parse_token_usage_raw_dict():
     )
 
 
-def test_cost_estimate_off_without_rates(monkeypatch):
-    for k in ("prompt", "completion", "embedding"):
-        monkeypatch.setattr(ai_usage.settings, f"ai_cost_per_1k_{k}_tokens", 0.0)
-    assert ai_usage._estimate_cost_usd(10_000, 10_000) == 0.0
-
-
-def test_cost_estimate_with_rates(monkeypatch):
-    monkeypatch.setattr(ai_usage.settings, "ai_cost_per_1k_prompt_tokens", 0.5)
-    monkeypatch.setattr(ai_usage.settings, "ai_cost_per_1k_completion_tokens", 1.5)
-    monkeypatch.setattr(ai_usage.settings, "ai_cost_per_1k_embedding_tokens", 0.02)
-    assert ai_usage._estimate_cost_usd(2000, 1000, 5000) == pytest.approx(
-        1.0 + 1.5 + 0.1
-    )
-
-
 def test_format_ai_usage_defaults_for_new_user():
     out = ai_usage.format_ai_usage({})
     assert out["lifetime"]["total_tokens"] == 0 and out["today"]["llm_calls"] == 0

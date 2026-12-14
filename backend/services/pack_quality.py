@@ -122,7 +122,6 @@ def check_pack(
         for hit in new_facts(known, _CICD.sub("CI/CD", text)):
             if hit != "new term: i":  # the pronoun, capitalised mid-sentence
                 fails.append(f"invented ({where}): {hit}")
-    claimed = cv + "\n" + body
 
     # 0. The letter never admits a gap. Gaps live in the private gaps and prep list.
     for hit in gap_statements(body):
@@ -180,7 +179,6 @@ def check_pack(
 
     # 5. House style: no dashes, no clichés, sane lengths.
     fails += [f"dash: {d}" for d in find_dashes((cv + "\n" + letter).splitlines())]
-    low = letter.lower()
     fails += [f"cliche: {c}" for c in banned_phrases(letter)]
     if _words(content.tailored_summary) > SUMMARY_MAX_WORDS:
         fails.append("summary too long")

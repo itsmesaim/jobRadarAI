@@ -35,6 +35,7 @@ import { fullDate, timeAgo } from "../utils/time";
 import { CREDITS_REFETCH, creditGate, fmtCredits, refreshCredits } from "../utils/credits";
 import { confirmListingOpen } from "../utils/listingCheck";
 import { askConfirm } from "../components/askConfirm";
+import { usePackReview } from "../components/PackReview";
 import { GapsPrep } from "../components/GapsPrep";
 import { KeywordCoverage } from "../components/KeywordCoverage";
 import { BulletReview } from "../components/BulletReview";
@@ -729,6 +730,15 @@ export function JobChatPage() {
     }
   };
 
+  const {
+    gate: reviewFirst,
+    openReview,
+    reviewModal,
+  } = usePackReview(jobId, {
+    cv: downloadCv,
+    cover: downloadCover,
+  });
+
   const copyPack = async () => {
     try {
       const { brief } = await jobsApi.getBrief(jobId);
@@ -1404,7 +1414,7 @@ export function JobChatPage() {
             type="button"
             className="btn btn-primary job-chat-pack-btn"
             disabled={packBusy}
-            onClick={() => void (packReady ? downloadCv() : runPack(false, false))}
+            onClick={() => void (packReady ? reviewFirst("cv") : runPack(false, false))}
           >
             {packBusy ? <Loader size={14} className="animate-spin" /> : <Sparkles size={14} />}
             {packBusy
@@ -1635,15 +1645,22 @@ export function JobChatPage() {
             )}
             {packReady ? (
               <>
-                <button type="button" className="btn btn-primary" onClick={() => void downloadCv()}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void reviewFirst("cv")}
+                >
                   <FileText size={14} /> Download CV
                 </button>
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => void downloadCover()}
+                  onClick={() => void reviewFirst("cover")}
                 >
                   <Download size={14} /> Download cover
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={openReview}>
+                  Review lines
                 </button>
                 <button
                   type="button"
@@ -1788,7 +1805,7 @@ export function JobChatPage() {
                           <button
                             type="button"
                             className="chip chip-primary"
-                            onClick={() => void downloadCv()}
+                            onClick={() => void reviewFirst("cv")}
                           >
                             Download CV
                           </button>
@@ -1797,7 +1814,7 @@ export function JobChatPage() {
                           <button
                             type="button"
                             className="chip chip-primary"
-                            onClick={() => void downloadCover()}
+                            onClick={() => void reviewFirst("cover")}
                           >
                             Download cover
                           </button>
@@ -1924,6 +1941,7 @@ export function JobChatPage() {
 
       {limitKind && <LimitContactModal kind={limitKind} onClose={() => setLimitKind(null)} />}
       {pasteJdModal}
+      {reviewModal}
     </div>
   );
 }

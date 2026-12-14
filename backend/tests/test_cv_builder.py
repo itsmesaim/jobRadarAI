@@ -126,7 +126,7 @@ def test_matched_strength_skill_is_added_back():
     }
 
 
-def test_project_bullets_trimmed_and_padded_without_inventing():
+def test_project_bullets_trimmed_and_only_real_ones_added():
     project = {
         "name": "RadarBot",
         "description": "Job search assistant",
@@ -137,9 +137,7 @@ def test_project_bullets_trimmed_and_padded_without_inventing():
     assert len(_fit_project_bullets(project, long, "unrelated jd")) == 5
 
     padded = _fit_project_bullets(project, ["Indexed 10k jobs"], "unrelated jd")
-    assert padded[:2] == ["Indexed 10k jobs", "Cut rating cost 40%"]
-    assert "Job search assistant." in padded
-    assert len(padded) == 4
+    assert padded == ["Indexed 10k jobs", "Cut rating cost 40%"]  # no filler lines
 
 
 def test_showcase_projects_lead_and_fake_names_ignored():

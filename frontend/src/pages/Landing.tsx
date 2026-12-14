@@ -227,6 +227,10 @@ const DATA_FACTS = [
     body: "Indeed and Jooble see things like \u201cMarketing Data Analyst, Dublin\u201d. Never your CV or your name.",
   },
   {
+    title: "Where the AI runs",
+    body: "Our servers and database are in the EU. DeepSeek models run with providers in the EU, through Nodion. Matching also sends CV and job text to OpenAI, outside the EU.",
+  },
+  {
     title: "Yours to take or delete",
     body: "Download everything we hold as one file, or delete your CV or your whole account at any time. No ads, no tracking cookies, and we never sell your data.",
   },

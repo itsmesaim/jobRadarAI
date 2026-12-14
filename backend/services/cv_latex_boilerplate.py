@@ -562,7 +562,7 @@ def personalize_boilerplate(
         date_line = _date_range_line(exp.get("start"), exp.get("end"))
         exp_lines.append(
             _role_head(exp.get("title"), company, date_line) + "\n\n"
-            f"\\begin{{itemize}}\n"
+            "\\begin{itemize}\n"
             + "\n".join(
                 f"  \\item {_latex_escape(b)}" for b in exp.get("bullets", [])[:6]
             )
@@ -804,12 +804,10 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
         head = f"\\textbf{{{_latex_escape(real_project['name'])}}}{date_line}"
         if url_line:
             head += f"\\\\\n{{\\small {_italic(url_line) if slate else url_line}}}"
-        proj_lines.append(
-            f"{head}\n\n"
-            "\\begin{itemize}\n"
-            + "\n".join(f"  \\item {_latex_escape(b)}" for b in sp.bullets[:6])
-            + "\n\\end{itemize}\n"
-        )
+        items = "\n".join(f"  \\item {_latex_escape(b)}" for b in sp.bullets[:6])
+        # LaTeX rejects an empty list: a project without bullets is its heading.
+        listing = f"\\begin{{itemize}}\n{items}\n\\end{{itemize}}\n" if items else ""
+        proj_lines.append(f"{head}\n\n{listing}")
     projects_tex = (
         _join(proj_lines, slate) if proj_lines else "% No matching projects selected"
     )

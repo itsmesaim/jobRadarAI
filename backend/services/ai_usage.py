@@ -33,19 +33,6 @@ def _cost_rates_configured() -> bool:
     )
 
 
-def _estimate_cost_usd(
-    prompt_tokens: int, completion_tokens: int, embedding_tokens: int = 0
-) -> float:
-    if not _cost_rates_configured():
-        return 0.0
-    prompt_cost = (prompt_tokens / 1000) * settings.ai_cost_per_1k_prompt_tokens
-    completion_cost = (
-        completion_tokens / 1000
-    ) * settings.ai_cost_per_1k_completion_tokens
-    embed_cost = (embedding_tokens / 1000) * settings.ai_cost_per_1k_embedding_tokens
-    return round(prompt_cost + completion_cost + embed_cost, 6)
-
-
 def parse_token_usage(message) -> dict:
     """Extract token usage from a LangChain AIMessage (or raw dict)."""
     meta = {}

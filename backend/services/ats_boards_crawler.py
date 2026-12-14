@@ -54,7 +54,6 @@ def _parse_entry(entry: str) -> tuple[str, str] | None:
     raw = (entry or "").strip()
     if not raw:
         return None
-    lower = raw.lower()
 
     if ":" in raw and "://" not in raw:
         ats, _, slug = raw.partition(":")

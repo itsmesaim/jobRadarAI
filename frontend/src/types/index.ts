@@ -312,24 +312,20 @@ export interface Props {
   onHidden?: () => void;
 }
 
-export interface AdminUser {
+export interface PackReviewItem {
   id: string;
-  name: string;
-  email: string;
-  created_at: string;
-  searches_used: number;
-  ratings_used: number;
-  search_limit: number;
-  rating_limit: number;
-  full_access?: boolean;
-  full_access_until?: string;
-  is_admin: boolean;
-  last_reset?: string;
-  admin_notes?: string;
+  where: string;
+  kind: "summary" | "letter" | "bullet";
+  text: string;
+  sources: { from: "cv" | "job" | "about"; text: string }[];
+  state: "pending" | "accepted" | "edited" | "removed";
 }
 
-export interface AdminUsersResponse {
-  users: AdminUser[];
-  total: number;
-  page: number;
+export interface PackReviewData {
+  items: PackReviewItem[];
+  pending: number;
+  letter_words: number;
+  has_opening: boolean;
 }
+
+export type PackReviewAction = "accept" | "edit" | "remove";

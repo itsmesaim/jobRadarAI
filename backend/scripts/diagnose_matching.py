@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from database import connect_to_mongo, close_mongo_connection, get_database
-from services.rating import parse_comp_max, hard_disqualify, _HARD_FILTER_SALARY_CEILING
+from services.rating import parse_comp_max, _HARD_FILTER_SALARY_CEILING
 
 
 async def main(email: str):

@@ -17,7 +17,7 @@ from typing import Literal
 
 from bson import ObjectId
 from services.ai_usage import refund_ai_usage, start_ledger
-from services import ai_events
+from services import ai_events, review
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -46,6 +46,7 @@ from services.rating import (
 from services.apply_pack import (
     ApplyPackContent,
     MIN_APPLY_PACK_SCORE,
+    format_apply_pack,
     generate_apply_pack_stream,
 )
 from services.calibration import regenerate_calibration_notes
@@ -1362,11 +1363,22 @@ async def get_job_apply_pack(
                         result["ats"] = _merge_partial_ats(
                             cached.get("ats"), result["ats"]
                         )
+                    previous_review = (cached or {}).get("review")
+                    if part in ("cv", "cover") and previous_review:
+                        # The half not rebuilt keeps the user's decisions.
+                        result["review"] = review.carry(
+                            part, previous_review, result["review"]
+                        )
+                        result["content"] = review.apply(result["review"])
+                        result["pack"] = format_apply_pack(
+                            job, rating, ApplyPackContent(**result["content"]), user
+                        )
                     await db.jobs.update_one(
                         {"_id": ObjectId(job_id)},
                         {
                             "$set": {
                                 f"apply_pack_cache.{user_id}": {
+                                    "review": result.get("review"),
                                     "pack": result["pack"],
                                     "ats": result["ats"],
                                     "content": result["content"],
@@ -1496,6 +1508,51 @@ async def _get_cached_apply_pack_content(
             detail="No apply pack generated for this job yet. Click Download apply pack first.",
         )
     return job, ApplyPackContent(**cached["content"])
+
+
+class ReviewAction(BaseModel):
+    action: Literal["accept", "edit", "remove"]
+    text: str = Field("", max_length=600)
+
+
+@router.get("/{job_id}/apply-pack/review")
+async def get_pack_review(job_id: str, user=Depends(get_current_user)):
+    """Each changed or generated sentence of the cached pack, beside its source."""
+    job, _ = await _get_cached_apply_pack_content(job_id, user)
+    return review.summary(job["apply_pack_cache"][str(user["_id"])].get("review"))
+
+
+@router.patch("/{job_id}/apply-pack/review/{item_id}")
+async def update_pack_review(
+    job_id: str, item_id: str, payload: ReviewAction, user=Depends(get_current_user)
+):
+    job, _ = await _get_cached_apply_pack_content(job_id, user)
+    user_id = str(user["_id"])
+    data = job["apply_pack_cache"][user_id].get("review")
+    try:
+        if not data:
+            raise KeyError(item_id)
+        review.act(data, item_id, payload.action, payload.text)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That line is no longer there.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    content = review.apply(data)
+    pack = format_apply_pack(
+        job, job.get("ratings", {}).get(user_id, {}), ApplyPackContent(**content), user
+    )
+    # ponytail: last write wins; the screen sends one change at a time.
+    await get_database().jobs.update_one(
+        {"_id": job["_id"]},
+        {
+            "$set": {
+                f"apply_pack_cache.{user_id}.review": data,
+                f"apply_pack_cache.{user_id}.content": content,
+                f"apply_pack_cache.{user_id}.pack": pack,
+            }
+        },
+    )
+    return review.summary(data)
 
 
 @router.get("/{job_id}/apply-pack/cv.pdf")

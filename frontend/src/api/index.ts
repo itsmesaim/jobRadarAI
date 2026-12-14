@@ -9,6 +9,8 @@ import type {
   AiModelCatalogEntry,
   ModelPurpose,
   MasterCvProposal,
+  PackReviewAction,
+  PackReviewData,
 } from "../types";
 
 export const authApi = {
@@ -385,6 +387,16 @@ export const jobsApi = {
     }
     if (!result) throw new Error("Apply pack stream ended unexpectedly");
     return result;
+  },
+
+  getPackReview: async (id: string) => {
+    const res = await api.get(`/jobs/${id}/apply-pack/review`);
+    return res.data as PackReviewData;
+  },
+
+  updatePackReview: async (id: string, itemId: string, action: PackReviewAction, text = "") => {
+    const res = await api.patch(`/jobs/${id}/apply-pack/review/${itemId}`, { action, text });
+    return res.data as PackReviewData;
   },
 
   downloadApplyPackCv: (id: string) => downloadFile(`/jobs/${id}/apply-pack/cv.pdf`, "cv.pdf"),

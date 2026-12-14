@@ -1,0 +1,28 @@
+{
+ "cv": {
+  "name": "Sam Example", "email": "sam@example.com", "phone": "+353 1 000 0001", "location": "Galway, Ireland",
+  "summary": "Registered general nurse with eleven years in acute care, the last six in intensive care.",
+  "links": {},
+  "experience": [
+   {"title": "Senior Staff Nurse, ICU", "company": "St Brigid's Hospital", "start": "2020", "end": "Present", "bullets": [
+     "Led night shifts of 6 nurses in a 12-bed intensive care unit",
+     "Precepted 14 newly qualified nurses through their first ICU rotation",
+     "Introduced a turning checklist that reduced pressure injuries from 9 to 3 per year",
+     "Cared for ventilated patients and those on continuous renal replacement therapy"]},
+   {"title": "Staff Nurse, Medical Ward", "company": "Claddagh General", "start": "2015", "end": "2020", "bullets": [
+     "Managed care for up to 8 patients per shift on a 30-bed medical ward",
+     "Ran the ward's medication safety audits each quarter",
+     "Trained colleagues on the early warning score chart"]}
+  ],
+  "projects": [],
+  "skills": [{"category": "Clinical", "items": ["Ventilator care", "CRRT", "Arterial line management", "Early warning scores", "Medication administration"]},
+             {"category": "Professional", "items": ["Preceptorship", "Clinical audit", "Rostering"]}],
+  "education": [{"degree": "BSc General Nursing", "institution": "Sample University", "start": "2011", "end": "2015"}],
+  "certifications": ["Advanced Cardiac Life Support"]
+ },
+ "about_me": "Looking to move into a ward management role.",
+ "showcase_projects": [],
+ "job": {"title": "Clinical Nurse Manager, Intensive Care", "company": "Lakeside University Hospital", "location": "Limerick",
+  "full_text": "Clinical Nurse Manager 2, Intensive Care, Lakeside University Hospital, Limerick.\nYou will lead the nursing team of a 16-bed general ICU, manage rosters and budgets, and drive quality improvement.\nEssential: registered general nurse; 5+ years intensive care experience; ventilator care; clinical audit; experience mentoring or precepting staff.\nPreferred: postgraduate critical care diploma; CRRT; budget management; incident investigation.\nResponsibilities: run shifts, support staff development, lead audits, investigate incidents, report to the Director of Nursing and work with consultants."},
+ "rating": {"score": 8, "matched_strengths": ["ICU experience", "Ventilator care", "Precepting"], "gaps": ["[Preferred] postgraduate critical care diploma", "[Preferred] budget management"]}
+}

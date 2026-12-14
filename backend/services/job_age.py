@@ -7,7 +7,7 @@ so when posted_at is missing we look for "posted 5 weeks ago" style text in the 
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from config import settings
 

@@ -111,6 +111,12 @@ export function PrivacyPage() {
             Settings says so next to the model name.
           </li>
           <li>
+            <strong style={{ color: "var(--text)" }}>Nodion (DeepSeek models):</strong> requests for
+            a DeepSeek model go through Nodion&apos;s gateway, which passes them to model providers
+            in the EU. Nodion lists those providers on the page for each model. DeepSeek itself does
+            not receive them.
+          </li>
+          <li>
             <strong style={{ color: "var(--text)" }}>LangSmith (optional):</strong> if the operator
             turns on tracing, it receives call timing, token counts, model names and record ids. It
             receives prompts and answers only if the operator allows that.

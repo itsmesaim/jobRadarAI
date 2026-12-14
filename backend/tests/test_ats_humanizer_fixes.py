@@ -255,48 +255,6 @@ async def test_keep_terms_are_sent_and_a_lost_term_reverts_the_field():
     assert f["final_summary"] == d.tailored_summary
 
 
-# 6. banned-phrase retry goes through the integrity check ----------------------
-@pytest.mark.anyio
-async def test_cover_retry_with_a_new_number_is_not_shipped():
-    cover = _letter(close="I look forward to hearing from you.")
-    bad = _letter(close="I would like to help scale the API to 50M requests.")
-    llm = FakeStructuredLLM([bad])
-    got = await ap._retry_banned_cover(
-        cover,
-        llm=llm,
-        kwargs={},
-        usage_kwargs=USAGE,
-        context="x",
-        summary="Backend developer.",
-        experience=[
-            _role(
-                "Fictional Labs", "Built FastAPI services handling 2M requests per day"
-            )
-        ],
-    )
-    assert got is cover
-
-
-@pytest.mark.anyio
-async def test_clean_cover_retry_is_shipped():
-    cover = _letter(close="I look forward to hearing from you.")
-    good = _letter(close="I would like to help scale your platform.")
-    got = await ap._retry_banned_cover(
-        cover,
-        llm=FakeStructuredLLM([good]),
-        kwargs={},
-        usage_kwargs=USAGE,
-        context="x",
-        summary="Backend developer.",
-        experience=[
-            _role(
-                "Fictional Labs", "Built FastAPI services handling 2M requests per day"
-            )
-        ],
-    )
-    assert got is good
-
-
 # rules in the prompts ---------------------------------------------------------
 def test_unsupported_claim_is_owned_by_the_drafter():
     issue = ap.ATSIssue(

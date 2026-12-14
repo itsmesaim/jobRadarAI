@@ -48,7 +48,6 @@ from services.limits import (
     check_ai_token_quota,
     check_and_increment_rating,
     get_remaining_ratings,
-    get_user_usage,
     refund_rating,
 )
 from services.vectorstore import build_faiss_index, chunk_text, retrieve_top_k

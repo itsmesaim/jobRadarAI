@@ -79,6 +79,17 @@ class FakeStructuredLLM:
         self.calls: list[list] = []
 
     def with_structured_output(self, schema, **kwargs):
+        # The keyword and claim-check calls only take a queued answer made for them,
+        # so a test that queues draft/ATS/humanize answers is not shifted by them.
+        if schema.__name__ in (
+            "JobKeywords",
+            "Attribution",
+            "Verdicts",
+            "Rewrites",
+            "LetterRewrite",
+            "Ranking",
+        ):
+            return _Optional(self, schema)
         return self
 
     async def ainvoke(self, messages):
@@ -90,6 +101,17 @@ class FakeStructuredLLM:
 
     def prompt_text(self, call: int = -1) -> str:
         return "\n".join(m.content for m in self.calls[call])
+
+
+class _Optional:
+    def __init__(self, llm, schema):
+        self.llm, self.schema = llm, schema
+
+    async def ainvoke(self, messages):
+        queued = self.llm.responses
+        if queued and isinstance(queued[0], self.schema):
+            return await self.llm.ainvoke(messages)
+        return {"parsed": None, "raw": None}
 
 
 class FakeChatLLM:

@@ -16,11 +16,20 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, field_validator
 
 from config import settings
-from services import bullet_review, cover_letter, keyword_coverage
+from services import (
+    bullet_review,
+    claim_check,
+    cover_letter,
+    jd_keywords,
+    keyword_coverage,
+)
+from services.cv_parser import flatten_skills
+from services import tailoring as tailoring_rules
+from services import review
 from services.limits import revise_rounds_allowed
-from services.apply_pack_backstops import humanizer_field_failures, validate_notes
+from services.apply_pack_backstops import validate_notes
 from services.pack_fix import autofix, cv_tells, letter_faults
-from services.pack_quality import banned_phrases, check_pack
+from services.pack_quality import check_pack
 from services.ai_usage import record_from_llm_response
 from services.jd_text import is_incomplete_jd
 from services.llm import get_rating_llm, structured_output_kwargs
@@ -28,7 +37,6 @@ from services.ai_models import pick_llm
 from services.cv_latex_boilerplate import (
     _clean_bullet,
     _de_emdash,
-    _latex_escape,
     format_boilerplate_section,
     suggested_tex_filename,
 )
@@ -69,6 +77,8 @@ draft from MASTER CV, don't try to game keyword coverage yourself.
 
 Rules:
 - Never use an em dash (the long dash). Use a comma, a colon, or a normal hyphen. Em dashes read as AI-written.
+- Never add a tail saying why, how, for whom or with what result unless MASTER CV says it. A short
+  bullet that stops where the fact stops is correct.
 - MASTER CV is the only source of truth. Never invent skills, tools, metrics, job titles, or projects.
 - Do not add numbers (%, counts, latency, scale) unless they appear verbatim in MASTER CV bullets or summary.
 - tailored_experience: ONE entry per real MASTER CV experience role, `company` must exactly match a
@@ -77,31 +87,12 @@ Rules:
   fewer than 3 only when MASTER CV genuinely has fewer than 3 bullets for that role, never pad or
   invent to hit a count). A short leadership/lead line near Education still counts as a role if it
   has its own company/context in MASTER CV, include it too, don't drop it for being brief.
-- Google XYZ bullets: rephrase EXISTING experience/project bullets from MASTER CV. Use strict XYZ
-  structure ([did X] as measured by [Y], by doing [Z]) ONLY where [Y] is an actual number,
-  percentage, count, or scale that appears VERBATIM in that specific MASTER CV bullet (e.g. "25%",
-  "15+", "10-second window"). [Y] is never a vague qualitative phrase like "client satisfaction",
-  "client feedback", "positive reception", or "improved efficiency", those are NOT metrics even if
-  they sound like ones, and inventing one to fill the measured-by slot is the same rule violation as
-  inventing a number. If the specific bullet you're rephrasing has no real number attached to it in
-  MASTER CV, use X/Z structure instead ([did X] by doing [Z], no measured-by clause at all),
-  and set has_real_metric to False, since false claims here get stripped automatically regardless
-  of what you write in `text`, so there is no upside to inventing one. A metric that exists in
-  MASTER CV for a DIFFERENT bullet may not be borrowed for this one. No new roles or achievements.
-- ONE bullet = ONE accomplishment. Each XYZ/X-Z bullet must be a rephrasing of a SINGLE existing
-  MASTER CV bullet (one experience entry or one project). Never combine two unrelated MASTER CV
-  bullets into one sentence with an invented "by doing"/"through"/"which enabled" link between them,
-  e.g. do not merge "built LLM features" with "maintained WordPress sites" into one bullet just
-  because both appear in MASTER CV. If two bullets are both worth including, output them as two
-  separate bullets, never stitched into a false causal chain.
-- Apply the SAME rephrasing rule to every bullet. Do not rephrase some bullets into XYZ/X-Z format
-  and leave others as a verbatim copy-paste of the MASTER CV line, pick XYZ or X/Z per bullet based
-  on whether it has a metric, but every bullet must be rephrased, none skipped.
-- Vary the opening verb across bullets (Built, Led, Designed, Reduced, Automated, Shipped,
-  Architected, Debugged, etc., pick whatever actually fits that bullet's real accomplishment).
-  Do not open every single bullet with the same word, e.g. "Accomplished", that reads as an
-  obvious template stamped 10+ times in a row, vary rhythm and sentence opening like an actual
-  person wrote it, while keeping the underlying XYZ/X-Z measured-by structure intact.
+- Tailoring is choosing and ordering. Keep each bullet's own wording. Change it only to use the
+  posting's term for something that bullet already states; if there is no such term, return the
+  bullet word for word. Put the most relevant bullets and projects first. One bullet rephrases one
+  MASTER CV bullet. Set has_real_metric True only when the bullet's number is in MASTER CV.
+- Tense: write work from a job that has ended in the past tense. Present tense only for a role
+  that runs to Present.
 - cover_letter: separate fields, each different content, a real hiring-manager letter, not a
   form. Lead with the match, prove it, close on this job's actual work. THE LETTER NEVER MENTIONS
   A MISSING SKILL, TOOL OR EXPERIENCE: no "I have not used X", no "limited experience", no "though I
@@ -132,8 +123,7 @@ Rules:
 - selected_projects: separately from tailored_experience, pick 3-4 MASTER CV projects for this JD.
   Default 4-5 tailored bullets per project (MASTER CV may have 6-7, trim to the JD-relevant ones).
   If the project is a strong match for this JD (core stack or domain overlap), keep 5-6.
-  If MASTER CV has fewer than 4 bullets for that project, still return 4: rephrase leftover
-  description/tech/experience facts from THAT project, never invent metrics or tools.
+  If MASTER CV has fewer than 4 bullets for that project, return only those: never pad.
   Same XYZ/X-Z rephrasing rule as above, using ONLY facts from that specific MASTER CV project:
     - Tier every candidate project Production (live/deployed, real or informal users) > Academic
       (coursework/dissertation, no live users) > Toy (small CRUD/tutorial builds). Prefer Production
@@ -263,8 +253,8 @@ class SelectedProject(BaseModel):
     )
     bullets: list[str] = Field(
         description="4-5 tailored bullets (5-6 if this project strongly matches the JD), "
-        "same XYZ/X-Z rules as experience bullets. Trim a long MASTER CV list; pad a short "
-        "one from that project's own description/tech, never invent."
+        "same XYZ/X-Z rules as experience bullets. Trim a long MASTER CV list; never pad "
+        "a short one."
     )
 
     @field_validator("bullets", mode="before")
@@ -550,6 +540,62 @@ def _restore_skills_for_terms(
     return result
 
 
+# A requirement worded as a kind of thing, and the listed skills that satisfy it.
+_REQUIREMENTS = {
+    r"relational\s+(?:or\s+(?:a\s+)?document\s+)?database": "postgresql postgres mysql "
+    "mariadb sqlite oracle|sql server",
+    r"document\s+(?:or\s+(?:a\s+)?relational\s+)?database|nosql": "mongodb couchdb "
+    "dynamodb firestore",
+    r"(?:document|relational)\s+or\s+(?:a\s+)?(?:document|relational)\s+database": "postgresql "
+    "postgres mysql mariadb sqlite mongodb couchdb dynamodb firestore oracle|sql server",
+    r"automated testing|unit test": "pytest jest vitest junit mocha cypress playwright",
+    r"\bci\b|ci/cd|continuous integration": "jenkins circleci|github actions|gitlab ci",
+    r"retrieval augmented|\brag\b": "langchain llamaindex faiss pinecone chroma weaviate "
+    "qdrant pgvector",
+}
+
+
+def protect_skills(
+    selected: list, structured_skills: list, jd_text: str, terms: list[str]
+) -> list:
+    """Every skill the CV lists that answers the job is in the output, whatever the model
+    chose. Only listed skills are ever added."""
+    wanted = set()
+    for pattern, names in _REQUIREMENTS.items():
+        if re.search(pattern, jd_text or "", re.I):
+            head, *rest = names.split("|")
+            wanted.update(head.split(), rest)
+    present = {i.strip().lower() for g in selected for i in g.items}
+    result = [
+        SelectedSkillGroup(category=g.category, items=list(g.items)) for g in selected
+    ]
+    by_category = {g.category: g for g in result}
+    for group in structured_skills or []:
+        if not isinstance(group, dict):
+            continue
+        for item in group.get("items", []):
+            low = item.strip().lower()
+            if low in present or not (
+                low in wanted
+                or keyword_coverage.skill_in_text(item, jd_text)
+                or any(keyword_coverage.term_in_text(t, item) for t in terms)
+            ):
+                continue
+            category = group.get("category") or "Other"
+            if category not in by_category:
+                by_category[category] = SelectedSkillGroup(category=category, items=[])
+                result.append(by_category[category])
+            by_category[category].items.append(item)
+            present.add(low)
+    return result
+
+
+def cold(llm):
+    """The same model at temperature 0, for extraction, scoring and checking."""
+    copy = getattr(llm, "model_copy", None)
+    return copy(update={"temperature": 0}) if copy else llm
+
+
 def strip_unbacked_skills(
     selected_skills: list, master_text: str
 ) -> tuple[list, list[str]]:
@@ -626,8 +672,8 @@ def _bullet_covered(candidate: str, existing: list[str]) -> bool:
 
 
 def _fit_project_bullets(project: dict, selected: list[str], jd_text: str) -> list[str]:
-    """Trim a long MASTER CV list to 4-5 (6 if strong JD match); pad a short one
-    from leftover master bullets, then description/tech. No invented metrics."""
+    """Trim a long MASTER CV list to 4-5 (6 if strong JD match). A short one gets
+    leftover master bullets only, never a line built from anything else."""
     out = [b.strip() for b in selected if b and str(b).strip()]
     master = [b.strip() for b in (project.get("bullets") or []) if b and str(b).strip()]
     cap = (
@@ -641,24 +687,6 @@ def _fit_project_bullets(project: dict, selected: list[str], jd_text: str) -> li
             break
         if not _bullet_covered(b, out):
             out.append(b)
-    desc = (project.get("description") or "").strip()
-    if len(out) < PROJECT_BULLET_FLOOR and desc and not _bullet_covered(desc, out):
-        out.append(desc if desc.endswith(".") else desc + ".")
-    tech = [t.strip() for t in (project.get("tech") or []) if t and str(t).strip()]
-    if len(out) < PROJECT_BULLET_FLOOR and tech:
-        line = f"Built with {', '.join(tech[:6])}."
-        if not _bullet_covered(line, out):
-            out.append(line)
-    name = (project.get("name") or "").strip()
-    if len(out) < PROJECT_BULLET_FLOOR and name:
-        if project.get("live_url") or project.get("url"):
-            line = f"Shipped a live deployment of {name}."
-        elif project.get("repo_url"):
-            line = f"Published source for {name}."
-        else:
-            line = f"End-to-end owner of {name}."
-        if not _bullet_covered(line, out):
-            out.append(line)
     return out[:cap]
 
 
@@ -1097,65 +1125,6 @@ STAGE_FLAVOR = {
 }
 
 
-async def _retry_banned_cover(
-    cover,
-    *,
-    llm,
-    kwargs,
-    usage_kwargs,
-    context: str,
-    summary: str = "",
-    experience=None,
-):
-    """One rewrite when the letter uses a banned stock phrase. Keeps the retry only
-    if it has fewer banned phrases; never loops, never blanks the letter."""
-    text = lambda c: "\n".join(
-        [c.strongest_match, c.concrete_example, c.why_this_job, c.close]
-    )
-    hits = banned_phrases(text(cover))
-    if not hits:
-        return cover
-    _ap_log(f"banned phrases in cover letter, one retry: {hits}")
-    cover_llm = llm.with_structured_output(
-        CoverLetterParts, include_raw=True, method="function_calling", **kwargs
-    )
-    try:
-        retry = await _run_structured(
-            cover_llm,
-            [
-                SystemMessage(content=DRAFT_SYSTEM_PROMPT),
-                HumanMessage(
-                    content=f"{context}\n\nCURRENT LETTER:\n{text(cover)}\n\n"
-                    "Rewrite cover_letter fields only. Same honesty rules. "
-                    f"You must not use these phrases anywhere: {', '.join(hits)}. "
-                    "State the match as plain fact instead."
-                ),
-            ],
-            step="cover_retry",
-            **usage_kwargs,
-        )
-    except ValueError as exc:
-        _ap_log(f"cover retry failed: {exc}")
-        return cover
-    if retry and len(banned_phrases(text(retry))) < len(hits):
-        # Same integrity check as the humanizer: no new number or term, no dash,
-        # no dropped field. The CV text is the allowed vocabulary.
-        pack = lambda c: {
-            "tailored_summary": summary or "-",
-            "tailored_experience": [r.model_dump() for r in experience or []],
-            "cover_letter": c.model_dump(),
-        }
-        fails = humanizer_field_failures(pack(cover), pack(retry)).get("cover")
-        if not fails:
-            return retry
-        _ap_log(
-            f"cover retry failed the integrity check, shipping the original: {fails[:3]}"
-        )
-        return cover
-    _ap_log("cover retry did not remove the banned phrases, shipping the original")
-    return cover
-
-
 async def _quality_gate(
     content,
     *,
@@ -1482,6 +1451,24 @@ in MASTER CV, never invent): {user.get("showcase_projects") or []}
 USER NOTE for this generation (follow it using MASTER CV facts only; ignore if empty): {note.strip()[:400] or "(none)"}
 """.strip()
 
+    checker = cold(llm)
+
+    async def ask(schema, system, human, step):
+        return await _run_structured(
+            checker.with_structured_output(
+                schema, include_raw=True, method="function_calling", **kwargs
+            ),
+            [SystemMessage(content=system), HumanMessage(content=human)],
+            step=step,
+            **usage_kwargs,
+        )
+
+    try:
+        job_terms = await jd_keywords.keywords(jd_text, f"{provider}/{model}", ask)
+    except ValueError as exc:  # timeout: the ATS pass's own terms are used
+        _ap_log(f"keyword extraction failed: {exc}")
+        job_terms = []
+
     skip_brief = False
     graph_state: dict | None = None
     critique: ATSCritique | None = None
@@ -1587,6 +1574,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             jd_text=jd_text,
             job_title=job.get("title") or "",
             max_revise_rounds=await revise_rounds_allowed(user),
+            job_terms=job_terms,
         ):
             if kind == "stage":
                 yield "stage", payload
@@ -1779,11 +1767,42 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             f"quality gate: before={quality['before']} fixed={quality['fixed']} after={quality['after']}"
         )
 
+    # Nothing ships that the input does not support (see services/claim_check.py).
+    reword_terms = job_terms or (
+        list(parsed.ats_keywords_matched) + list(parsed.ats_keywords_missing)
+    )
+    parsed = tailoring_rules.keep_source_wording(parsed, structured_cv, reword_terms)
+    parsed, claim_report = await claim_check.ground(parsed, user=user, job=job, ask=ask)
+    parsed, ranked = await tailoring_rules.rank(
+        parsed, structured_cv, jd_text, user.get("showcase_projects") or [], ask
+    )
+    claim_report["ranking"] = ranked
+    sources = claim_report.pop("sources")
+    for item in claim_report["rejected"]:
+        _ap_log(f"claim rejected ({item['outcome']}): {item['reasons']}")
+    parsed.selected_skills = protect_skills(
+        parsed.selected_skills, structured_cv.get("skills", []), jd_text, job_terms
+    )
+
     # Measured, not guessed: how many of the job's key terms the final CV and
     # letter really contain (see services/keyword_coverage.py).
-    kw_raw = list(parsed.ats_keywords_matched) + list(parsed.ats_keywords_missing)
+    kw_raw = job_terms or (
+        list(parsed.ats_keywords_matched) + list(parsed.ats_keywords_missing)
+    )
     kw_groups = keyword_coverage.alt_groups(kw_raw)
     kw_terms = keyword_coverage.only_in_jd(kw_raw, jd_text)
+    if job_terms:
+        own = flatten_skills(structured_cv.get("skills") or [])
+        kw_terms = keyword_coverage.with_master_skills(
+            keyword_coverage.skill_terms(
+                kw_terms,
+                jd_text=jd_text,
+                title=job.get("title") or "",
+                own_skills=own,
+            ),
+            jd_text,
+            own,
+        )
     coverage = keyword_coverage.coverage(
         kw_terms,
         cv_text=keyword_coverage.cv_text_of(parsed),
@@ -1815,6 +1834,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
     if coverage["combined_pct"] is not None:
         parsed.ats_alignment_pct = coverage["combined_pct"]
 
+    review_data = review.build(parsed, user=user, job=job, sources=sources)
     tailoring = format_apply_pack(job, rating, parsed, user)
     latex_boilerplate = format_boilerplate_section(user, job)
 
@@ -1856,10 +1876,12 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
                 "humanizer_fallback": pack_humanizer_fallback or None,
                 "humanizer_reverted_fields": pack_reverted_fields,
                 "quality": quality,
+                "claim_check": claim_report,
                 "skills_stripped": skills_stripped,
                 "summary_terms_stripped": summary_stripped,
             },
             "content": parsed.model_dump(),
+            "review": review_data,
             "ats_unaudited": pack_ats_unaudited,
             "user_questions": pack_user_questions,
             "humanizer_fallback": pack_humanizer_fallback or None,

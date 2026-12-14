@@ -252,3 +252,7 @@ backend/.pytest_cache/
 frontend/dist-admin/
 frontend/*.tsbuildinfo
 *.tsbuildinfo
+
+# Real CVs and job adverts for scripts/compare_models.py (never commit)
+backend/real_inputs/
+backend/eval_results/

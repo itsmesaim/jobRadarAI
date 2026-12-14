@@ -53,6 +53,7 @@ class ApplyPackGraphState(TypedDict, total=False):
     ats_keywords_matched: list
     ats_keywords_missing: list
     job_title: str
+    job_terms: list  # cached JD keywords; empty = use the ATS pass's own
     revise_rounds: int  # revise passes done so far
     prev_issues: list  # issues the last revise pass was asked to fix
     prev_pct: int  # ATS alignment before that pass
@@ -145,7 +146,7 @@ async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
     kwargs = c["kwargs"]
     usage = c["usage_kwargs"]
     draft = ap.ApplyPackDraft(**(state.get("draft") or {}))
-    critique_llm = llm.with_structured_output(
+    critique_llm = ap.cold(llm).with_structured_output(
         ap.ATSCritique, include_raw=True, method="function_calling", **kwargs
     )
     critique_human = f"""
@@ -195,7 +196,9 @@ async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
     data = critique.model_dump()
     # Terms come from the JD only; matched = really in the draft text (not "in the
     # master CV"). What the model called matched is re-decided here from the text.
-    raw_terms = list(data["ats_keywords_matched"]) + list(data["ats_keywords_missing"])
+    raw_terms = state.get("job_terms") or (
+        list(data["ats_keywords_matched"]) + list(data["ats_keywords_missing"])
+    )
     groups = keyword_coverage.alt_groups(raw_terms)
     terms = keyword_coverage.only_in_jd(raw_terms, _jd(state))
     try:
@@ -581,6 +584,7 @@ async def stream_apply_pack_graph(
     jd_text: str = "",
     job_title: str = "",
     max_revise_rounds: int = 1,
+    job_terms: list | None = None,
 ) -> AsyncIterator[tuple[str, dict]]:
     """Yields ("stage", {...}) then ("graph_done", final_state)."""
     graph = get_apply_pack_graph()
@@ -589,6 +593,7 @@ async def stream_apply_pack_graph(
         "jd_block": jd_block,
         "jd_text": jd_text,
         "job_title": job_title,
+        "job_terms": job_terms or [],
         "master_cv": master_cv,
         "cv_context": cv_context,
         "draft": None,

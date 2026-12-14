@@ -28,7 +28,6 @@ import services.job_chat as jc
 import services.rating as rating_mod
 from services import ai_events, chat_routing
 from services.ai_models import ModelFallbackLLM, PickedModel
-from services.pack_quality import check_pack
 from services.llm import get_rating_llm
 from tests.fixtures.pack_cases import CASES
 
@@ -326,20 +325,6 @@ async def probe_model(provider: str, model: str) -> tuple[bool, str]:
                 return False, last
             await asyncio.sleep(10)
     return False, last
-
-
-def _mean_ops(per_run_ops: list[dict]) -> dict:
-    """Mean per operation over every sample (a sample = one pack, one rating, one chat answer)."""
-    ops = sorted({k for s in per_run_ops for k in s})
-    out = {}
-    for op in ops:
-        rows = [s[op] for s in per_run_ops if op in s]
-        out[op] = {
-            "calls_mean": round(statistics.mean(r["calls"] for r in rows), 2),
-            "prompt_mean": round(statistics.mean(r["prompt"] for r in rows)),
-            "completion_mean": round(statistics.mean(r["completion"] for r in rows)),
-        }
-    return out
 
 
 def _total(samples: list[dict]) -> dict:

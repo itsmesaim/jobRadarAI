@@ -2202,67 +2202,6 @@
     margin-bottom: 16px;
   }
 
-  .dash-metric {
-    padding: 16px 16px 14px;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-sm);
-    text-align: left;
-  }
-
-  .dash-metric.is-clickable {
-    cursor: pointer;
-    transition:
-      border-color 0.15s,
-      box-shadow 0.15s,
-      transform 0.15s;
-  }
-
-  .dash-metric.is-clickable:hover {
-    border-color: var(--border-strong);
-    box-shadow: var(--shadow);
-    transform: translateY(-1px);
-  }
-
-  .dash-metric.is-highlight {
-    border-color: var(--warning-border);
-    background: var(--warning-bg);
-  }
-
-  .dash-metric-label {
-    display: block;
-    font-size: 11px;
-    font-weight: 650;
-    color: var(--text-muted);
-    margin-bottom: 8px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-
-  .dash-metric-value {
-    display: block;
-    font-family: var(--font-display);
-    font-size: 26px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    color: var(--text);
-    font-variant-numeric: tabular-nums;
-    line-height: 1.1;
-  }
-
-  .dash-metric-value.is-success {
-    color: var(--success);
-  }
-
-  .dash-metric-value.is-warning {
-    color: var(--warning);
-  }
-
-  .dash-metric-value.is-accent {
-    color: var(--accent);
-  }
-
   .dash-skeleton-card {
     padding: 18px;
     background: var(--bg-card);
@@ -2357,13 +2296,6 @@
     font-size: 14px;
     color: var(--text-secondary);
     line-height: 1.55;
-  }
-
-  .dash-metric-hint {
-    display: block;
-    margin-top: var(--space-1);
-    font-size: var(--text-xs);
-    color: var(--text-muted);
   }
 
   .dash-usage {
@@ -3264,24 +3196,6 @@
       margin-bottom: 12px;
     }
 
-    .dash-metric {
-      padding: var(--space-2) var(--space-3);
-    }
-
-    .dash-metric-label {
-      font-size: var(--text-xs);
-      margin-bottom: 2px;
-      line-height: 1.2;
-    }
-
-    .dash-metric-value {
-      font-size: var(--text-lg);
-    }
-
-    .dash-metric-hint {
-      display: none;
-    }
-
     .dash-usage {
       padding: var(--space-3);
       margin-bottom: var(--space-3);
@@ -3545,10 +3459,6 @@
       margin-bottom: 12px;
     }
 
-    .dash-metric-value {
-      font-size: 16px;
-    }
-
     .dash-usage-value {
       font-size: 13px;
     }
@@ -3756,315 +3666,6 @@
     }
   }
 
-  .job-modal-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.55);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 60;
-    padding: 16px;
-  }
-
-  .job-detail-modal {
-    width: 100%;
-    max-width: 680px;
-    max-height: 88dvh;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .job-modal-footer {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    padding: var(--space-3) var(--space-5) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
-    border-top: 1px solid var(--border);
-    background: var(--bg-card);
-    flex-shrink: 0;
-  }
-
-  .job-modal-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--space-3);
-    padding: var(--space-5) var(--space-6);
-    border-bottom: 1px solid var(--border);
-    flex-shrink: 0;
-  }
-
-  .job-modal-header-main {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .job-modal-header-aside {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-    flex-shrink: 0;
-  }
-
-  .job-modal-close {
-    padding: var(--space-2) var(--space-3);
-  }
-
-  .job-modal-timestamps {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 2px 0;
-    margin: 8px 0 0;
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-    line-height: 1.4;
-  }
-
-  .job-modal-timestamps > span {
-    display: inline;
-    white-space: nowrap;
-  }
-
-  .job-modal-timestamps > span:not(:last-child)::after {
-    content: "·";
-    margin: 0 0.45em;
-    opacity: 0.5;
-  }
-
-  .job-modal-source {
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--text-secondary);
-  }
-
-  .job-modal-model {
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-  }
-
-  .job-modal-company {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: 0;
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-  }
-
-  .job-modal-company > span {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .job-modal-company > span > svg {
-    flex-shrink: 0;
-  }
-
-  .job-modal-body {
-    flex: 1;
-    overflow-y: auto;
-    padding: var(--space-5) var(--space-6);
-    min-height: 0;
-  }
-
-  .job-modal-title {
-    font-size: var(--text-xl);
-    font-weight: 600;
-    margin: 0 0 var(--space-2);
-    line-height: 1.35;
-    color: var(--text);
-  }
-
-  @media (max-width: 640px) {
-    .job-modal-overlay {
-      padding: 10px;
-      align-items: center;
-    }
-
-    .job-modal-header {
-      padding: 12px 14px 10px;
-      gap: var(--space-2);
-    }
-
-    .job-modal-header-aside {
-      gap: var(--space-1);
-    }
-
-    .job-modal-close {
-      padding: var(--space-1);
-    }
-
-    .job-modal-title {
-      font-size: var(--text-base);
-      margin: 0 0 4px;
-      line-height: 1.3;
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      overflow: hidden;
-    }
-
-    .job-modal-timestamps {
-      margin-top: 6px;
-    }
-
-    .job-modal-company {
-      font-size: var(--text-xs);
-    }
-
-    .job-modal-body {
-      flex: 1 1 auto;
-      padding: 12px 14px 14px;
-    }
-  }
-
-  .job-modal-apply-pack {
-    width: 100%;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    text-align: center;
-    box-sizing: border-box;
-    padding: var(--space-3) var(--space-4);
-    font-size: var(--text-base);
-    font-weight: 600;
-    border-radius: var(--radius);
-  }
-
-  .job-modal-pack-hint {
-    margin: 0;
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-    text-align: center;
-    line-height: 1.45;
-  }
-
-  .job-modal-pack-hint.is-waiting {
-    min-height: 2.7em;
-    color: var(--text-secondary);
-  }
-
-  .job-modal-rebuild {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .job-modal-rebuild-btns {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  .job-modal-pack-error {
-    margin: 0;
-    padding: var(--space-2) var(--space-3);
-    font-size: var(--text-xs);
-    line-height: 1.5;
-    color: var(--danger);
-    background: var(--danger-bg);
-    border: 1px solid var(--danger-border);
-    border-radius: var(--radius-sm);
-  }
-
-  .job-modal-pack-retry {
-    background: none;
-    border: none;
-    padding: 0;
-    color: inherit;
-    font: inherit;
-    font-weight: 600;
-    text-decoration: underline;
-    cursor: pointer;
-  }
-
-  .job-modal-dl {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .job-modal-dl > summary {
-    list-style: none;
-    cursor: pointer;
-    width: 100%;
-  }
-
-  .job-modal-dl > summary::-webkit-details-marker,
-  .job-modal-dl > summary::marker {
-    display: none;
-    content: none;
-  }
-
-  .job-modal-dl-menu {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    margin-top: var(--space-2);
-  }
-
-  .job-modal-dl-item {
-    width: 100%;
-    justify-content: center;
-  }
-
-  .job-modal-ats-panel {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    padding: var(--space-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--bg-card);
-    font-size: var(--text-sm);
-    max-height: 240px;
-    overflow-y: auto;
-  }
-
-  .job-modal-ats-panel.is-unaudited {
-    border-color: color-mix(in srgb, #d97706 55%, var(--border));
-    background: color-mix(in srgb, #d97706 8%, var(--bg-card));
-  }
-
-  .job-modal-ats-badge {
-    display: inline-block;
-    padding: 0.1rem 0.45rem;
-    border-radius: 999px;
-    font-size: var(--text-xs);
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-    color: #92400e;
-    background: color-mix(in srgb, #f59e0b 28%, transparent);
-  }
-
-  .job-modal-ats-score {
-    margin: 0;
-    color: var(--text);
-  }
-
-  .job-modal-ats-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-  }
-
-  .job-modal-ats-needs-input {
-    padding: var(--space-2);
-    border-radius: var(--radius);
-    background: color-mix(in srgb, var(--accent, #3b82f6) 10%, transparent);
-  }
-
   .job-modal-ats-fallback {
     padding: var(--space-2);
     border-radius: var(--radius);
@@ -4076,110 +3677,6 @@
     font-size: var(--text-xs);
     color: var(--text-muted);
     line-height: 1.45;
-  }
-
-  .job-modal-ats-list-label {
-    font-size: var(--text-xs);
-    font-weight: 600;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
-  }
-
-  .job-modal-ats-list ul {
-    margin: 0;
-    padding-left: var(--space-4);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-  }
-
-  .job-modal-footer-actions {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: nowrap;
-    gap: var(--space-2);
-    margin-top: var(--space-1);
-    padding-top: var(--space-3);
-    border-top: 1px dashed var(--border);
-  }
-
-  .job-modal-action-btn {
-    flex: 1;
-    justify-content: center;
-    font-size: var(--text-sm);
-    padding: var(--space-2) var(--space-3);
-    min-height: 40px;
-  }
-
-  .job-modal-apply-here {
-    color: var(--success);
-    border: 1px solid var(--success-border);
-    background: var(--success-bg);
-  }
-
-  .job-modal-apply-here:hover {
-    color: var(--success);
-    border-color: var(--success);
-    background: var(--success-bg);
-  }
-
-  @media (max-width: 640px) {
-    .job-detail-modal {
-      max-height: calc(100dvh - 20px);
-      height: auto;
-      max-width: none;
-      border-radius: var(--radius-lg);
-    }
-
-    .job-modal-footer {
-      gap: 6px;
-      padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
-    }
-
-    .job-modal-apply-pack {
-      width: 100%;
-      align-self: stretch;
-      justify-content: center;
-      padding: 8px 14px;
-      font-size: var(--text-sm);
-      min-height: 0;
-    }
-
-    .job-modal-pack-hint:not(.is-waiting) {
-      display: none;
-    }
-
-    .job-modal-pack-hint.is-waiting {
-      min-height: 0;
-    }
-
-    .job-modal-footer-actions {
-      flex-direction: row;
-      flex-wrap: nowrap;
-      align-items: center;
-      justify-content: center;
-      margin-top: 0;
-      padding-top: 8px;
-      gap: 4px;
-    }
-
-    .job-modal-action-btn {
-      flex: 0 1 auto;
-      min-width: 0;
-      min-height: 0;
-      padding: 6px 8px;
-      font-size: var(--text-xs);
-      gap: 4px;
-    }
-
-    .job-modal-header-aside > span {
-      font-size: 14px !important;
-      padding: 3px 8px !important;
-    }
   }
 
   .landing-page {
@@ -4399,10 +3896,6 @@
     text-align: left;
   }
 
-  .landing-stats .dash-metric {
-    padding: 18px 20px;
-  }
-
   .landing-hero-note {
     font-size: 13px;
     color: var(--text-muted);
@@ -4417,169 +3910,6 @@
 
   .landing-hero-note a:hover {
     color: var(--accent);
-  }
-
-  /* Radar sweep, the hero's signature element: literalizes "let the radar
-     find your matches" instead of just saying it. Positioning trick: rotate
-     the blip's origin by --blip-angle, translate outward by --blip-radius *
-     --radar-r, then rotate back so the label itself stays upright. Works in
-     every browser, no CSS trig functions needed. */
-  .radar-sweep {
-    --radar-r: 145px;
-    position: relative;
-    width: 320px;
-    height: 320px;
-    border-radius: 50%;
-    background: radial-gradient(
-      circle,
-      color-mix(in srgb, var(--accent) 6%, var(--bg)) 0%,
-      var(--bg-card) 72%
-    );
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow-lg);
-    flex-shrink: 0;
-  }
-
-  .radar-sweep-ring {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    border-radius: 50%;
-    border: 1px solid var(--border-strong);
-    opacity: 0.55;
-    transform: translate(-50%, -50%);
-  }
-
-  .radar-sweep-ring-1 {
-    width: 33%;
-    height: 33%;
-  }
-
-  .radar-sweep-ring-2 {
-    width: 66%;
-    height: 66%;
-  }
-
-  .radar-sweep-ring-3 {
-    width: 96%;
-    height: 96%;
-    opacity: 0.35;
-  }
-
-  .radar-sweep-arm {
-    position: absolute;
-    inset: 2%;
-    border-radius: 50%;
-    background: conic-gradient(
-      from 0deg,
-      transparent 0deg,
-      color-mix(in srgb, var(--accent) 55%, transparent) 12deg,
-      transparent 70deg,
-      transparent 360deg
-    );
-    animation: radar-spin 6s linear infinite;
-  }
-
-  @keyframes radar-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  .radar-sweep-hub {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-card);
-    border: 1px solid var(--border-strong);
-    color: var(--accent);
-    box-shadow: var(--shadow);
-    z-index: 2;
-  }
-
-  .radar-blip {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: rotate(var(--blip-angle)) translate(calc(var(--blip-radius) * var(--radar-r)))
-      rotate(calc(-1 * var(--blip-angle)));
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    opacity: 0;
-    animation: radar-blip-in 8s ease-in-out infinite;
-    animation-delay: var(--blip-delay);
-  }
-
-  .radar-blip-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
-    flex-shrink: 0;
-  }
-
-  .radar-blip-tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 8px 3px 3px;
-    border-radius: var(--radius-pill);
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow-sm);
-    white-space: nowrap;
-  }
-
-  .radar-blip-label {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-
-  @keyframes radar-blip-in {
-    0%,
-    62% {
-      opacity: 0;
-      transform: rotate(var(--blip-angle)) translate(calc(var(--blip-radius) * var(--radar-r)))
-        rotate(calc(-1 * var(--blip-angle))) scale(0.6);
-    }
-    68%,
-    87% {
-      opacity: 1;
-      transform: rotate(var(--blip-angle)) translate(calc(var(--blip-radius) * var(--radar-r)))
-        rotate(calc(-1 * var(--blip-angle))) scale(1);
-    }
-    97%,
-    100% {
-      opacity: 0;
-    }
-  }
-
-  @media (max-width: 900px) {
-    .radar-blip-label {
-      display: none;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .radar-sweep-arm {
-      animation: none;
-      opacity: 0.5;
-    }
-
-    .radar-blip {
-      animation: none;
-      opacity: 1;
-    }
   }
 
   /* Scout's live-look card: breaks out of the radar dish like a callout, the
@@ -4892,14 +4222,6 @@
     margin-bottom: 20px;
   }
 
-  .landing-preview-metrics .dash-metric {
-    padding: 14px 16px;
-  }
-
-  .landing-preview-metrics .dash-metric-value {
-    font-size: 18px;
-  }
-
   .landing-preview-toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -5190,30 +4512,6 @@
     color: var(--text);
   }
 
-  /* Scroll-reveal, fade + rise once a section enters the viewport (see
-     src/components/Reveal.tsx). Reduced-motion users get the end state
-     immediately, no animation. */
-  .reveal {
-    opacity: 0;
-    transform: translateY(18px);
-    transition:
-      opacity 0.6s ease,
-      transform 0.6s ease;
-  }
-
-  .reveal.is-visible {
-    opacity: 1;
-    transform: translateY(0);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .reveal {
-      transition: none;
-      opacity: 1;
-      transform: none;
-    }
-  }
-
   /* Per-child stagger on top of .reveal, each direct child fades in with an
      increasing delay once the parent enters the viewport. */
   .landing-stagger > * {
@@ -5222,11 +4520,6 @@
     transition:
       opacity 0.5s ease,
       transform 0.5s ease;
-  }
-
-  .reveal.is-visible.landing-stagger > * {
-    opacity: 1;
-    transform: translateY(0);
   }
 
   .landing-stagger > *:nth-child(1) {
@@ -5256,128 +4549,6 @@
       transition: none;
       opacity: 1;
       transform: none;
-    }
-  }
-
-  /* Flow diagram, connected icon-node sequence (src/components/FlowDiagram.tsx) */
-  .flow-diagram {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 18px 0;
-  }
-
-  .flow-diagram-step {
-    display: flex;
-    align-items: center;
-    flex: 0 1 auto;
-    max-width: 210px;
-    opacity: 0;
-    transform: translateY(10px);
-    animation: flow-step-in 0.5s ease forwards;
-    animation-delay: var(--flow-delay, 0ms);
-  }
-
-  @keyframes flow-step-in {
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .flow-diagram-step {
-      animation: none;
-      opacity: 1;
-      transform: none;
-    }
-  }
-
-  .flow-diagram-node {
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    background: var(--accent-light);
-    color: var(--accent);
-    border: 1px solid var(--border);
-  }
-
-  .flow-diagram-node.tone-purple {
-    background: var(--purple-bg);
-    color: var(--purple);
-  }
-
-  .flow-diagram-node.tone-success {
-    background: var(--success-bg);
-    color: var(--success);
-  }
-
-  .flow-diagram-node.tone-warning {
-    background: var(--warning-bg);
-    color: var(--warning);
-  }
-
-  .flow-diagram-text {
-    margin-left: 10px;
-    min-width: 0;
-  }
-
-  .flow-diagram-text h4 {
-    margin: 0 0 2px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .flow-diagram-text p {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-muted);
-    line-height: 1.4;
-  }
-
-  .flow-diagram-arrow {
-    flex: 0 0 24px;
-    height: 2px;
-    margin: 0 4px;
-    align-self: center;
-    position: relative;
-    background-image: linear-gradient(90deg, var(--border) 50%, transparent 50%);
-    background-size: 6px 2px;
-  }
-
-  .flow-diagram-arrow::after {
-    content: "";
-    position: absolute;
-    right: 0;
-    top: 50%;
-    width: 6px;
-    height: 6px;
-    border-top: 2px solid var(--border);
-    border-right: 2px solid var(--border);
-    transform: translateY(-50%) rotate(45deg);
-  }
-
-  @media (max-width: 860px) {
-    .flow-diagram {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 4px;
-    }
-
-    .flow-diagram-step {
-      flex: none;
-      max-width: none;
-      padding: 6px 0;
-    }
-
-    .flow-diagram-arrow {
-      display: none;
     }
   }
 
@@ -5525,13 +4696,6 @@
 
     .landing-hero-radar-wrap {
       order: -1;
-    }
-
-    .radar-sweep {
-      --radar-r: 108px;
-      width: 240px;
-      height: 240px;
-      margin: 0 auto;
     }
 
     .landing-steps {
@@ -5694,8 +4858,7 @@
 
   /* :hover sticks after a tap on touch screens and makes cards jump. */
   .card-hover:hover,
-  .job-card:hover,
-  .dash-metric.is-clickable:hover {
+  .job-card:hover {
     transform: none;
   }
 
@@ -7330,13 +6493,6 @@
   font-size: 12px;
   color: var(--text-muted);
   line-height: 1.5;
-}
-.work-rights-note {
-  margin: -8px 0 var(--space-5);
-  padding: 8px 12px;
-  border-left: 3px solid var(--warning);
-  font-size: 13px;
-  color: var(--text-secondary);
 }
 
 /* Dashboard filter panel: one card, one grid, label column + chips */

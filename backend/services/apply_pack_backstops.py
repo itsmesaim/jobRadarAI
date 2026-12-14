@@ -45,17 +45,6 @@ PDF_WARN_CODES = frozenset(
         "unescaped_special",
     }
 )
-# A parser can not read these: the CV may be rejected, not just look odd.
-PDF_HARD_CODES = frozenset(
-    {
-        "pdf_missing",
-        "empty_extract",
-        "replacement_chars",
-        "type3_font",
-        "reading_order",
-        "contact_missing",
-    }
-)
 
 
 def find_dashes(lines: list[str]) -> list[str]:
@@ -212,8 +201,7 @@ def cover_missing_fields(cover: Any) -> list[str]:
 
     `gaps_named` is a list where `[]` is a legitimate "no gaps" answer, not a
     missing field - only its absence (None) counts as missing here. A real
-    drop (candidate had gaps, humanizer erased them) is caught separately in
-    `humanizer_integrity_failures` by comparing before/after.
+    drop is not checked here.
     """
     if cover is None:
         return ["cover missing entirely"]
@@ -404,13 +392,6 @@ def humanizer_field_failures(
     return out
 
 
-def humanizer_integrity_failures(before: dict, after: dict) -> list[str]:
-    """Flat list of every field failure (empty = the whole pass is clean)."""
-    return [
-        f for fails in humanizer_field_failures(before, after).values() for f in fails
-    ]
-
-
 _NOTE_OK_WORDS = {
     "cv",
     "jd",
@@ -519,12 +500,6 @@ def _normalize_issue(issue: Any) -> tuple[str, str, str, bool]:
         text = raw[m2.end() :].strip()
         return tier, "user", text or raw, False
     return "R2", "user", raw, False
-
-
-def classify_ats_issue(issue: Any) -> tuple[str, str, str]:
-    """Return (tier, owner, text). Unparseable → owner user (safe bucket)."""
-    tier, owner, text, _ok = _normalize_issue(issue)
-    return tier, owner, text
 
 
 def split_ats_issues(issues: list) -> tuple[list[str], list[str], list[str]]:
