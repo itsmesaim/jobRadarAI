@@ -342,3 +342,35 @@ def test_app_complaints_point_to_the_contact_form(msg):
 )
 def test_job_questions_are_not_taken_for_app_complaints(msg):
     assert job_chat.route_free_reply(msg) is None
+
+
+@pytest.mark.parametrize(
+    "msg,where",
+    [
+        ("delete my account", "Settings, Account"),
+        ("how do I remove my data?", "Settings, Account"),
+        ("I am out of credits", "Contact us"),
+        ("can I get more credits", "Contact us"),
+        ("wrong score", "Is this score off?"),
+        ("the rating is too low", "Is this score off?"),
+        ("this job is closed", "Remove from list"),
+        ("this posting looks fake", "Remove from list"),
+    ],
+)
+def test_app_requests_get_a_free_pointer(msg, where):
+    r = job_chat.route_free_reply(msg)
+    assert r and where in r["reply"] and r["source"] == "local_match"
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "is this job fake?",
+        "why is my score 4?",
+        "would I delete data in this role?",
+        "does the company give more credits to staff?",
+        "is the job closed on weekends?",
+    ],
+)
+def test_job_questions_still_reach_the_model(msg):
+    assert job_chat.route_free_reply(msg) is None

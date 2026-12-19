@@ -430,6 +430,46 @@ _FEEDBACK_REPLY = (
 )
 
 
+# Other things only the app can do. Anchored or worded as statements, so questions about
+# the job ("is this job fake?") still reach the model.
+_APP_POINTERS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(
+            r"\b(delete|remove|erase) (all )?my (account|data|profile|cv)\b", re.I
+        ),
+        "You can delete your CV or your whole account in **Settings, Account**. "
+        "You can also download your data there.",
+    ),
+    (
+        re.compile(
+            r"\b(out of|no more|run out of|need more|get more|buy) credits\b"
+            r"|\b(can|could) i (get|have) more credits\b",
+            re.I,
+        ),
+        "To ask for more credits, open **Settings, Help, Contact us**. "
+        "We reply to your account email.",
+    ),
+    (
+        re.compile(
+            r"^(the |this |my )?(score|rating)( is|'s)? (wrong|off|too (low|high))\b"
+            r"|^wrong (score|rating)\b",
+            re.I,
+        ),
+        "Use **Is this score off?** under **How you fit** and pick Too high or Too low. "
+        "You can also score the job again from Tools.",
+    ),
+    (
+        re.compile(
+            r"^(this |the )(job|posting|listing|role|ad) "
+            r"(is|looks|seems)( to be)? (closed|expired|fake|a scam|filled|gone)[\s.!]*$",
+            re.I,
+        ),
+        "You can take it off your list: on the **Jobs** page use **Remove from list** "
+        "on this job. Never send money or ID documents to apply.",
+    ),
+]
+
+
 def looks_build_pack(message: str) -> bool:
     return _looks_build_pack(message)
 
@@ -462,6 +502,14 @@ def route_free_reply(
             "answers": [],
             "source": "local_match",
         }
+    for pattern, pointer in _APP_POINTERS:
+        if pattern.search(msg.strip()):
+            return {
+                "refuse": False,
+                "reply": pointer,
+                "answers": [],
+                "source": "local_match",
+            }
     if has_prior_reply and looks_like_edit_request(msg):
         return None
     if _looks_build_pack(msg):
