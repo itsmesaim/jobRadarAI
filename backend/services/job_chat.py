@@ -415,7 +415,11 @@ _APP_FEEDBACK = re.compile(
     r"\b(this|the|your) (app|site|website|ui|chat|bot)\b.{0,40}"
     r"\b(bad|ugly|broken|slow|confusing|buggy|sucks|terrible|not working)\b"
     r"|\breport\b.{0,30}\b(bug|admin|administrator)\b"
-    r"|\b(contact|message|email) (the )?(support|admin|system admin)\b",
+    r"|\b(contact|message|email) (the )?(support|admin|system admin)\b"
+    # a complaint about the hiring side stays with the model, which helps word it
+    r"|\b(report|file|raise|make|submit|have|got)\b.{0,15}\bcomplaint\b"
+    r"(?!.{0,40}\b(recruiter|employer|company|hr)\b)"
+    r"|^i (want|need|would like) to complain[\s.!]*$",
     re.I,
 )
 

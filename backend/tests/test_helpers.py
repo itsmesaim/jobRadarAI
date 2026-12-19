@@ -320,6 +320,9 @@ def test_test_db_name_is_unique_per_run_and_never_real():
         "I want to report a bug",
         "contact support",
         "the website is broken",
+        "need to report complaint",
+        "I have a complaint",
+        "I want to complain",
     ],
 )
 def test_app_complaints_point_to_the_contact_form(msg):
@@ -332,6 +335,8 @@ def test_app_complaints_point_to_the_contact_form(msg):
     [
         "does this role report to the CTO?",
         "is this a bad company?",
+        "how do I raise a complaint with the recruiter?",
+        "does the role involve handling customer complaints?",
         "how do I explain the gap in my app development experience?",
     ],
 )
