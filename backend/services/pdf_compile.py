@@ -113,6 +113,8 @@ def _sandbox_command(work: Path) -> list[str]:
         "/usr/share/fonts",
         "/usr/share/texmf/fonts",
         "/var/cache/fontconfig",
+        # Public CA bundle: Tectonic 0.17 panics at start without it, even with no network.
+        "/etc/ssl/certs",
     ):
         if Path(ro).exists():
             cmd += ["--ro-bind", ro, ro]
