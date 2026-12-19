@@ -409,6 +409,23 @@ _PRODUCT_Q = re.compile(
 )
 
 
+# Complaints about this app, or asking to reach us. The model would decline these as
+# off-topic for the job, so point to the contact form instead.
+_APP_FEEDBACK = re.compile(
+    r"\b(this|the|your) (app|site|website|ui|chat|bot)\b.{0,40}"
+    r"\b(bad|ugly|broken|slow|confusing|buggy|sucks|terrible|not working)\b"
+    r"|\breport\b.{0,30}\b(bug|admin|administrator)\b"
+    r"|\b(contact|message|email) (the )?(support|admin|system admin)\b",
+    re.I,
+)
+
+_FEEDBACK_REPLY = (
+    "You can reach us in **Settings, Help, Contact us**. Choose **Report a problem** "
+    "for bugs or anything that looks wrong. We reply to your account email.\n\n"
+    "**Next:** send it there, or ask me about this job."
+)
+
+
 def looks_build_pack(message: str) -> bool:
     return _looks_build_pack(message)
 
@@ -434,6 +451,13 @@ def route_free_reply(
     local = local_match_reply(msg)
     if local:
         return local
+    if _APP_FEEDBACK.search(msg):
+        return {
+            "refuse": False,
+            "reply": _FEEDBACK_REPLY,
+            "answers": [],
+            "source": "local_match",
+        }
     if has_prior_reply and looks_like_edit_request(msg):
         return None
     if _looks_build_pack(msg):

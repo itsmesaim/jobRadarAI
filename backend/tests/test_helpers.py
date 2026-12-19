@@ -310,3 +310,30 @@ def test_test_db_name_is_unique_per_run_and_never_real():
         and TEST_DB.startswith("jobradar_pytest_")
     )
     assert TEST_DB not in ("jobradar", "jobradar_pytest")
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "this app ui feels very bad",
+        "how to report to system admin?",
+        "I want to report a bug",
+        "contact support",
+        "the website is broken",
+    ],
+)
+def test_app_complaints_point_to_the_contact_form(msg):
+    r = job_chat.route_free_reply(msg)
+    assert r and "Contact us" in r["reply"] and r["source"] == "local_match"
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "does this role report to the CTO?",
+        "is this a bad company?",
+        "how do I explain the gap in my app development experience?",
+    ],
+)
+def test_job_questions_are_not_taken_for_app_complaints(msg):
+    assert job_chat.route_free_reply(msg) is None
