@@ -4,6 +4,7 @@ import httpx
 import pytest
 from bson import ObjectId
 from fastapi import FastAPI
+from langchain_core.messages import AIMessage
 
 from core import rate_limit
 from deps import get_current_user
@@ -97,11 +98,23 @@ async def test_greeting_is_free(llm):
 
 
 @pytest.mark.anyio
-async def test_all_llms_fail_falls_back_to_rating_brief(llm):
+async def test_all_llms_fail_says_so(llm):
     llm.responses = [RuntimeError("down")] * 3
     r = await _ask("why is my score 7?")
     assert r["refuse"] is False and r["failed"] is True  # route refunds the slot
-    assert r["reply"] == job_chat.build_rating_brief(JOB, RATING)
+    assert r["reply"] == job_chat._RETRY_TEXT  # never the fit summary again
+
+
+@pytest.mark.anyio
+async def test_plain_text_answer_is_used(llm, monkeypatch):
+    """With tool_choice auto (DeepSeek) a model may answer without calling the tool."""
+
+    async def plain(messages):
+        return {"parsed": None, "raw": AIMessage(content="1 + 1 is 2.")}
+
+    monkeypatch.setattr(llm, "ainvoke", plain)
+    r = await _ask("1 plus 1?")
+    assert r == {"refuse": False, "reply": "1 + 1 is 2.", "answers": []}
 
 
 @pytest.mark.anyio

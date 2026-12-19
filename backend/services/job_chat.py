@@ -155,7 +155,7 @@ _BUILD_PACK = re.compile(
     r"\b(build|make|generate|create|rebuild|write|rewrite|redo|draft).{0,48}"
     r"(cv|resume|cover|apply\s*pack|letter)\b"
     r"|^(make|build|generate)\s+(a\s+)?(cv|cover|pack|resume)"
-    r"|\b(give|send|get) me\b.{0,24}\b(cv|resume|cover\s*letter)\b",
+    r"|\b(give|send|get) me\b.{0,24}\b(cv|resume|cover\s*letter|apply\s*pack)\b",
     re.I,
 )
 
@@ -656,7 +656,20 @@ async def reply_to_job_chat(
                 )
             except Exception:
                 pass
-        return raw_result.get("parsed")
+        parsed = raw_result.get("parsed")
+        # With tool_choice "auto" (DeepSeek) the model may answer in plain text
+        # instead of calling the tool. That text is the answer.
+        text = getattr(raw_msg, "content", "")
+        if not parsed and schema is ChatReply and isinstance(text, str):
+            if text.strip():
+                return ChatReply(reply=text.strip())
+        if not parsed:
+            log.warning(
+                "job_chat: %s gave no usable output: %r",
+                model,
+                raw_result.get("parsing_error"),
+            )
+        return parsed
 
     async def generate(unsupported: list[str]):
         prompt = human
@@ -712,14 +725,8 @@ async def reply_to_job_chat(
         await _fail("no parsable answer")
 
     if not parsed:
-        # No usable reply: the route refunds the chat slot. A rating brief still
-        # beats a bare retry line when we have a score to explain.
-        reply = (
-            build_rating_brief(job, rating)
-            if rating.get("score") is not None
-            else _RETRY_TEXT
-        )
-        return {"refuse": False, "reply": reply, "answers": [], "failed": True}
+        # No usable reply: say so. The route refunds the chat slot.
+        return {"refuse": False, "reply": _RETRY_TEXT, "answers": [], "failed": True}
 
     reply = plain_cv_words(parsed.reply)
     if parsed.refuse:

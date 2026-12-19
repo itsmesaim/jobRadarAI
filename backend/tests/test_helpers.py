@@ -95,7 +95,13 @@ def test_real_question_goes_past_local_match():
 
 
 @pytest.mark.parametrize(
-    "msg", ["make a CV and cover", "build my apply pack", "give me a cover letter"]
+    "msg",
+    [
+        "Give me apply pack",
+        "make a CV and cover",
+        "build my apply pack",
+        "give me a cover letter",
+    ],
 )
 def test_build_pack_intent(msg):
     assert job_chat._looks_build_pack(msg)
