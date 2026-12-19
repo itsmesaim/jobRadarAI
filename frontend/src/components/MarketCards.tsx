@@ -12,10 +12,11 @@ import {
 
 const CURRENCIES = ["EUR", "USD", "GBP", "INR", "AED", "SAR", "QAR", "CAD", "AUD", "SGD"];
 
+// The hints say what the answer does to job ratings (backend services/work_rights.py).
 const SPONSORSHIP = [
-  ["not_needed", "No sponsorship needed"],
-  ["needed", "I need sponsorship"],
-  ["complicated", "It's complicated"],
+  ["not_needed", "No sponsorship needed", "I can already work here"],
+  ["needed", "I need sponsorship", "Jobs that rule it out are rejected"],
+  ["complicated", "It's complicated", "Those jobs are flagged for you to check"],
 ] as const;
 
 export function MarketCards({
@@ -33,18 +34,10 @@ export function MarketCards({
   return (
     <div style={{ display: "grid", gap: "var(--space-3)" }}>
       {markets.map((m, i) => (
-        <fieldset
-          key={m.country}
-          style={{
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius)",
-            padding: "var(--space-3)",
-            margin: 0,
-            minWidth: 0,
-          }}
-        >
-          <legend style={{ fontWeight: 600, padding: "0 6px" }}>{m.country}</legend>
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+        <fieldset key={m.country} className={`mkt${m.active ? "" : " is-off"}`}>
+          <legend className="mkt-sr">{m.country}</legend>
+          <header className="mkt-head">
+            <strong aria-hidden="true">{m.country}</strong>
             <label className="radio-pill">
               <input
                 type="checkbox"
@@ -61,10 +54,87 @@ export function MarketCards({
             >
               <Trash2 size={13} /> Remove
             </button>
-          </div>
+          </header>
 
           {m.country !== "Remote" && (
-            <>
+            <section className="mkt-sec">
+              <span className="mkt-q">
+                Can you work there?
+                {!m.sponsorship && <em className="mkt-todo">Please answer</em>}
+              </span>
+              <div className="mkt-choices" role="radiogroup" aria-label="Can you work there?">
+                {SPONSORSHIP.map(([value, label, hint]) => (
+                  <label key={value} className="mkt-choice">
+                    <input
+                      type="radio"
+                      name={`sponsorship-${i}`}
+                      checked={m.sponsorship === value}
+                      onChange={() => set(i, { sponsorship: value })}
+                    />
+                    <span>
+                      <strong>{label}</strong>
+                      <small>{hint}</small>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <label className="label" htmlFor={`visa-${i}`}>
+                Visa or permit for {m.country} (optional, can print on your CV)
+              </label>
+              <input
+                id={`visa-${i}`}
+                className="input"
+                maxLength={120}
+                placeholder="e.g. EU Blue Card"
+                value={m.visa_type}
+                onChange={(e) => set(i, { visa_type: e.target.value })}
+              />
+            </section>
+          )}
+
+          <section className="mkt-sec">
+            <label className="mkt-q" htmlFor={`salary-${i}`}>
+              Expected salary here
+              {!m.salary_amount && <em className="mkt-todo">Salary not set</em>}
+            </label>
+            <div className="mkt-salary">
+              <input
+                id={`salary-${i}`}
+                className="input"
+                type="number"
+                min={0}
+                placeholder="Amount"
+                value={m.salary_amount ?? ""}
+                onChange={(e) => set(i, { salary_amount: parseSalary(e.target.value) })}
+              />
+              <select
+                className="input"
+                aria-label={`${m.country} salary currency`}
+                value={m.salary_currency}
+                onChange={(e) => set(i, { salary_currency: e.target.value })}
+              >
+                <option value="">Currency</option>
+                {CURRENCIES.map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+              <select
+                className="input"
+                aria-label={`${m.country} salary period`}
+                value={m.salary_period}
+                onChange={(e) =>
+                  set(i, { salary_period: e.target.value as Market["salary_period"] })
+                }
+              >
+                <option value="">Per...</option>
+                <option value="year">per year</option>
+                <option value="month">per month</option>
+              </select>
+            </div>
+          </section>
+
+          {m.country !== "Remote" && (
+            <section className="mkt-sec">
               <label className="label" htmlFor={`cities-${i}`}>
                 Cities (comma separated, up to {MAX_CITIES}; empty searches the whole country)
               </label>
@@ -78,76 +148,7 @@ export function MarketCards({
                   if (cities.join(",") !== m.cities.join(",")) set(i, { cities });
                 }}
               />
-            </>
-          )}
-
-          <label className="label" htmlFor={`salary-${i}`}>
-            Expected salary here
-          </label>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-            <input
-              id={`salary-${i}`}
-              className="input"
-              type="number"
-              min={0}
-              style={{ maxWidth: 140 }}
-              value={m.salary_amount ?? ""}
-              onChange={(e) => set(i, { salary_amount: parseSalary(e.target.value) })}
-            />
-            <select
-              className="input"
-              style={{ maxWidth: 130 }}
-              aria-label={`${m.country} salary currency`}
-              value={m.salary_currency}
-              onChange={(e) => set(i, { salary_currency: e.target.value })}
-            >
-              <option value="">Currency</option>
-              {CURRENCIES.map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
-            <select
-              className="input"
-              style={{ maxWidth: 130 }}
-              aria-label={`${m.country} salary period`}
-              value={m.salary_period}
-              onChange={(e) => set(i, { salary_period: e.target.value as Market["salary_period"] })}
-            >
-              <option value="">Per...</option>
-              <option value="year">per year</option>
-              <option value="month">per month</option>
-            </select>
-            {!m.salary_amount && <span className="settings-pick-empty">Salary not set</span>}
-          </div>
-
-          {m.country !== "Remote" && (
-            <>
-              <span className="label">Can you work there?</span>
-              <div className="radio-row" role="radiogroup">
-                {SPONSORSHIP.map(([value, label]) => (
-                  <label key={value} className="radio-pill">
-                    <input
-                      type="radio"
-                      name={`sponsorship-${i}`}
-                      checked={m.sponsorship === value}
-                      onChange={() => set(i, { sponsorship: value })}
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-              <label className="label" htmlFor={`visa-${i}`}>
-                Visa or permit type (optional, can print on your CV)
-              </label>
-              <input
-                id={`visa-${i}`}
-                className="input"
-                maxLength={120}
-                placeholder="e.g. EU Blue Card"
-                value={m.visa_type}
-                onChange={(e) => set(i, { visa_type: e.target.value })}
-              />
-            </>
+            </section>
           )}
         </fieldset>
       ))}

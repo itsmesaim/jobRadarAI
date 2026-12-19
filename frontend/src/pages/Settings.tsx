@@ -1340,7 +1340,7 @@ export function SettingsPage() {
               <Section
                 title="Nationality and permit"
                 usedBy="rating and CV"
-                subtitle="Background for every country. Sponsorship and visa type are asked per country below."
+                subtitle="General background. Whether you need sponsorship is asked for each country below."
               >
                 <div style={{ marginBottom: "var(--space-3)" }}>
                   <label className="label">Nationality</label>
@@ -1352,7 +1352,7 @@ export function SettingsPage() {
                   />
                 </div>
                 <div style={{ marginBottom: "var(--space-3)" }}>
-                  <label className="label">Visa / permit status</label>
+                  <label className="label">Your current visa or permit, in your own words</label>
                   <input
                     className="input"
                     placeholder="e.g. H-1B, Skilled Worker visa, Stamp 1G, PR, name yours + what it allows"
