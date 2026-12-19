@@ -8422,3 +8422,113 @@
   gap: 8px;
   max-width: 460px;
 }
+
+/* Job page layout fixes. Unlayered and last, so they win over the older job page rules. */
+@media (min-width: 961px) {
+  /* overflow:hidden on any ancestor turns it into a scroll box and stops the chat sticking. */
+  html:has(.job-chat-shell.is-simple),
+  html:has(.job-chat-shell.is-simple) body,
+  .app-shell:has(.job-chat-shell.is-simple),
+  .app-main:has(.job-chat-shell.is-simple) {
+    overflow: visible;
+  }
+  .job-chat-shell.is-simple {
+    max-width: 1200px;
+    /* bottom gap matches the sticky offset, so the chat is not pushed under the top bar */
+    padding-bottom: 16px;
+  }
+  .job-chat-shell.is-simple .job-chat-grid {
+    grid-template-columns: minmax(0, 1fr) 440px;
+  }
+  .job-chat-shell.is-simple .job-chat-thread {
+    top: calc(var(--nav-h, 60px) + 16px);
+    height: calc(100dvh - var(--nav-h, 60px) - 32px);
+  }
+  .job-chat-shell.is-simple .job-chat-messages {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+  }
+}
+
+/* Fit summary: room between the blocks, verdict set apart, lists as cards. */
+.job-chat-shell .job-fit-verdict {
+  padding: 14px 16px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--bg-secondary);
+  line-height: 1.65;
+}
+.job-chat-shell .job-fit-group {
+  margin-top: 24px;
+}
+.job-chat-shell .job-fit-list {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+.job-chat-shell .job-fit-list li {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  line-height: 1.55;
+}
+
+@media (max-width: 960px) {
+  /* Fill what is left under the top bar and any banner, instead of guessing its height. */
+  .app-shell:has(.job-chat-shell) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .app-main:has(.job-chat-shell) {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 0;
+    overflow: hidden;
+  }
+  .app-main > .job-chat-shell {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    height: auto;
+    max-height: none;
+  }
+  .job-chat-shell .job-chat-heading {
+    min-width: 0;
+    flex: 1;
+  }
+  .job-chat-shell .job-chat-heading h1 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    font-size: 14px;
+    line-height: 1.3;
+  }
+  .job-chat-shell .job-chat-meta-wrap {
+    display: none;
+  }
+  .job-chat-shell .job-chat-limit {
+    padding: 8px 12px;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .job-chat-shell .job-chat-bubble {
+    max-width: 100%;
+    font-size: 15px;
+  }
+  .job-chat-shell .job-chat-avatar {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-main > .job-chat-shell {
+    margin-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
+}
