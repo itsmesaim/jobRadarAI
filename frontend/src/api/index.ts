@@ -918,6 +918,17 @@ export const adminApi = {
     const res = await api.get(`${basePath}/billing/price-history`, { params: { provider, model } });
     return res.data as { history: Record<string, any>[] };
   },
+  priceLookup: async (basePath: string, provider: string, model: string) => {
+    const res = await api.get(`${basePath}/billing/price-lookup`, { params: { provider, model } });
+    return res.data as {
+      price: {
+        input_per_m: number;
+        output_per_m: number;
+        cached_input_per_m: number | null;
+      } | null;
+      source?: "saved" | "suggestion";
+    };
+  },
   refreshPriceSuggestions: async (basePath: string) => {
     const res = await api.post(`${basePath}/billing/price-suggestions/refresh`);
     return res.data as { ok: boolean; error?: string; listed?: number; not_listed?: number };

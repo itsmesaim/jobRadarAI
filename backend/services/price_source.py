@@ -101,6 +101,15 @@ async def refresh(models: list[tuple[str, str]], fetch=fetch_openrouter) -> dict
     return {"ok": True, "listed": len(rows), "not_listed": len(models) - len(rows)}
 
 
+async def lookup_one(provider: str, model: str, fetch=fetch_openrouter) -> dict | None:
+    """Suggested price for one model, or None when not listed or the source is down."""
+    try:
+        return _lookup(await fetch(), provider, model)
+    except Exception as exc:
+        log.warning("[prices] suggestion source failed: %r", exc)
+        return None
+
+
 def _pct(new: float | None, old: float | None) -> float | None:
     if new is None or old is None or old == 0:
         return None

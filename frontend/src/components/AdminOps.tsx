@@ -719,6 +719,7 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
     input: "",
     output: "",
     cached: "",
+    embedding: "",
     currency: "EUR",
     rate: "",
     seller: "",
@@ -751,13 +752,14 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
         model: price.model.trim(),
         input_per_m: Number(price.input),
         output_per_m: Number(price.output),
+        embedding_per_m: Number(price.embedding || 0),
         cached_input_per_m: price.cached === "" ? null : Number(price.cached),
         currency: price.currency,
         usd_rate: price.rate === "" ? null : Number(price.rate),
         seller: price.seller,
       });
       toast.success("Price saved");
-      setPrice({ ...price, model: "", input: "", output: "", cached: "" });
+      setPrice({ ...price, model: "", input: "", output: "", cached: "", embedding: "" });
       reload();
     } catch (e) {
       toast.error(errText(e));
@@ -1089,6 +1091,18 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
               step="0.001"
               value={price.cached}
               onChange={(e) => setPrice({ ...price, cached: e.target.value })}
+            />
+          </label>
+          <label className="ops-field">
+            <span>Embedding</span>
+            <input
+              className="input"
+              type="number"
+              min="0"
+              step="0.001"
+              value={price.embedding}
+              onChange={(e) => setPrice({ ...price, embedding: e.target.value })}
+              placeholder="Embedding models only"
             />
           </label>
         </div>

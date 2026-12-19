@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   Bell,
+  Cpu,
   CreditCard,
   HeartPulse,
   LayoutDashboard,
@@ -25,7 +26,8 @@ import { APP_NAME } from "../config";
 
 const NAV: { id: View; label: string; icon: typeof Users }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "users", label: "Users and models", icon: Users },
+  { id: "users", label: "Users", icon: Users },
+  { id: "models", label: "AI models", icon: Cpu },
   { id: "billing", label: "AI billing", icon: CreditCard },
   { id: "earnings", label: "Earnings", icon: Wallet },
   { id: "ai", label: "AI issues", icon: Sparkles },
@@ -37,7 +39,8 @@ const NAV: { id: View; label: string; icon: typeof Users }[] = [
 ];
 const TITLE: Record<View, string> = {
   overview: "Overview",
-  users: "Users and AI models",
+  users: "Users",
+  models: "AI models",
   billing: "AI billing",
   earnings: "Earnings and budget",
   ai: "AI issues and routing",
@@ -143,9 +146,11 @@ export function AdminApp() {
 
       <main className="ad-main">
         {view !== "overview" && <h1 className="ad-h1">{TITLE[view]}</h1>}
-        {view !== "users" && !basePath && <p className="ad-empty">Loading...</p>}
+        {view !== "users" && view !== "models" && !basePath && (
+          <p className="ad-empty">Loading...</p>
+        )}
         {view === "overview" && !!basePath && <Overview basePath={basePath} go={go} />}
-        {view === "users" && <AdminPage />}
+        {(view === "users" || view === "models") && <AdminPage key={view} only={view} />}
         {view === "health" && !!basePath && <HealthPage basePath={basePath} />}
         {view === "log" && !!basePath && <LogsPage basePath={basePath} />}
         {view === "earnings" && !!basePath && <EarningsPage basePath={basePath} />}

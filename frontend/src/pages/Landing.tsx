@@ -228,7 +228,7 @@ const DATA_FACTS = [
   },
   {
     title: "Where the AI runs",
-    body: "Our servers and database are in the EU. DeepSeek models run with providers in the EU, through Nodion. Matching also sends CV and job text to OpenAI, outside the EU.",
+    body: "Your CV and job text go to AI providers, including OpenAI for matching. The Privacy page lists who receives what.",
   },
   {
     title: "Yours to take or delete",

@@ -1,5 +1,11 @@
 /* Admin console: full-width, sidebar layout. Uses the app's theme tokens. */
 .ad-app {
+  --text-xs: 14px;
+  --text-sm: 15px;
+  --text-base: 16px;
+  font-size: 15.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
   display: grid;
   grid-template-columns: 248px 1fr;
   min-height: 100vh;
@@ -26,12 +32,12 @@
 }
 .ad-brand strong {
   display: block;
-  font-size: 16px;
+  font-size: 18px;
   letter-spacing: -0.01em;
 }
 .ad-brand small {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 .ad-brand-mark {
   display: grid;
@@ -58,7 +64,7 @@
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 14px;
+  font-size: 15.5px;
   text-align: left;
   cursor: pointer;
   transition:
@@ -89,7 +95,7 @@
   border-radius: 999px;
   background: var(--accent);
   color: #fff;
-  font-size: 12px;
+  font-size: 13.5px;
   text-align: center;
 }
 .ad-side-foot {
@@ -104,13 +110,13 @@
   align-items: center;
   gap: 8px;
   padding: 0 10px;
-  font-size: 13px;
+  font-size: 14.5px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 .ad-who {
   padding: 0 10px;
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -216,7 +222,7 @@
 .ad-pulse-sub {
   margin: 4px 0 0;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 15.5px;
   font-variant-numeric: tabular-nums;
 }
 .ad-btn {
@@ -226,7 +232,7 @@
   background: var(--bg-card);
   color: var(--text);
   font: inherit;
-  font-size: 14px;
+  font-size: 15.5px;
   cursor: pointer;
 }
 .ad-btn:hover {
@@ -259,7 +265,7 @@
 }
 .ad-tile-label {
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14.5px;
 }
 .ad-tile-value {
   margin-top: 4px;
@@ -272,7 +278,7 @@
 .ad-tile-sub {
   margin-top: 4px;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 14.5px;
 }
 .ad-spark {
   position: absolute;
@@ -305,11 +311,11 @@
 }
 .ad-panel-h h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 17px;
 }
 .ad-panel-h > span {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 14.5px;
   font-variant-numeric: tabular-nums;
 }
 .ad-panel-h2 {
@@ -319,14 +325,14 @@
 }
 .ad-muted {
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14.5px;
 }
 .ad-row {
   display: flex;
   justify-content: space-between;
   gap: 12px;
   padding: 5px 0;
-  font-size: 14px;
+  font-size: 15.5px;
 }
 
 /* cost chart */
@@ -362,7 +368,7 @@
   filter: brightness(1.15);
 }
 .ad-bar-col span {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -372,7 +378,7 @@
 .ad-bars-empty p {
   margin: 12px 0 0;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 15.5px;
 }
 
 /* balances */
@@ -402,7 +408,7 @@
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 14px;
+  font-size: 15.5px;
   text-align: left;
   cursor: pointer;
 }
@@ -429,7 +435,7 @@
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  font-size: 14px;
+  font-size: 15.5px;
   margin-bottom: 5px;
 }
 .ad-hbar-track {
@@ -462,7 +468,7 @@
   gap: 10px;
   padding: 8px 0;
   border-top: 1px solid var(--border);
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ad-panel-h + .ad-line {
   border-top: 0;
@@ -483,7 +489,7 @@
 }
 .ad-btn-sm {
   padding: 5px 10px;
-  font-size: 13px;
+  font-size: 14.5px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -507,7 +513,7 @@
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ad-timeline {
   margin: 0;
@@ -522,7 +528,7 @@
   gap: 12px;
   padding: 7px 0 7px 14px;
   border-left: 2px solid var(--border);
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ad-switch {
   display: inline-flex;
@@ -552,7 +558,7 @@
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 13px;
+  font-size: 14.5px;
   cursor: pointer;
 }
 .ad-chip.is-on {
@@ -565,13 +571,13 @@
   gap: 12px;
   padding: 10px 0;
   border-top: 1px solid var(--border);
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ad-event .ad-dot {
   margin-top: 7px;
 }
 .ad-event-meta {
-  font-size: 12px;
+  font-size: 13.5px;
   margin-top: 2px;
 }
 .ad-page.ad-panel {
@@ -606,12 +612,12 @@
 }
 .ops-card h3 {
   margin: 0 0 4px;
-  font-size: 15px;
+  font-size: 17px;
 }
 .ops-sub {
   margin: 0 0 14px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14.5px;
   line-height: 1.5;
 }
 .ops-field {
@@ -622,10 +628,8 @@
 .ops-field > span,
 .ops-label {
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
 }
 .ops-field-row {
   display: flex;
@@ -638,7 +642,7 @@
 .ops-count {
   justify-self: end;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13.5px;
   font-variant-numeric: tabular-nums;
 }
 .ops-seg {
@@ -657,7 +661,7 @@
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -686,7 +690,7 @@
   border: 1px solid var(--border);
   background: var(--bg-secondary);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -731,7 +735,7 @@
   border-radius: 12px;
   text-align: center;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ops-toolbar {
   display: flex;
@@ -767,7 +771,7 @@
   background: var(--accent-light);
   color: var(--accent);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15.5px;
   flex: none;
 }
 .ops-who {
@@ -778,11 +782,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ops-who small {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 .ops-msg-head .ops-head-end {
   margin-left: auto;
@@ -797,7 +801,7 @@
   background: var(--bg-secondary);
   line-height: 1.55;
   white-space: pre-wrap;
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ops-bubble.is-reply {
   margin-left: 28px;
@@ -809,7 +813,7 @@
   display: block;
   margin-bottom: 3px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -839,12 +843,12 @@
 }
 .ops-banner strong {
   display: block;
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ops-banner p {
   margin: 2px 0 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 14.5px;
   line-height: 1.45;
 }
 .ops-banner a,
@@ -852,7 +856,7 @@
   display: inline-block;
   margin-top: 6px;
   color: var(--accent);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 600;
 }
 .ops-news-item {
@@ -886,14 +890,14 @@
   align-items: baseline;
   padding: 10px 0;
   border-top: 1px solid var(--border);
-  font-size: 14px;
+  font-size: 15.5px;
 }
 .ops-timeline > div:first-child {
   border-top: 0;
 }
 .ops-timeline small {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 /* models table and test output */
@@ -914,7 +918,7 @@
   overflow: auto;
 }
 .ops-table thead th {
-  font-size: 11px;
+  font-size: 12.5px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   font-weight: 600;
@@ -978,7 +982,7 @@
   flex-wrap: wrap;
   margin-top: 4px;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 14px;
 }
 .mdl-sub code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -995,7 +999,7 @@
   align-items: center;
 }
 .mdl-actions .btn {
-  font-size: 12.5px;
+  font-size: 14px;
   padding: 5px 10px;
 }
 .mdl-edit {
@@ -1151,7 +1155,7 @@
   background: var(--bg-card);
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -1176,7 +1180,7 @@
 
 .mdl-notes {
   margin-bottom: 16px;
-  font-size: 13px;
+  font-size: 14.5px;
 }
 .mdl-notes summary {
   cursor: pointer;
@@ -1326,7 +1330,7 @@
   gap: 12px;
   padding: 8px 0;
   border-top: 1px solid var(--border);
-  font-size: 14px;
+  font-size: 15.5px;
 }
 
 @media (max-width: 760px) {
@@ -1334,4 +1338,28 @@
   .earn-recent {
     grid-template-columns: 1fr 1fr;
   }
+}
+
+.mdl-uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+}
+.mdl-uses label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14.5px;
+}
+.mdl-use-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+.mdl-use-grid .ops-field {
+  margin: 0;
 }

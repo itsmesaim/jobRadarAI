@@ -984,6 +984,26 @@ async def price_history_route(
     return {"history": await ai_credits.price_history(provider, model)}
 
 
+@router.get("/billing/price-lookup")
+async def price_lookup_route(provider: str, model: str, user=Depends(get_current_user)):
+    """Price to pre-fill the Add model form: the saved one, else an unverified suggestion."""
+    _require_admin(user)
+    from services import ai_credits, price_source
+    from services.llm import normalize_provider
+
+    p = normalize_provider(provider.strip()) or provider.strip()
+    saved = await ai_credits.get_price(p, model.strip())
+    row = saved or await price_source.lookup_one(p, model.strip())
+    if not row:
+        return {"price": None}
+    return {
+        "price": {
+            k: row.get(k) for k in ("input_per_m", "output_per_m", "cached_input_per_m")
+        },
+        "source": "saved" if saved else "suggestion",
+    }
+
+
 @router.post("/billing/price-suggestions/refresh")
 async def refresh_price_suggestions(user=Depends(get_current_user)):
     """Admin button "Fetch suggested prices". Never applies anything."""
@@ -1416,15 +1436,25 @@ async def admin_overview(user=Depends(get_current_user)):
         m["tokens"] += toks
         m["cost_usd"] = round(m["cost_usd"] + d.get("cost_usd", 0.0), 6)
 
-    top = (
-        await db.users.find(
-            {"usage.ai_month.total_tokens": {"$gt": 0}},
-            {"email": 1, "usage.ai_month.total_tokens": 1},
-        )
-        .sort("usage.ai_month.total_tokens", -1)
-        .limit(5)
-        .to_list(5)
+    # Credits actually charged this calendar month, from the usage log. The per-user
+    # usage.ai_month counter is only reset on a user's next call, so idle users kept old totals.
+    month_start = datetime.now(timezone.utc).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
     )
+    spent = await db.ai_usage_log.aggregate(
+        [
+            {"$match": {"at": {"$gte": month_start}, "credits_charged": {"$gt": 0}}},
+            {"$group": {"_id": "$user_id", "credits": {"$sum": "$credits_charged"}}},
+            {"$sort": {"credits": -1}},
+            {"$limit": 5},
+        ]
+    ).to_list(5)
+    emails = {
+        str(u["_id"]): u.get("email", "")
+        async for u in db.users.find(
+            {"_id": {"$in": [ObjectId(r["_id"]) for r in spent]}}, {"email": 1}
+        )
+    }
     credit_rows = await db.users.aggregate(
         [
             {"$match": {"credits_topup.tokens": {"$gt": 0}}},
@@ -1467,10 +1497,11 @@ async def admin_overview(user=Depends(get_current_user)):
             "escalations_24h": (await _ai_summary(1))["escalations"],
             "top_users": [
                 {
-                    "email": u.get("email"),
-                    "tokens": u["usage"]["ai_month"]["total_tokens"],
+                    "email": emails[r["_id"]],
+                    "tokens": r["credits"] * settings.credit_tokens,
                 }
-                for u in top
+                for r in spent
+                if r["_id"] in emails  # deleted accounts drop out
             ],
         },
         "credits": {

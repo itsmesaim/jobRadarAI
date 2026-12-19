@@ -105,10 +105,10 @@ export function PrivacyPage() {
           <li>
             <strong style={{ color: "var(--text)" }}>AI providers:</strong> the model you pick in
             Settings for CV parsing, job rating, or apply packs receives the CV/job text needed for
-            that step (contact details redacted for parsing). OpenAI also receives CV and job text
-            to create similarity embeddings for a fast pre-filter, even if you picked another
-            provider for rating. Where a provider processes data outside the EU, the model list in
-            Settings says so next to the model name.
+            that step (contact details redacted for parsing). OpenAI, outside the EU, also receives
+            CV and job text to create similarity embeddings for a fast pre-filter, even if you
+            picked another provider for rating. Where a provider processes data outside the EU, the
+            model list in Settings says so next to the model name.
           </li>
           <li>
             <strong style={{ color: "var(--text)" }}>Nodion (DeepSeek models):</strong> requests for

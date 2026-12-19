@@ -164,9 +164,12 @@ async def record_ai_usage(
     cost = ai_credits.cost_usd(
         snap, prompt_tokens, completion_tokens, cached_tokens, embedding_tokens
     )
-    # Minimum 1 credit per model call. Embeddings are platform overhead: priced, never rounded up.
-    wanted = ai_credits.credits_for(
-        cost, cs["margin_pct"], cs["credit_value_usd"], minimum=1 if llm_calls else 0
+    # Minimum 1 credit per model call. Embeddings are platform overhead: the cost is logged,
+    # the user pays nothing (rounding up would charge a full credit for a fraction of a cent).
+    wanted = (
+        ai_credits.credits_for(cost, cs["margin_pct"], cs["credit_value_usd"])
+        if llm_calls
+        else 0
     )
     credits, absorbed = ai_credits.apply_cap(wanted)
     units = credits * max(1, settings.credit_tokens)
@@ -349,7 +352,7 @@ async def record_embedding_usage(
     await record_ai_usage(
         user_id,
         operation=operation,
-        provider=settings.llm_provider,
+        provider="openai",  # get_embeddings() is always OpenAI
         model="text-embedding-3-small",
         embedding_tokens=estimated_tokens,
         embedding_calls=num_documents,

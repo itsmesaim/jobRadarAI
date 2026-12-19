@@ -5,6 +5,7 @@ import { providerName } from "./names";
 export type View =
   | "overview"
   | "users"
+  | "models"
   | "billing"
   | "earnings"
   | "ai"

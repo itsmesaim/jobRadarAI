@@ -272,6 +272,17 @@ async def test_overview_numbers(env):
     await db.jobs.insert_one({"crawled_by": str(uid), "crawled_at": now, "title": "t"})
     await bill.set_price("openai", "m", input_per_m=1, output_per_m=1)
     await bill.record_spend("openai", "m", prompt_tokens=1_000_000, completion_tokens=0)
+    # One charge this month counts; last month's does not, nor does the stale counter.
+    await db.ai_usage_log.insert_many(
+        [
+            {"user_id": str(uid), "at": now, "credits_charged": 7},
+            {
+                "user_id": str(aid),
+                "at": now - timedelta(days=40),
+                "credits_charged": 99,
+            },
+        ]
+    )
     who["id"] = aid
     o = (await c.get("/adm/overview")).json()
     assert o["users"]["total"] == 2 and o["users"]["new_7d"] == 1
@@ -280,7 +291,8 @@ async def test_overview_numbers(env):
     assert o["ai"]["spend_by_day"][-1]["cost_usd"] == 1.0
     assert len(o["ai"]["spend_by_day"]) == 14
     assert o["ai"]["by_model"][0]["model"] == "m"
-    assert o["ai"]["top_users"][0]["email"] == "u@example.com"
+    assert [u["email"] for u in o["ai"]["top_users"]] == ["u@example.com"]
+    assert o["ai"]["top_users"][0]["tokens"] == 7 * o["credits"]["token_per_credit"]
     assert (
         o["credits"]["granted_tokens"] == 100000
         and o["credits"]["remaining_tokens"] == 60000
