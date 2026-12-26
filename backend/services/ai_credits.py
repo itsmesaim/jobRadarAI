@@ -308,11 +308,13 @@ async def estimate_credits(
             cs["margin_pct"],
             cs["credit_value_usd"],
         )
-    return {
-        "credits": est,
-        "cap": est * settings.credit_cap_multiple,
-        "priced": snap["priced"],
-    }
+    cap = est * settings.credit_cap_multiple
+    if operation == "pack":
+        # A real pack makes about 12 calls, not the 4 the seed assumes, so it nearly always
+        # reaches the cap (production, Dec 2026: estimate 12, charged 24). The number shown is
+        # what is actually charged: the cap. The cap itself is unchanged.
+        est = cap
+    return {"credits": est, "cap": cap, "priced": snap["priced"]}
 
 
 async def credit_report(days: int) -> dict:

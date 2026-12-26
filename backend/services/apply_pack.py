@@ -1360,6 +1360,7 @@ async def _run_structured(
                 operation="apply_pack",
                 provider=provider,
                 model=str(model),
+                step=step,
             )
     else:
         parsed = raw_result

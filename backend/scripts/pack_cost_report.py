@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from database import connect_to_mongo, get_database  # noqa: E402
 from services import ai_credits  # noqa: E402
-from services.pack_cost import group_packs, summarize  # noqa: E402
+from services.pack_cost import by_step, group_packs, summarize  # noqa: E402
 
 
 async def main(days: int) -> None:
@@ -34,7 +34,7 @@ async def main(days: int) -> None:
                 "refunded_at": {"$exists": False},
             },
             {
-                "user_id": 1, "at": 1, "provider": 1, "model": 1,
+                "user_id": 1, "at": 1, "provider": 1, "model": 1, "step": 1,
                 "prompt_tokens": 1, "completion_tokens": 1,
                 "credits_charged": 1, "credits_absorbed": 1,
             },
@@ -66,6 +66,12 @@ async def main(days: int) -> None:
         print(
             f'  suggested SEEDS["pack"]: {{"calls": {round(s["calls"]["median"])}, '
             f'"prompt": {round(s["prompt"]["median"])}, "completion": {round(s["completion"]["median"])}}}'
+        )
+    print("\nper step (all models; calls, tokens and credits without the cap):")
+    for r in by_step(rows):
+        print(
+            f"  {r['step']:22} calls {r['calls']:>4}  prompt {r['prompt']:>9} ({r['share']:.0%})"
+            f"  completion {r['completion']:>8}  credits {r['credits']:>5}"
         )
     print(f'\ncurrent SEEDS["pack"]: {ai_credits.SEEDS["pack"]}')
 

@@ -77,3 +77,28 @@ def summarize(packs: list[dict], estimate: int | None = None) -> dict:
         out["within_20_percent"] = bool(real) and abs(estimate - real) / real <= 0.2
         out["charged_vs_estimate"] = round(out["charged"]["median"] / estimate, 2)
     return out
+
+
+def by_step(rows: list[dict]) -> list[dict]:
+    """Calls and tokens per pack step, biggest prompt share first. Rows written before the
+    step was logged count under "(not logged)". `share` is the step's part of all prompt tokens."""
+    steps: dict[str, dict] = {}
+    for r in rows:
+        s = steps.setdefault(
+            r.get("step") or "(not logged)",
+            {
+                "step": r.get("step") or "(not logged)",
+                "calls": 0,
+                "prompt": 0,
+                "completion": 0,
+                "credits": 0,
+            },
+        )
+        s["calls"] += 1
+        s["prompt"] += r.get("prompt_tokens", 0)
+        s["completion"] += r.get("completion_tokens", 0)
+        s["credits"] += r.get("credits_charged", 0) + r.get("credits_absorbed", 0)
+    total = sum(s["prompt"] for s in steps.values())
+    for s in steps.values():
+        s["share"] = round(s["prompt"] / total, 2) if total else 0
+    return sorted(steps.values(), key=lambda s: -s["prompt"])

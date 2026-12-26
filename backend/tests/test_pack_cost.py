@@ -1,5 +1,6 @@
 """Real pack cost from the usage log, compared with the estimate users are shown."""
 
+import pytest
 from datetime import datetime, timedelta, timezone
 
 from services.pack_cost import group_packs, summarize
@@ -59,3 +60,40 @@ def test_estimate_is_judged_against_the_real_median_not_the_cap():
 
 def test_no_packs_is_not_an_error():
     assert summarize([]) == {"packs": 0}
+
+
+def test_by_step_adds_calls_and_tokens_per_step_and_old_rows_are_counted():
+    from services.pack_cost import by_step
+
+    rows = [
+        {**_row("a", 0, prompt=6000), "step": "ats_critique"},
+        {**_row("a", 5, prompt=6000), "step": "ats_critique"},
+        {**_row("a", 9, prompt=2000, completion=900), "step": "draft"},
+        _row("a", 12, prompt=1000),  # logged before the step existed
+    ]
+    out = by_step(rows)
+    assert [s["step"] for s in out] == ["ats_critique", "draft", "(not logged)"]
+    assert out[0]["calls"] == 2 and out[0]["prompt"] == 12000
+    assert out[0]["share"] == 0.8  # 12000 of 15000 prompt tokens
+    assert out[1]["completion"] == 900 and out[1]["credits"] == 2
+    assert by_step([]) == []
+
+
+@pytest.mark.anyio
+async def test_the_usage_row_keeps_the_step(mongo_db):
+    from bson import ObjectId
+
+    from services import ai_usage
+
+    uid = ObjectId()
+    await mongo_db.users.insert_one({"_id": uid, "email": "s@example.com"})
+    await ai_usage.record_ai_usage(
+        str(uid), operation="apply_pack", provider="p", model="m",
+        prompt_tokens=100, completion_tokens=10, step="claim_verify",
+    )  # fmt: skip
+    await ai_usage.record_ai_usage(
+        str(uid), operation="rating", provider="p", model="m", prompt_tokens=5
+    )
+    rows = {r["operation"]: r async for r in mongo_db.ai_usage_log.find({})}
+    assert rows["apply_pack"]["step"] == "claim_verify"
+    assert rows["rating"]["step"] == ""

@@ -148,6 +148,7 @@ async def record_ai_usage(
     llm_calls: int = 1,
     embedding_calls: int = 0,
     job_id: str = "",
+    step: str = "",
 ) -> None:
     """Charge one model call in credits at the model's real price (services/ai_credits.py).
     prompt/completion tokens stay real; the daily and monthly caps and top-ups count quota
@@ -228,6 +229,7 @@ async def record_ai_usage(
         "user_id": user_id,
         "at": datetime.now(timezone.utc),
         "operation": operation,
+        "step": step,  # which call of the operation (a pack: draft, ats_critique, ...)
         "job_id": job_id,
         "provider": provider,
         "model": model,
@@ -315,6 +317,7 @@ async def record_from_llm_response(
     prompt_chars: int = 0,
     completion_chars: int = 0,
     job_id: str = "",
+    step: str = "",
 ) -> None:
     if not user_id or message is None:
         return
@@ -336,6 +339,7 @@ async def record_from_llm_response(
         cached_tokens=usage.get("cached_tokens", 0),
         llm_calls=1,
         job_id=job_id,
+        step=step,
     )
 
 

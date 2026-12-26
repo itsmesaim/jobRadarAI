@@ -250,9 +250,8 @@ async def test_the_estimate_uses_the_chosen_models_price(mongo_db):
     cheap = await ai_credits.estimate_credits("pack", "openai", "cheap-m")
     pro = await ai_credits.estimate_credits("pack", "openai", "pro-m")
     unpriced = await ai_credits.estimate_credits("pack", "openai", "mystery-m")
-    assert (
-        pro["credits"] > 5 * cheap["credits"] and cheap["cap"] == 2 * cheap["credits"]
-    )
+    assert pro["credits"] > 5 * cheap["credits"]
+    assert cheap["credits"] == cheap["cap"]  # a pack shows what it is charged: its cap
     assert cheap["priced"] and pro["priced"] and not unpriced["priced"]
     assert (await ai_credits.estimate_credits("chat", "openai", "cheap-m"))[
         "credits"
@@ -578,14 +577,14 @@ async def test_the_pack_note_and_the_room_check_use_the_users_model_price(
     cheap_note = await limits.pack_cost_note(cheap_user)
     pro_note = await limits.pack_cost_note(pro_user)
     assert (
-        "about 8 of your AI credits" in cheap_note
-        and "about 96 of your AI credits" in pro_note
+        "about 16 of your AI credits" in cheap_note
+        and "about 192 of your AI credits" in pro_note
     )
     assert (await limits.check_apply_pack_credits(cheap_user))[
         0
-    ]  # 30 credits left covers 8
-    ok, msg = await limits.check_apply_pack_credits(pro_user)  # but not 96
-    assert not ok and "96 credits" in msg
+    ]  # 30 credits left covers 16
+    ok, msg = await limits.check_apply_pack_credits(pro_user)  # but not 192
+    assert not ok and "192 credits" in msg
 
 
 @pytest.mark.anyio
@@ -719,7 +718,8 @@ async def test_the_default_models_pack_lands_between_10_and_20_credits(mongo_db)
         "openai", "gpt-5.4-nano", input_per_m=0.20, output_per_m=1.25
     )
     est = await ai_credits.estimate_credits("pack", "openai", "gpt-5.4-nano")
-    assert 10 <= est["credits"] <= 20
+    assert 20 <= est["credits"] <= 40  # the shown figure is the cap, 2x the seed estimate
+    assert est["credits"] == est["cap"]
     # and the same from the stored measurement file when it is there
     f = (
         pathlib.Path(__file__).resolve().parents[2]
@@ -737,7 +737,7 @@ async def test_the_default_models_pack_lands_between_10_and_20_credits(mongo_db)
             30.0,
             0.0005,
         )
-        assert 10 <= per_call * n <= 20
+        assert 20 <= 2 * per_call * n <= 40
 
 
 @pytest.mark.anyio
@@ -895,9 +895,9 @@ async def test_extra_revise_rounds_need_credits_beyond_the_pack(
 @pytest.mark.parametrize(
     "price_in,price_out,most",
     [
-        (0.20, 1.25, 25),
-        (0.75, 4.50, 90),
-        (0.25, 1.50, 25),
+        (0.20, 1.25, 50),
+        (0.75, 4.50, 180),
+        (0.25, 1.50, 50),
     ],  # nano, mini, unpriced default
 )
 async def test_a_pack_costs_tens_of_credits_not_hundreds(
@@ -936,3 +936,34 @@ async def test_chat_estimate_counts_the_fact_check_only_on_big_models(monkeypatc
             "credits"
         ]
     )
+
+
+@pytest.mark.anyio
+async def test_pack_shows_its_cap_and_the_cap_is_the_old_one(mongo_db):
+    """Shown estimate = cap = 2x the seed estimate (24 where the seed said 12). The charge
+    ceiling did not move; only the number shown did."""
+    await _prices()
+    seed_credits = None
+    est = await ai_credits.estimate_credits("pack", "openai", "cheap-m")
+    assert est["credits"] == est["cap"] and est["cap"] % 2 == 0
+    seed_credits = est["cap"] // settings.credit_cap_multiple
+    # the cap is exactly what the seed alone gave before this change
+    snap = await ai_credits.price_snapshot("openai", "cheap-m")
+    cs = await ai_credits.get_credit_settings()
+    seed = ai_credits.SEEDS["pack"]
+    n = round(seed["calls"])
+    per_call = ai_credits.credits_for(
+        ai_credits.cost_usd(snap, seed["prompt"] // n, seed["completion"] // n),
+        cs["margin_pct"],
+        cs["credit_value_usd"],
+    )
+    assert seed_credits == per_call * n
+    assert ai_credits.SEEDS["pack"] == {"calls": 4, "prompt": 15153, "completion": 2318}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("op", ["rating", "chat"])
+async def test_other_operations_keep_the_2x_cap(mongo_db, op):
+    await _prices()
+    est = await ai_credits.estimate_credits(op, "openai", "cheap-m")
+    assert est["cap"] == 2 * est["credits"]
