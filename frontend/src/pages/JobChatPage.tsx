@@ -35,7 +35,12 @@ import { fullDate, timeAgo } from "../utils/time";
 import { CREDITS_REFETCH, creditGate, fmtCredits, refreshCredits } from "../utils/credits";
 import { confirmListingOpen } from "../utils/listingCheck";
 import { askConfirm } from "../components/askConfirm";
-import { downloadLabel, usePackReview } from "../components/PackReview";
+import {
+  downloadLabel,
+  PreparingNote,
+  preparingClass,
+  usePackReview,
+} from "../components/PackReview";
 import { GapsPrep } from "../components/GapsPrep";
 import { KeywordCoverage } from "../components/KeywordCoverage";
 import { BulletReview } from "../components/BulletReview";
@@ -1416,7 +1421,7 @@ export function JobChatPage() {
         {!advanced && (
           <button
             type="button"
-            className="btn btn-primary job-chat-pack-btn"
+            className={`btn btn-primary job-chat-pack-btn${preparingClass(downloading)}`}
             disabled={packBusy || downloading !== null}
             onClick={() => void (packReady ? reviewFirst("cv") : runPack(false, false))}
           >
@@ -1657,7 +1662,7 @@ export function JobChatPage() {
               <>
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className={`btn btn-primary${preparingClass(downloading)}`}
                   disabled={downloading !== null}
                   onClick={() => void reviewFirst("cv")}
                 >
@@ -1670,7 +1675,7 @@ export function JobChatPage() {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className={`btn btn-primary${preparingClass(downloading)}`}
                   disabled={downloading !== null}
                   onClick={() => void reviewFirst("cover")}
                 >
@@ -1684,6 +1689,7 @@ export function JobChatPage() {
                 <button type="button" className="btn btn-secondary" onClick={openReview}>
                   Review lines
                 </button>
+                <PreparingNote downloading={downloading} />
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -1826,7 +1832,7 @@ export function JobChatPage() {
                         {m.actions.includes("download_cv") && (
                           <button
                             type="button"
-                            className="chip chip-primary"
+                            className={`chip chip-primary${preparingClass(downloading)}`}
                             disabled={downloading !== null}
                             onClick={() => void reviewFirst("cv")}
                           >
@@ -1836,7 +1842,7 @@ export function JobChatPage() {
                         {m.actions.includes("download_cover") && (
                           <button
                             type="button"
-                            className="chip chip-primary"
+                            className={`chip chip-primary${preparingClass(downloading)}`}
                             disabled={downloading !== null}
                             onClick={() => void reviewFirst("cover")}
                           >

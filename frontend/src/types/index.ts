@@ -337,6 +337,8 @@ export interface PackReviewData {
   pending: number;
   letter_words: number;
   has_opening: boolean;
+  /** Downloaded from the review before: later downloads skip the screen. */
+  seen?: boolean;
 }
 
 export type PackReviewAction = "accept" | "edit" | "remove";

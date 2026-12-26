@@ -188,7 +188,13 @@ def carry(part: str, old: dict | None, new: dict) -> dict:
 def summary(data: dict | None) -> dict:
     """What the screen needs."""
     if not data:
-        return {"items": [], "pending": 0, "letter_words": 0, "has_opening": True}
+        return {
+            "items": [],
+            "pending": 0,
+            "letter_words": 0,
+            "has_opening": True,
+            "seen": True,
+        }
     letter = apply(data)["cover_letter"]
     return {
         "items": [
@@ -198,4 +204,7 @@ def summary(data: dict | None) -> dict:
         "pending": sum(i["state"] == "pending" for i in data["items"]),
         "letter_words": sum(len(letter[f].split()) for f in claim_check.LETTER_FIELDS),
         "has_opening": bool(letter["strongest_match"]),
+        # The user already downloaded from the review screen. A rebuilt pack gets a new
+        # review dict, so this resets and the screen asks again.
+        "seen": bool(data.get("seen")),
     }

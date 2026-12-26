@@ -398,6 +398,10 @@ export const jobsApi = {
     return res.data as PackReviewData;
   },
 
+  markPackReviewSeen: async (id: string) => {
+    await api.post(`/jobs/${id}/apply-pack/review/seen`);
+  },
+
   updatePackReview: async (id: string, itemId: string, action: PackReviewAction, text = "") => {
     const res = await api.patch(`/jobs/${id}/apply-pack/review/${itemId}`, { action, text });
     return res.data as PackReviewData;

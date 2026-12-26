@@ -1579,6 +1579,17 @@ async def get_pack_review(job_id: str, user=Depends(get_current_user)):
     return review.summary(job["apply_pack_cache"][str(user["_id"])].get("review"))
 
 
+@router.post("/{job_id}/apply-pack/review/seen")
+async def mark_pack_review_seen(job_id: str, user=Depends(get_current_user)):
+    """The user downloaded from the review screen: later downloads of this pack skip it."""
+    job, _ = await _get_cached_apply_pack_content(job_id, user)
+    await get_database().jobs.update_one(
+        {"_id": job["_id"]},
+        {"$set": {f"apply_pack_cache.{str(user['_id'])}.review.seen": True}},
+    )
+    return {"seen": True}
+
+
 @router.patch("/{job_id}/apply-pack/review/{item_id}")
 async def update_pack_review(
     job_id: str, item_id: str, payload: ReviewAction, user=Depends(get_current_user)

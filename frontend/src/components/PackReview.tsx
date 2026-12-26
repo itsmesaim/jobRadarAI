@@ -90,6 +90,21 @@ export function downloadLabel(downloading: Kind | null, kind: Kind, idle: string
   return downloading === kind ? "Preparing PDF..." : idle;
 }
 
+/** Added to a download button while a PDF is being made: clearly grey, not a faded blue. */
+export function preparingClass(downloading: Kind | null) {
+  return downloading ? " is-preparing" : "";
+}
+
+export const PREPARING_NOTE = "Preparing your PDF, this can take a moment.";
+
+export function PreparingNote({ downloading }: { downloading: Kind | null }) {
+  return downloading ? (
+    <span role="status" className="preparing-note">
+      {PREPARING_NOTE}
+    </span>
+  ) : null;
+}
+
 export function PackReviewView({
   data,
   busy,
@@ -156,7 +171,7 @@ export function PackReviewView({
       <div style={{ ...row, marginTop: "var(--space-4)" }}>
         <button
           type="button"
-          className="btn btn-primary"
+          className={`btn btn-primary${preparingClass(downloading)}`}
           disabled={busy || downloading !== null}
           onClick={() => onDownload("cv")}
         >
@@ -164,7 +179,7 @@ export function PackReviewView({
         </button>
         <button
           type="button"
-          className="btn btn-primary"
+          className={`btn btn-primary${preparingClass(downloading)}`}
           disabled={busy || downloading !== null}
           onClick={() => onDownload("cover")}
         >
@@ -173,6 +188,7 @@ export function PackReviewView({
         <button type="button" className="btn btn-secondary" onClick={onClose}>
           Close
         </button>
+        <PreparingNote downloading={downloading} />
       </div>
     </div>
   );
@@ -235,6 +251,13 @@ function PackReview({
   );
 }
 
+/** True when the review screen should open before this download: lines are still to review
+ *  and the user has not downloaded from the screen for this pack yet (stored on the server
+ *  with the pack, so it survives a reload; a rebuilt pack starts over). */
+export function needsReview(review: { pending: number; seen?: boolean } | null) {
+  return !!review && review.pending > 0 && !review.seen;
+}
+
 /** Downloads go through `gate`: with lines still to review, the review opens instead.
  *  `downloading` is set from the click until the file is saved or fails, so a second click
  *  cannot start a second PDF. */
@@ -245,6 +268,8 @@ export function usePackReview(jobId: string, download: Record<Kind, () => unknow
     if (downloading) return;
     setDownloading(kind);
     try {
+      // Downloading from the review counts as having seen it. A failure here must not block.
+      await jobsApi.markPackReviewSeen(jobId).catch(() => {});
       await download[kind]();
     } finally {
       setDownloading(null);
@@ -256,7 +281,7 @@ export function usePackReview(jobId: string, download: Record<Kind, () => unknow
     try {
       // If the check itself fails, the download reports the problem.
       const review = await jobsApi.getPackReview(jobId).catch(() => null);
-      if (review?.pending) setOpen(true);
+      if (needsReview(review)) setOpen(true);
       else await download[kind]();
     } finally {
       setDownloading(null);

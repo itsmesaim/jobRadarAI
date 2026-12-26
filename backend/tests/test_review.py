@@ -219,3 +219,38 @@ def test_a_title_line_is_shown_when_it_is_the_only_source():
         len(_sources_of("I would like the Backend Engineer role at Acme Cloud.", heads))
         == 2
     )
+
+
+@pytest.mark.anyio
+async def test_the_review_is_shown_once_per_pack_and_the_choice_is_kept_on_the_server(
+    mongo_db,
+):
+    job_id, user = await _seed(mongo_db)
+    assert (await jobs_routes.get_pack_review(job_id, user=user))["seen"] is False
+    assert await jobs_routes.mark_pack_review_seen(job_id, user=user) == {"seen": True}
+    # a later request (a reload, another tab) still sees it, even with lines pending
+    again = await jobs_routes.get_pack_review(job_id, user=user)
+    assert again["seen"] is True and again["pending"] == 4
+    # editing a line afterwards does not bring the screen back
+    item = _by_text(again, OPEN)["id"]
+    after = await jobs_routes.update_pack_review(
+        job_id, item, jobs_routes.ReviewAction(action="accept"), user=user
+    )
+    assert after["seen"] is True
+
+
+@pytest.mark.anyio
+async def test_a_rebuilt_pack_asks_again():
+    old = _built()
+    old["seen"] = True
+    assert review.summary(old)["seen"] is True
+    for fresh in (_built(), review.carry("cv", old, _built())):
+        assert review.summary(fresh)["seen"] is False
+
+
+@pytest.mark.anyio
+async def test_marking_seen_needs_your_own_pack(mongo_db):
+    job_id, user = await _seed(mongo_db)
+    with pytest.raises(HTTPException) as err:
+        await jobs_routes.mark_pack_review_seen(job_id, user={**user, "_id": "u2"})
+    assert err.value.status_code == 404

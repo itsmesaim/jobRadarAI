@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { PackReviewView } from "./PackReview";
+import { needsReview, PackReviewView } from "./PackReview";
 import type { PackReviewData } from "../types";
 
 const data: PackReviewData = {
@@ -80,5 +80,32 @@ describe("PackReviewView", () => {
 
   it("leaves the buttons alone when nothing is downloading", () => {
     expect(render(data)).not.toContain("Preparing PDF");
+  });
+});
+
+describe("when the review opens", () => {
+  it("opens on the first download only", () => {
+    expect(needsReview({ pending: 2, seen: false })).toBe(true);
+    expect(needsReview({ pending: 2 })).toBe(true);
+    expect(needsReview({ pending: 2, seen: true })).toBe(false); // downloaded from it before
+    expect(needsReview({ pending: 0, seen: false })).toBe(false); // nothing left to review
+    expect(needsReview(null)).toBe(false); // the check failed: the download reports it
+  });
+});
+
+describe("while a PDF is being made", () => {
+  it("greys the download buttons and says it takes a moment", () => {
+    const html = render(data, "cv");
+    expect(html).toContain("Preparing your PDF, this can take a moment.");
+    const downloads = (html.match(/<button[^>]*>[^<]*<\/button>/g) ?? []).filter((b) =>
+      /Download|Preparing/.test(b),
+    );
+    expect(downloads).toHaveLength(2);
+    expect(downloads.every((b) => b.includes("is-preparing"))).toBe(true);
+  });
+  it("shows nothing extra when idle", () => {
+    const html = render(data);
+    expect(html).not.toContain("Preparing your PDF");
+    expect(html).not.toContain("is-preparing");
   });
 });
