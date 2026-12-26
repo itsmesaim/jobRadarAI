@@ -23,10 +23,16 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from services.job_age import (
+    age_bucket,
+    age_prefs,
     check_listing,
     effective_dt,
+    engaged_clause,
+    listing_age,
+    needs_followup,
     open_job_query,
     parse_closing_date,
+    parse_dt,
 )
 from config import settings
 from database import get_database
@@ -40,6 +46,7 @@ from services.rating import (
     is_billable_rating,
     log_rating_drift,
     rate_all_jobs_for_user,
+    rateable_jobs,
     unrated_jobs_filter,
     rate_job_for_user,
 )
@@ -55,7 +62,7 @@ from services.cv_latex_boilerplate import (
     compile_apply_pack_cv_pdf,
     suggested_pdf_filename,
 )
-from services.pdf_compile import PdfBusyError, PdfCompileError
+from services.pdf_compile import PdfBusyError, PdfCompileError, compile_once, pdf_key
 from services.jd_extract import extract_fields, llm_title_company
 from services.limits import (
     check_ai_token_quota,
@@ -254,7 +261,9 @@ class FetchUrlRequest(BaseModel):
     url: str
 
 
-def _format_job(job: dict, user_id: str, cv_uploaded_at=None) -> dict:
+def _format_job(
+    job: dict, user_id: str, cv_uploaded_at=None, prefs: dict | None = None
+) -> dict:
     rating = job.get("ratings", {}).get(user_id, {})
     cached = (job.get("apply_pack_cache") or {}).get(user_id)
     posted = job.get("posted_at") or job.get("crawled_at")
@@ -264,6 +273,8 @@ def _format_job(job: dict, user_id: str, cv_uploaded_at=None) -> dict:
     # sentinel to the client, surface it as an explicit flag instead so
     # the UI can show a real "rating in progress" state.
     in_progress = rating.get("verdict") == RATING_IN_PROGRESS
+    prefs = prefs or age_prefs(None)
+    age_days, age_basis = listing_age(job)
     return {
         "id": str(job["_id"]),
         "title": job.get("title"),
@@ -291,6 +302,11 @@ def _format_job(job: dict, user_id: str, cv_uploaded_at=None) -> dict:
         "status": job.get(f"status_{user_id}", "NEW"),
         # When the status last changed: "Applied 9 days ago" and follow-up nudges.
         "status_at": job.get(f"status_at_{user_id}"),
+        # Age from the posted date, else the date we added it (age_basis says which).
+        "age_days": age_days,
+        "age_basis": age_basis,
+        "age_bucket": age_bucket(job, user_id, prefs=prefs),
+        "needs_followup": needs_followup(job, user_id, prefs=prefs),
         "rating_in_progress": in_progress,
         "rated_by_model": None if in_progress else rating.get("rated_by_model"),
         "apply_pack_in_progress": (
@@ -350,13 +366,7 @@ def _build_list_query(
     if exclude_terminal and not status and not searching:
         # Active view hides closed listings the user never touched. A job they saved,
         # moved along the pipeline or chatted about stays, with its "Closed" label.
-        engaged = {
-            "$or": [
-                {status_key: {"$exists": True, "$nin": ["NEW", None]}},
-                {f"job_threads.{user_id}.0": {"$exists": True}},
-            ]
-        }
-        and_clauses.append({"$or": [engaged, open_job_query(user_id)]})
+        and_clauses.append({"$or": [engaged_clause(user_id), open_job_query(user_id)]})
 
     if searching:
         pattern = re.escape(q.strip())
@@ -448,6 +458,7 @@ def _dedupe_and_format_jobs(
     status: str | None,
     source: str | None,
     q: str | None,
+    prefs: dict | None = None,
 ) -> list[dict]:
     seen_fingerprints: set[str] = set()
     results: list[dict] = []
@@ -460,7 +471,7 @@ def _dedupe_and_format_jobs(
         if fp in seen_fingerprints:
             continue
 
-        formatted = _format_job(job, user_id, cv_uploaded_at)
+        formatted = _format_job(job, user_id, cv_uploaded_at, prefs)
         if not _passes_job_filters(
             job,
             formatted,
@@ -489,6 +500,7 @@ async def _list_kanban_jobs(
     status: str | None,
     source: str | None,
     q: str | None,
+    prefs: dict | None = None,
 ) -> list[dict]:
     """Return all visible pipeline jobs plus recent NEW jobs.
 
@@ -539,11 +551,40 @@ async def _list_kanban_jobs(
         status=status,
         source=source,
         q=q,
+        prefs=prefs,
     )
 
 
 # ── LIST ─────────────────────────────────────────────────
 LIST_SCAN_CAP = 3000
+
+
+async def _old_job_counts(db, user: dict, prefs: dict) -> tuple[int, int]:
+    """(how many jobs are in Old jobs, how many of them arrived since you last opened it)."""
+    user_id = str(user["_id"])
+    seen = parse_dt(user.get("old_seen_at"))
+    rows = await db.jobs.find(
+        {
+            **_user_job_filter(user_id),
+            f"hidden_{user_id}": {"$ne": True},
+            "$nor": engaged_clause(user_id)["$or"],
+        },
+        {"posted_at": 1, "crawled_at": 1},
+    ).to_list(length=LIST_SCAN_CAP)
+    old = [j for j in rows if age_bucket(j, user_id, prefs=prefs) == "old"]
+    fresh = [
+        j for j in old if not seen or (parse_dt(j.get("crawled_at")) or seen) > seen
+    ]
+    return len(old), len(fresh)
+
+
+@router.post("/old/seen")
+async def mark_old_jobs_seen(user=Depends(get_current_user)):
+    """The Old jobs tab was opened: its "N new" badge starts again from now."""
+    await get_database().users.update_one(
+        {"_id": user["_id"]}, {"$set": {"old_seen_at": datetime.now(timezone.utc)}}
+    )
+    return {"ok": True}
 
 
 @router.get("")
@@ -561,10 +602,12 @@ async def list_jobs(
     exclude_terminal: bool = False,
     job_id: str = None,
     sort: Literal["score", "newest"] = "newest",
+    age: Literal["active", "old", "all"] = "active",
 ):
     db = get_database()
     user_id = str(user["_id"])
     cv_uploaded_at = (user.get("cv") or {}).get("uploaded_at")
+    prefs = age_prefs(user)
 
     if rating not in ("all", "rated", "unrated"):
         raise HTTPException(
@@ -581,7 +624,7 @@ async def list_jobs(
             )
         except Exception:
             job = None
-        results = [_format_job(job, user_id, cv_uploaded_at)] if job else []
+        results = [_format_job(job, user_id, cv_uploaded_at, prefs)] if job else []
         return {
             "jobs": results,
             "page": 1,
@@ -604,6 +647,7 @@ async def list_jobs(
             status=status,
             source=source,
             q=q,
+            prefs=prefs,
         )
         total = len(results)
         return {
@@ -649,7 +693,13 @@ async def list_jobs(
         status=status,
         source=source,
         q=q,
+        prefs=prefs,
     )
+    # Old jobs: untouched and past the "old" age. Hidden from the main list, never deleted.
+    if age == "active":
+        filtered = [j for j in filtered if j["age_bucket"] != "old"]
+    elif age == "old":
+        filtered = [j for j in filtered if j["age_bucket"] == "old"]
 
     if sort == "score":
         # Best match first, unscored last; the date order above breaks ties.
@@ -665,6 +715,7 @@ async def list_jobs(
         {**_user_job_filter(user_id), f"hidden_{user_id}": {"$ne": True}}
     )
 
+    old_total, old_new = await _old_job_counts(db, user, prefs)
     return {
         "jobs": page_jobs,
         "page": page,
@@ -672,6 +723,8 @@ async def list_jobs(
         "total": total,
         "pages": max(1, (total + limit - 1) // limit) if total else 1,
         "account_total": account_total,
+        "old_total": old_total,
+        "old_new": old_new,
     }
 
 
@@ -707,7 +760,7 @@ async def list_apply_packs(
     )
     formatted = []
     for job in all_jobs:
-        fmt = _format_job(job, user_id, cv_uploaded_at)
+        fmt = _format_job(job, user_id, cv_uploaded_at, age_prefs(user))
         if not fmt["apply_pack_ready"]:
             continue
         fmt["cv_generated_at"] = job["apply_pack_cache"][user_id].get("generated_at")
@@ -783,7 +836,11 @@ async def rate_all(
     # Quick visibility into the current "rating queue" size before accepting
     pending_count = 0
     try:
-        pending_count = await db.jobs.count_documents(queue_filter)
+        pending_count = len(
+            await rateable_jobs(
+                db, user, queue_filter, projection={"posted_at": 1, "crawled_at": 1}
+            )
+        )
         print(
             f"[rating] [route] /rate-all(scope={scope}): current pending jobs in queue for user: {pending_count}"
         )
@@ -1560,8 +1617,9 @@ async def get_apply_pack_cv_pdf(job_id: str, user=Depends(get_current_user)):
     print(f"[apply_pack] CV PDF requested job={job_id}", flush=True)
     job, parsed = await _get_cached_apply_pack_content(job_id, user)
     try:
-        pdf_bytes, overflow, _dropped, pdf_warns = await asyncio.to_thread(
-            compile_apply_pack_cv_pdf, user, job, parsed
+        pdf_bytes, overflow, _dropped, pdf_warns = await compile_once(
+            pdf_key("cv", user, job_id, parsed),
+            lambda: compile_apply_pack_cv_pdf(user, job, parsed),
         )
     except PdfBusyError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
@@ -1599,8 +1657,9 @@ async def get_apply_pack_cover_letter_pdf(job_id: str, user=Depends(get_current_
     print(f"[apply_pack] cover-letter PDF requested job={job_id}", flush=True)
     job, parsed = await _get_cached_apply_pack_content(job_id, user)
     try:
-        pdf_bytes = await asyncio.to_thread(
-            compile_apply_pack_cover_letter_pdf, user, job, parsed
+        pdf_bytes = await compile_once(
+            pdf_key("cover", user, job_id, parsed),
+            lambda: compile_apply_pack_cover_letter_pdf(user, job, parsed),
         )
     except PdfBusyError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
@@ -1787,7 +1846,7 @@ async def get_job(job_id: str, user=Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Job not found.")
 
     cv_uploaded_at = (user.get("cv") or {}).get("uploaded_at")
-    result = _format_job(job, user_id, cv_uploaded_at)
+    result = _format_job(job, user_id, cv_uploaded_at, age_prefs(user))
     result["full_text"] = job.get("full_text", "")[:3000]
     cached = (job.get("apply_pack_cache") or {}).get(user_id)
     result["apply_pack_ats"] = (

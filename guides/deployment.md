@@ -66,7 +66,7 @@ Run these once on the new domain, with a throwaway account:
 
 ## Deploy checklist
 
-0. PDF engine: put the Tectonic binary at `/opt/tectonic-app/tectonic` and an empty cache folder at `/opt/tectonic-app/cache`, both readable by the API's Linux user (the cache writable), and set `TECTONIC_BIN=/opt/tectonic-app/tectonic` and `TECTONIC_CACHE_DIR=/opt/tectonic-app/cache` in the server `.env`. The deploy's `git reset --hard` never touches `/opt`, so the binary survives every deploy.
+0. PDF engine: put the Tectonic binary at `/opt/tectonic-app/tectonic` and an empty cache folder at `/opt/tectonic-app/cache`, both readable by the API's Linux user (the cache writable), and set `TECTONIC_BIN=/opt/tectonic-app/tectonic` and `TECTONIC_CACHE_DIR=/opt/tectonic-app/cache` in the server `.env`. The deploy's `git reset --hard` never touches `/opt`, so the binary survives every deploy. **Then fill the cache**: as the API's Linux user, run `cd backend && uv run python scripts/warm_tex_cache.py`. The PDF jail has no network, so a file that was never cached (for example `size11.clo`, which both cover letter templates need) makes the download fail with a 500. The script compiles every built-in template with the network on, then again through the jail with it off, and exits non-zero if any fail. Run it again after a Tectonic upgrade or a template change. Admin health (the LaTeX line) turns red when a template cannot compile offline.
 1. Set `MFA_ENCRYPTION_KEY`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_SECRET_PATH`, `CORS_ORIGINS` for the new domain, and `DEBUG=false` in the server `.env`.
 2. Remove `FREE_*_TOKEN_LIMIT` and any `*_MODEL` lines.
 3. `uv sync`, build both frontends, restart.

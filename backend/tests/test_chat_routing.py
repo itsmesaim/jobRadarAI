@@ -86,3 +86,51 @@ def test_tableau_offer_names_the_skill():
 def test_pack_is_never_started_from_chat():
     r = route_free_reply("Write me a cover letter")
     assert r["action"] == "confirm_pack" and "AI credits" in r["reply"]
+
+
+# "I know ..." about the job or the recruiter is a question for the model, not a CV edit.
+import pytest as _pytest  # noqa: E402
+
+from services import job_chat as _jc  # noqa: E402
+
+
+@_pytest.mark.parametrize(
+    "msg",
+    [
+        "i know they use Python, is that a plus for me",
+        "I know the hiring manager, how do i mention that",
+        "i know the recruiter, should i message them",
+        "i also have a job offer elsewhere, how do i compare the two",
+        "i know python well, is this a good fit for me",
+    ],
+)
+def test_i_know_questions_are_not_cv_edits(msg):
+    assert not _jc._looks_add_to_cv(msg)
+
+
+@_pytest.mark.parametrize(
+    "msg",
+    [
+        "i also know Docker",
+        "i know Go and Rust",
+        "i'm skilled in Figma",
+        "i also have a project called Weatherly",
+        "i also worked as a data analyst at Initech",
+        "add GraphQL as a skill",
+        "put this on my cv",
+        "add my role Support Engineer at Globex",
+    ],
+)
+def test_real_cv_additions_still_route(msg):
+    assert _jc._looks_add_to_cv(msg)
+
+
+def test_jd_wording_is_plain():
+    assert (
+        _jc.plain_cv_words("The JD lists Kubernetes.")
+        == "The job description lists Kubernetes."
+    )
+    assert (
+        _jc.plain_cv_words("JDs vary, tie it to JD themes")
+        == "job descriptions vary, tie it to job description themes"
+    )

@@ -35,12 +35,15 @@ import { fullDate, timeAgo } from "../utils/time";
 import { CREDITS_REFETCH, creditGate, fmtCredits, refreshCredits } from "../utils/credits";
 import { confirmListingOpen } from "../utils/listingCheck";
 import { askConfirm } from "../components/askConfirm";
-import { usePackReview } from "../components/PackReview";
+import { downloadLabel, usePackReview } from "../components/PackReview";
 import { GapsPrep } from "../components/GapsPrep";
 import { KeywordCoverage } from "../components/KeywordCoverage";
 import { BulletReview } from "../components/BulletReview";
 import type { AiModelCatalogEntry, Job, MasterCvProposal, UserPreferences } from "../types";
 import { APP_NAME } from "../config";
+import { PREFERENCES_KEY } from "../utils/queryKeys";
+import { downloadMessage } from "../utils/downloadMessage";
+import { plural } from "../utils/plural";
 
 type ChatAction =
   | "make_pack"
@@ -527,7 +530,7 @@ export function JobChatPage() {
     queryKey: ["jobs", "chat-rail"],
     queryFn: () => jobsApi.list({ limit: 20 }),
   });
-  const prefsQ = useQuery({ queryKey: ["preferences"], queryFn: userApi.getPreferences });
+  const prefsQ = useQuery({ queryKey: PREFERENCES_KEY, queryFn: userApi.getPreferences });
   const statusQ = useQuery({
     queryKey: ["crawl-status"],
     queryFn: crawlerApi.status,
@@ -716,8 +719,8 @@ export function JobChatPage() {
       } else {
         toast.success("CV downloaded");
       }
-    } catch {
-      toast.error("CV not ready yet - build the apply pack first");
+    } catch (err) {
+      toast.error(downloadMessage("CV", err), { duration: 8000 });
     }
   };
 
@@ -725,13 +728,14 @@ export function JobChatPage() {
     try {
       await jobsApi.downloadApplyPackCoverLetter(jobId);
       toast.success("Cover letter downloaded");
-    } catch {
-      toast.error("Cover letter not ready yet - build the apply pack first");
+    } catch (err) {
+      toast.error(downloadMessage("Cover letter", err), { duration: 8000 });
     }
   };
 
   const {
     gate: reviewFirst,
+    downloading,
     openReview,
     reviewModal,
   } = usePackReview(jobId, {
@@ -868,7 +872,7 @@ export function JobChatPage() {
     mutationFn: (patch: Partial<UserPreferences>) =>
       userApi.updatePreferences({ ...(prefs || {}), ...patch } as UserPreferences),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["preferences"] });
+      queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
       toast.success("Model updated");
     },
     onError: () => toast.error("Could not update model"),
@@ -1413,15 +1417,21 @@ export function JobChatPage() {
           <button
             type="button"
             className="btn btn-primary job-chat-pack-btn"
-            disabled={packBusy}
+            disabled={packBusy || downloading !== null}
             onClick={() => void (packReady ? reviewFirst("cv") : runPack(false, false))}
           >
-            {packBusy ? <Loader size={14} className="animate-spin" /> : <Sparkles size={14} />}
+            {packBusy || downloading ? (
+              <Loader size={14} className="animate-spin" />
+            ) : (
+              <Sparkles size={14} />
+            )}
             {packBusy
               ? "Writing your CV..."
-              : packReady
-                ? "Download my CV"
-                : "Make my CV and cover letter"}
+              : downloading
+                ? "Preparing PDF..."
+                : packReady
+                  ? "Download my CV"
+                  : "Make my CV and cover letter"}
           </button>
         )}
         {applyUrl ? (
@@ -1495,8 +1505,8 @@ export function JobChatPage() {
             <strong>Running low</strong>
             <span>
               {[
-                searchesLeft <= 1 ? `${searchesLeft} searches left` : null,
-                ratingsLeft <= 2 ? `${ratingsLeft} ratings left` : null,
+                searchesLeft <= 1 ? `${plural(searchesLeft, "search", "searches")} left` : null,
+                ratingsLeft <= 2 ? `${plural(ratingsLeft, "rating")} left` : null,
                 gate.nearLimit && tokensLeft != null ? `${fmtCredits(tokensLeft)} left` : null,
                 packsLeft <= 0 ? "Not enough credits for a tailored CV" : null,
               ]
@@ -1648,16 +1658,28 @@ export function JobChatPage() {
                 <button
                   type="button"
                   className="btn btn-primary"
+                  disabled={downloading !== null}
                   onClick={() => void reviewFirst("cv")}
                 >
-                  <FileText size={14} /> Download CV
+                  {downloading === "cv" ? (
+                    <Loader size={14} className="animate-spin" />
+                  ) : (
+                    <FileText size={14} />
+                  )}{" "}
+                  {downloadLabel(downloading, "cv", "Download CV")}
                 </button>
                 <button
                   type="button"
                   className="btn btn-primary"
+                  disabled={downloading !== null}
                   onClick={() => void reviewFirst("cover")}
                 >
-                  <Download size={14} /> Download cover
+                  {downloading === "cover" ? (
+                    <Loader size={14} className="animate-spin" />
+                  ) : (
+                    <Download size={14} />
+                  )}{" "}
+                  {downloadLabel(downloading, "cover", "Download cover")}
                 </button>
                 <button type="button" className="btn btn-secondary" onClick={openReview}>
                   Review lines
@@ -1805,18 +1827,20 @@ export function JobChatPage() {
                           <button
                             type="button"
                             className="chip chip-primary"
+                            disabled={downloading !== null}
                             onClick={() => void reviewFirst("cv")}
                           >
-                            Download CV
+                            {downloadLabel(downloading, "cv", "Download CV")}
                           </button>
                         )}
                         {m.actions.includes("download_cover") && (
                           <button
                             type="button"
                             className="chip chip-primary"
+                            disabled={downloading !== null}
                             onClick={() => void reviewFirst("cover")}
                           >
-                            Download cover
+                            {downloadLabel(downloading, "cover", "Download cover")}
                           </button>
                         )}
                         {m.actions.includes("copy_pack") && (

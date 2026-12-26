@@ -41,8 +41,6 @@ const COLUMNS: { status: JobStatus; label: string; color: string }[] = [
 
 type Column = (typeof COLUMNS)[number];
 
-const STALE_DAYS = 7;
-
 function daysSince(iso?: string | null) {
   if (!iso) return null;
   const t = new Date(iso).getTime();
@@ -550,7 +548,8 @@ export function KanbanPage() {
   const newCount = jobs.filter((j) => j.status === "NEW").length;
   const boardJobs = showNew ? jobs : jobs.filter((j) => j.status !== "NEW");
   const toFollowUp = jobs
-    .filter((j) => j.status === "APPLIED" && (daysSince(j.status_at) ?? 0) >= STALE_DAYS)
+    // The server decides (follow-up days are a setting): waiting on a reply, quiet too long.
+    .filter((j) => j.needs_followup && ["APPLIED", "INTERVIEWING", "FOLLOWUP"].includes(j.status))
     .sort((a, b) => (daysSince(b.status_at) ?? 0) - (daysSince(a.status_at) ?? 0));
 
   const [rerating, setRerating] = useState(false);

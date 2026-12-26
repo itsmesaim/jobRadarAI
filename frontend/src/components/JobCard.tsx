@@ -8,6 +8,7 @@ import { HideReasonModal, type HideReason } from "./HideReasonModal";
 import { jobsApi } from "../api/index";
 import type { Job, JobStatus, Props } from "../types";
 import { timeAgo } from "../utils/time";
+import { ageLabel } from "../utils/jobAge";
 import { closingBadge } from "../utils/closing";
 import { StillOpenButton } from "./StillOpenButton";
 import { safeHttpUrl, sourceLabel } from "../utils/jobLabels";
@@ -129,6 +130,9 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
   const closing = closingBadge(job.closes_at, job.listing_closed);
   const postedTime = timeAgo(job.posted_at_actual || job.crawled_at);
   const postedLabel = job.posted_at_actual ? "Posted" : "Pulled";
+  // "Posted 12 days ago" or "Added 12 days ago": the age the Old tag and Old jobs go by.
+  const ageText = ageLabel(job) || (postedTime ? `${postedLabel} ${postedTime}` : "");
+  const isOld = job.age_bucket === "aging" || job.age_bucket === "old";
   const timeTooltip = [
     job.posted_at_actual && `Posted: ${fullDate(job.posted_at_actual)}`,
     job.crawled_at && `Pulled by ${APP_NAME}: ${fullDate(job.crawled_at)}`,
@@ -209,9 +213,7 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
   );
 
   if (variant === "row") {
-    const where = [company, location, postedTime && `${postedLabel.toLowerCase()} ${postedTime}`]
-      .filter(Boolean)
-      .join(", ");
+    const where = [company, location, ageText.toLowerCase()].filter(Boolean).join(", ");
     const why = isUnrated ? "Not scored yet." : shortWhy(job.verdict);
     const saved = currentStatus === "SAVED";
     return (
@@ -311,7 +313,7 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
               >
                 {sourceLabel(job.source)}
               </span>
-              {postedTime && (
+              {ageText && (
                 <span
                   title={timeTooltip}
                   style={{
@@ -322,7 +324,34 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
                     gap: "var(--space-1)",
                   }}
                 >
-                  <Clock size={10} /> {postedLabel} {postedTime}
+                  <Clock size={10} /> {ageText}
+                </span>
+              )}
+              {isOld && (
+                <span
+                  className="job-old-tag"
+                  title="Nobody has touched this job and it has been listed a while"
+                  style={{
+                    fontSize: "var(--text-xs)",
+                    fontWeight: 600,
+                    color: "var(--text-muted)",
+                    border: "1px solid var(--border)",
+                    borderRadius: "var(--radius-sm)",
+                    padding: "0 var(--space-1)",
+                  }}
+                >
+                  Old
+                </span>
+              )}
+              {job.needs_followup && (
+                <span
+                  style={{
+                    fontSize: "var(--text-xs)",
+                    fontWeight: 600,
+                    color: "var(--warning, var(--text-muted))",
+                  }}
+                >
+                  No reply yet, follow up?
                 </span>
               )}
               {freshness === "today" && (

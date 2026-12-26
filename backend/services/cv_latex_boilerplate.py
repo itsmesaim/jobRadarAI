@@ -954,3 +954,86 @@ Rules for the external LLM:
 {body}
 ```
 """.strip()
+
+
+# ── cache warm-up ───────────────────────────────────────────────────────────
+# The PDF jail has no network, so every class, package and font file a template needs must
+# already be in the Tectonic cache. Tectonic fetches those lazily, so one real document per
+# template, with every shape and glyph a letter can use, is what fills the cache.
+_WARM_TEXT = "Zoë Müller, São Paulo, Łódź, Åsa, François, €120 £90 • AT&T 50% #1 a_b {x} $5 ~ ^ \\ “quoted” – dash"
+_WARM_SHAPES = (
+    "\n\\par\\textbf{Bold} \\textit{Italic} \\textbf{\\textit{Bold italic}} "
+    "{\\small small} {\\footnotesize footnote} {\\large large} {\\LARGE Large}\\par\n"
+    + _latex_escape(_WARM_TEXT)
+    + "\n"
+)
+
+
+def _warm_user(preset: str) -> dict:
+    return {
+        "name": "Zoë Müller",
+        "cv_template_preset": preset,
+        "cv": {
+            "structured": {
+                "name": "Zoë Müller",
+                "email": "zoe@example.com",
+                "phone": "+353 1 000 0000",
+                "location": "São Paulo",
+                "summary": _WARM_TEXT,
+                "skills": [{"category": "Languages", "items": ["Python", "C++"]}],
+                "experience": [
+                    {
+                        "title": "Engineer",
+                        "company": "AT&T Łódź",
+                        "start": "2020",
+                        "end": "Present",
+                        "bullets": [_WARM_TEXT],
+                    }
+                ],
+                "projects": [{"name": "Åsa's tool", "bullets": [_WARM_TEXT]}],
+                "education": [
+                    {
+                        "degree": "BSc",
+                        "institution": "Université François",
+                        "start": "2016",
+                        "end": "2020",
+                    }
+                ],
+            }
+        },
+    }
+
+
+def _with_shapes(tex: str) -> str:
+    return tex.replace("\\end{document}", _WARM_SHAPES + "\\end{document}")
+
+
+def warm_documents() -> list[tuple[str, str]]:
+    """(template name, finished TeX) for every built-in template, one each.
+
+    Used by scripts/warm_tex_cache.py at deploy and by the startup self-check, so a cold
+    cache turns Admin health red before a user's download fails."""
+    from types import SimpleNamespace
+
+    job = {"title": "Engineer", "company": "AT&T Łódź"}
+    letter = SimpleNamespace(
+        cover_letter=SimpleNamespace(
+            strongest_match=_WARM_TEXT,
+            concrete_example=_WARM_TEXT,
+            why_this_job=_WARM_TEXT,
+            close=_WARM_TEXT,
+        )
+    )
+    docs = [
+        ("CV_LATEX_SLATE", personalize_boilerplate(_warm_user("slate"))),
+        ("CV_LATEX_BOILERPLATE", personalize_boilerplate(_warm_user("classic"))),
+        (
+            "COVER_LETTER_LATEX_SLATE",
+            assemble_cover_letter_tex(_warm_user("slate"), job, letter),
+        ),
+        (
+            "COVER_LETTER_LATEX_BOILERPLATE",
+            assemble_cover_letter_tex(_warm_user("classic"), job, letter),
+        ),
+    ]
+    return [(name, _with_shapes(tex)) for name, tex in docs]

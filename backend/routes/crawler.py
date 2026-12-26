@@ -15,6 +15,8 @@ from config import settings
 from database import get_database
 from deps import get_current_user
 from services import search_cache
+from services.job_age import SAVED_STATUSES, WAITING_STATUSES, age_prefs
+from services.rating import rateable_jobs
 from services import source_errors as se
 from services.markets import search_locations
 from services.ats_boards_crawler import crawl_jobs_for_user_ats_boards
@@ -33,8 +35,6 @@ from services.limits import (
 )
 
 router = APIRouter(prefix="/crawler", tags=["crawler"])
-
-STALE_FOLLOWUP_STATUSES = ["APPLIED", "HALF_APPLIED", "SAVED"]
 
 
 async def get_apply_soon_count(db, user_id: str, since: datetime | None = None) -> int:
@@ -63,35 +63,47 @@ async def get_apply_soon_count(db, user_id: str, since: datetime | None = None) 
     return sum(1 for d in docs if is_open(d, user_id))
 
 
-def _stale_followup_query(user_id: str, stale_cutoff: datetime) -> dict:
-    hidden_key = f"hidden_{user_id}"
+def _stale_followup_query(user_id: str, prefs: dict, now: datetime) -> dict:
+    """Waiting on a reply (applied, interviewing, follow up) after prefs["followup"] days,
+    saved / half applied after prefs["saved"] days, counted from the last status change
+    (date added for status changes that predate status_at)."""
     status_key = f"status_{user_id}"
     status_at_key = f"status_at_{user_id}"
+
+    def group(statuses, days):
+        cutoff = now - timedelta(days=days)
+        return {
+            status_key: {"$in": list(statuses)},
+            "$or": [
+                {status_at_key: {"$lte": cutoff}},
+                {status_at_key: {"$exists": False}, "crawled_at": {"$lte": cutoff}},
+            ],
+        }
+
     return {
         "crawled_by": user_id,
-        hidden_key: {"$ne": True},
-        status_key: {"$in": STALE_FOLLOWUP_STATUSES},
+        f"hidden_{user_id}": {"$ne": True},
         "$or": [
-            {status_at_key: {"$lte": stale_cutoff}},
-            {
-                status_at_key: {"$exists": False},
-                "crawled_at": {"$lte": stale_cutoff},
-            },
+            group(WAITING_STATUSES, prefs["followup"]),
+            group(SAVED_STATUSES, prefs["saved"]),
         ],
     }
 
 
-async def get_stale_followup_count(db, user_id: str) -> int:
-    """Jobs sitting in Applied/Half-applied/Saved for too long with no status
-    change, see the comment on stale_cutoff below for the crawled_at fallback."""
-    stale_cutoff = datetime.now(timezone.utc) - timedelta(
-        days=settings.stale_followup_days
+async def get_stale_followup_count(db, user_id: str, prefs: dict | None = None) -> int:
+    """Jobs with no status change for too long, see _stale_followup_query."""
+    prefs = prefs or age_prefs(None)
+    return await db.jobs.count_documents(
+        _stale_followup_query(user_id, prefs, datetime.now(timezone.utc))
     )
-    return await db.jobs.count_documents(_stale_followup_query(user_id, stale_cutoff))
 
 
 async def get_stale_followup_jobs(
-    db, user_id: str, limit: int = 5, last_seen: datetime | None = None
+    db,
+    user_id: str,
+    limit: int = 5,
+    last_seen: datetime | None = None,
+    prefs: dict | None = None,
 ) -> list[dict]:
     """Same jobs as get_stale_followup_count, but named, title/company/days
     stale, for the notification bell, which needs specifics rather than a
@@ -99,12 +111,12 @@ async def get_stale_followup_jobs(
     Each job also gets `newly_stale`: whether it crossed the stale threshold
     after `last_seen`, used by the bell to only badge genuinely new items
     while still listing every currently-stale job."""
+    prefs = prefs or age_prefs(None)
     now = datetime.now(timezone.utc)
-    stale_cutoff = now - timedelta(days=settings.stale_followup_days)
     status_key = f"status_{user_id}"
     status_at_key = f"status_at_{user_id}"
     cursor = db.jobs.find(
-        _stale_followup_query(user_id, stale_cutoff),
+        _stale_followup_query(user_id, prefs, now),
         {"title": 1, "company": 1, status_key: 1, status_at_key: 1, "crawled_at": 1},
     ).limit(limit)
     jobs = []
@@ -113,7 +125,12 @@ async def get_stale_followup_jobs(
         if last_update.tzinfo is None:
             last_update = last_update.replace(tzinfo=timezone.utc)
         days_stale = (now - last_update).days
-        stale_since = last_update + timedelta(days=settings.stale_followup_days)
+        limit_days = (
+            prefs["followup"]
+            if job.get(status_key) in WAITING_STATUSES
+            else prefs["saved"]
+        )
+        stale_since = last_update + timedelta(days=limit_days)
         jobs.append(
             {
                 "id": str(job["_id"]),
@@ -185,7 +202,9 @@ async def manual_search(user=Depends(get_current_user)):
             + result_ats["stored"]
             + result_js["stored"]
         )
-        await se.record_crawl_status(user_id, summary["all_errors"], stored_now)
+        await se.record_crawl_status(
+            user_id, summary["all_errors"], stored_now, summary["partial"]
+        )
         await se.alert_admin(summary["all_errors"])
         if summary["all_failed"]:
             await refund_search(user_id)
@@ -214,6 +233,8 @@ async def manual_search(user=Depends(get_current_user)):
         + result_ats["skipped"]
         + result_js["skipped"],
         "ats_boards": result_ats.get("boards", 0),
+        # New jobs that were already old on arrival: stored, shown under Old jobs.
+        "new_old": result_ats.get("new_old", 0),
     }
 
     await db.users.update_one(
@@ -270,11 +291,9 @@ async def crawl_status(user=Depends(get_current_user)):
     strong_matches_count = await db.jobs.count_documents(
         {**base_filter, rating_key: {"$gte": 7}, **active_status}
     )
-    unrated_count = await db.jobs.count_documents(
-        {
-            **base_filter,
-            f"ratings.{user_id}": {"$exists": False},
-        }
+    # The same set "Score the rest" would rate, so the count and the price match it.
+    unrated_count = len(
+        await rateable_jobs(db, user, projection={"posted_at": 1, "crawled_at": 1})
     )
     active_count = await db.jobs.count_documents({**base_filter, **active_status})
 
@@ -283,7 +302,7 @@ async def crawl_status(user=Depends(get_current_user)):
     # forward (added when this feature shipped), for older status changes
     # that predate it, fall back to crawled_at as a best-effort proxy so
     # existing pipeline jobs aren't silently excluded forever.
-    stale_followup_count = await get_stale_followup_count(db, user_id)
+    stale_followup_count = await get_stale_followup_count(db, user_id, age_prefs(user))
 
     usage = await get_user_usage(user_id)
     is_full = (
@@ -310,6 +329,9 @@ async def crawl_status(user=Depends(get_current_user)):
         "crawl_in_progress": task_running(crawl_doc, "crawl", CRAWL_STALE_SECONDS),
         "last_crawl_errors": se.visible(last_errors),
         "last_crawl_message": se.describe(last_errors),
+        "last_crawl_partial": bool(
+            (crawl_doc.get("crawl_status") or {}).get("partial")
+        ),
         "searches_used": usage.get("searches_used", 0),
         "search_limit": 9999 if is_full else usage.get("search_limit", 0),
         "ratings_used": usage.get("ratings_used", 0),
@@ -351,5 +373,5 @@ async def crawl_status(user=Depends(get_current_user)):
         "auto_score_top_n": settings.auto_score_top_n,
         "active_count": active_count,
         "stale_followup_count": stale_followup_count,
-        "stale_followup_days": settings.stale_followup_days,
+        "stale_followup_days": age_prefs(user)["followup"],
     }

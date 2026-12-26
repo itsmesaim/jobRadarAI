@@ -292,10 +292,31 @@ def _is_relevant_job(
     if key_skills:
         matches = sum(1 for sk in key_skills if _mentions(sk, text))
         role = user.get("primary_role", "").lower()
-        if matches == 0 and (not role or not _mentions(role.split()[0], text)):
+        if matches == 0 and (not role or not _role_mentioned(role, text)):
             return False
 
     return True
+
+
+# Words that say nothing about the kind of job ("full" is in "full-time").
+_GENERIC_ROLE_WORDS = {
+    "full", "time", "part", "senior", "junior", "lead", "staff", "principal",
+    "stack", "remote", "associate",
+}  # fmt: skip
+
+
+def _role_mentioned(role: str, text: str) -> bool:
+    """The whole role phrase, else its first distinctive word ("developer" for "Full
+    Stack Developer"). Never "full": that matched every "full-time" posting."""
+    role = (role or "").strip().lower()
+    if not role:
+        return False
+    if _mentions(role, text):
+        return True
+    for word in re.findall(r"[a-z0-9+#.]+", role):
+        if len(word) >= 4 and word not in _GENERIC_ROLE_WORDS:
+            return _mentions(word, text)
+    return False
 
 
 async def _fetch_full_text(client: httpx.AsyncClient, url: str) -> str:

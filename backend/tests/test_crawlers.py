@@ -398,7 +398,9 @@ async def test_ats_crawl_respects_cap_and_board_errors(mongo_db, ats_user, monke
 
     async def fake_gh(client, slug):
         return [
-            _listing(f"Python Dev {i}", f"https://boards.greenhouse.io/acme/jobs/{i}")
+            _listing(
+                f"Backend Developer {i}", f"https://boards.greenhouse.io/acme/jobs/{i}"
+            )
             for i in range(5)
         ]
 

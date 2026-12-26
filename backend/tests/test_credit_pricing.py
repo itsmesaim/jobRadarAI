@@ -910,3 +910,29 @@ async def test_a_pack_costs_tens_of_credits_not_hundreds(
     )
     est = await ai_credits.estimate_credits("pack", "openai", "m-test")
     assert est["credits"] <= most, est
+
+
+@pytest.mark.anyio
+async def test_chat_estimate_counts_the_fact_check_only_on_big_models(monkeypatch):
+    async def snap(provider, model):
+        return {
+            "priced": True,
+            "input_per_m": 5000.0,
+            "output_per_m": 5000.0,
+            "cached_input_per_m": None,
+        }
+
+    async def cs():
+        return {"margin_pct": 0, "credit_value_usd": 0.01}
+
+    monkeypatch.setattr(ai_credits, "price_snapshot", snap)
+    monkeypatch.setattr(ai_credits, "get_credit_settings", cs)
+    big = await ai_credits.estimate_credits("chat", "openai", "gpt-5.4")
+    small = await ai_credits.estimate_credits("chat", "openai", "gpt-5.4-nano")
+    assert big["credits"] > small["credits"]  # reply + fact check vs reply only
+    assert (
+        small["credits"]
+        == (await ai_credits.estimate_credits("chat", "openai", "gpt-5.4-mini"))[
+            "credits"
+        ]
+    )

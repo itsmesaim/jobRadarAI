@@ -141,7 +141,8 @@ async def test_easy_question_or_disabled_never_escalates(mongo_db, models):
     await chat_routing.save_config(enabled=False, strong=ANY_PROVIDER)
     fake.responses = [ChatReply(reply="ok", answers=[]), _verdict(True)]
     await _ask(HARD)
-    assert "gpt-big" not in asked
+    # Replies stay on the normal model. The reply fact check may use the strong one.
+    assert asked[0] is None and asked[-1] is None
     assert await mongo_db.ai_events.count_documents({"kind": "chat_escalated"}) == 0
 
 

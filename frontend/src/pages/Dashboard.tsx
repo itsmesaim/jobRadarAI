@@ -28,9 +28,10 @@ import {
 import { jobsApi, crawlerApi, cvApi, userApi } from "../api/index";
 import { useAuthStore } from "../hooks/useStores";
 import { getMissingProfileFields } from "../utils/profileCompleteness";
+import { PREFERENCES_KEY } from "../utils/queryKeys";
 
 type ScoreFilterId = "6plus" | "7plus" | "8plus" | "below6" | "unrated" | "all";
-type ViewMode = "active" | "all";
+type ViewMode = "active" | "all" | "old";
 
 const SCORE_FILTER_OPTS: {
   id: ScoreFilterId;
@@ -355,6 +356,8 @@ export function Dashboard() {
 
   // exclude_terminal = active view + no specific status selected
   const excludeTerminal = viewMode === "active" && !statusFilter;
+  // Active hides Old jobs, Everything shows them too, Old jobs shows only them.
+  const ageParam = viewMode === "old" ? "old" : viewMode === "all" ? "all" : "active";
 
   const hasActiveFilters =
     scoreFilter !== "all" ||
@@ -397,6 +400,7 @@ export function Dashboard() {
         exclude_terminal: excludeTerminal,
         job_id: jobIdFilter,
         sort: sortBy,
+        age: ageParam,
       }),
     refetchInterval: 30000,
   });
@@ -413,7 +417,10 @@ export function Dashboard() {
         const got = res.stored > 0 ? `${res.stored} new jobs added. ` : "";
         toast(`${got}${res.warning}`, { duration: 7000 });
       } else {
-        toast.success(`Found ${res.found} jobs, ${res.stored} new`);
+        toast.success(
+          `Found ${res.found} jobs, ${res.stored} new` +
+            (res.new_old > 0 ? ` (${res.new_old} already old, see Old jobs)` : ""),
+        );
       }
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
       queryClient.invalidateQueries({ queryKey: ["kanban"] });
@@ -508,7 +515,7 @@ export function Dashboard() {
 
   // 404 (no CV uploaded yet) is a valid, expected state here, don't retry it.
   const cvQ = useQuery({ queryKey: ["cv"], queryFn: cvApi.get, retry: false });
-  const prefsQ = useQuery({ queryKey: ["preferences"], queryFn: userApi.getPreferences });
+  const prefsQ = useQuery({ queryKey: PREFERENCES_KEY, queryFn: userApi.getPreferences });
   const prefs = prefsQ.data;
 
   const missingProfileFields = getMissingProfileFields(cvQ.data, prefs);
@@ -765,7 +772,8 @@ export function Dashboard() {
       {statusQ.data?.last_crawl_message && !isCrawling && (
         <p className="dn-source-note" role="status">
           <AlertTriangle size={16} aria-hidden="true" />
-          Your last search had a problem. {statusQ.data.last_crawl_message}
+          {statusQ.data.last_crawl_partial ? "" : "Your last search had a problem. "}
+          {statusQ.data.last_crawl_message}
         </p>
       )}
 
@@ -988,6 +996,33 @@ export function Dashboard() {
               >
                 Everything
               </button>
+              <button
+                type="button"
+                className={viewMode === "old" ? "on" : ""}
+                onClick={() => {
+                  setViewMode("old");
+                  setStatusFilter(undefined);
+                  setJobIdFilter(undefined);
+                  setPage(1);
+                  void jobsApi.markOldSeen().then(() => {
+                    queryClient.invalidateQueries({ queryKey: ["jobs"] });
+                  });
+                }}
+              >
+                Old jobs
+                {(data?.old_new ?? 0) > 0 && viewMode !== "old" ? (
+                  <span
+                    style={{
+                      marginLeft: "var(--space-1)",
+                      fontSize: "var(--text-xs)",
+                      fontWeight: 600,
+                      color: "var(--accent, var(--text))",
+                    }}
+                  >
+                    {data?.old_new} new
+                  </span>
+                ) : null}
+              </button>
             </div>
             {hasActiveFilters && (
               <button type="button" onClick={clearAllFilters} className="dn-fclear">
@@ -1015,9 +1050,9 @@ export function Dashboard() {
           <p className="dash-empty-text">
             {hasActiveFilters
               ? viewMode === "active"
-                ? "Try switching to All to include applied and rejected roles, or clear filters."
+                ? "Try switching to Everything to include applied, rejected and old roles, or clear filters."
                 : "Broaden the score range or clear filters to see more roles."
-              : "Search once and we will find jobs on Indeed and Jooble that match your CV, then score each one."}
+              : "Search once and we will find jobs on Indeed, Jooble, Google for Jobs and your company boards that match your CV, then score each one."}
           </p>
           {!hasActiveFilters ? (
             <button

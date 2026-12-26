@@ -278,6 +278,9 @@ SEEDS: dict[str, dict] = {
     "rating": {"calls": 1, "prompt": 4053, "completion": 418},
     "chat": {"calls": 1, "prompt": 2441, "completion": 324},
 }
+# The fact check that follows a chat reply on models big enough to judge it (see is_small_model).
+# Measured 2026-12-26 on DeepSeek flash with scripts evals/chat_eval.py: prompt 2044, completion 61.
+CHAT_CHECK_SEED = {"prompt": 2044, "completion": 61}
 
 
 async def estimate_credits(
@@ -296,6 +299,15 @@ async def estimate_credits(
         cs["credit_value_usd"],
     )
     est = per_call * n
+    from services.ai_models import is_small_model  # here: ai_models imports this module
+
+    if operation == "chat" and not is_small_model(model):
+        # one more call, and every call costs at least one credit
+        est += credits_for(
+            cost_usd(snap, CHAT_CHECK_SEED["prompt"], CHAT_CHECK_SEED["completion"]),
+            cs["margin_pct"],
+            cs["credit_value_usd"],
+        )
     return {
         "credits": est,
         "cap": est * settings.credit_cap_multiple,

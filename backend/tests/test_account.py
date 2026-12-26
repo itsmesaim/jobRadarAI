@@ -261,3 +261,20 @@ async def test_suspended_user_blocked(client):
 @pytest.mark.parametrize("header", [{}, {"Authorization": "Bearer junk"}])
 async def test_missing_or_bad_token(client, header):
     assert (await client.get("/auth/me", headers=header)).status_code in (401, 403)
+
+
+# ── data summary copy ───────────────────────────────────────────────────────
+
+
+@pytest.mark.anyio
+async def test_data_summary_has_production_copy(client):
+    headers = await _register(client)
+    r = await client.get("/users/data-summary", headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    text = body["roast"] + body["legal_note"]
+    for bad in ("Pok", "not Google", "proper Privacy Policy", "not legal advice"):
+        assert bad not in text
+    assert "/privacy" in body["legal_note"] and "/terms" in body["legal_note"]
+    services = " ".join(body["third_party_services"])
+    assert "JSearch" in services and "career boards" in services

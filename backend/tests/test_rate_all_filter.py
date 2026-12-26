@@ -139,7 +139,6 @@ async def test_rate_all_with_top_n_scores_only_the_best_and_leaves_the_rest_unsc
     monkeypatch.setattr(rating_mod, "check_and_increment_rating", ok_inc)
     monkeypatch.setattr(rating_mod, "get_remaining_ratings", rem)
     monkeypatch.setattr(rating_mod, "EMBEDDING_SIMILARITY_CUTOFF", -2.0)
-    monkeypatch.setattr(rating_mod, "is_stale", lambda j: False)
 
     user = await mongo_db.users.find_one({"_id": uid})
     out = await rating_mod.rate_all_jobs_for_user(user, top_n=3)

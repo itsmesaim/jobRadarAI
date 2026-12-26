@@ -41,6 +41,7 @@ from services.cv_latex_boilerplate import LINK_KEYS, clean_link, cv_links, links
 from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_of
 from services.text_cleanup import clean_candidate_text
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
+from services.job_age import age_prefs
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/users", tags=["users"])
@@ -60,6 +61,11 @@ class UserPreferences(BaseModel):
     experience_level: (
         Literal["intern", "graduate", "junior", "mid", "senior"] | None
     ) = None
+    # Job ageing, in days. None = leave what is saved.
+    job_tag_days: int | None = Field(None, ge=1, le=365)
+    job_old_days: int | None = Field(None, ge=1, le=365)
+    followup_days: int | None = Field(None, ge=1, le=365)
+    saved_followup_days: int | None = Field(None, ge=1, le=365)
     link_linkedin: str | None = Field(None, max_length=300)
     link_github: str | None = Field(None, max_length=300)
     link_website: str | None = Field(None, max_length=300)
@@ -238,6 +244,17 @@ async def update_preferences(
     for key in ("markets", "switching_from", "switching_to", "experience_level"):
         if prefs[key] is not None:
             updates[key] = prefs[key]
+    age_keys = ("job_tag_days", "job_old_days", "followup_days", "saved_followup_days")
+    for key in age_keys:
+        if prefs[key] is not None:
+            updates[key] = prefs[key]
+    if any(prefs[k] is not None for k in age_keys):
+        merged = age_prefs({**user, **updates})
+        if merged["tag"] >= merged["old"]:
+            raise HTTPException(
+                status_code=422,
+                detail="Tag jobs as old before you move them to Old jobs: the first number must be smaller.",
+            )
     # Store only what differs from the CV, so untouched links follow new uploads.
     sent = {k: prefs[f"link_{k}"] for k in LINK_KEYS if prefs[f"link_{k}"] is not None}
     if sent:
@@ -343,6 +360,10 @@ async def get_preferences(user=Depends(get_current_user)):
         "switching_to": user.get("switching_to", ""),
         "primary_role": user.get("primary_role", ""),
         "secondary_roles": user.get("secondary_roles", []),
+        "job_tag_days": age_prefs(user)["tag"],
+        "job_old_days": age_prefs(user)["old"],
+        "followup_days": age_prefs(user)["followup"],
+        "saved_followup_days": age_prefs(user)["saved"],
         "use_salary_in_rating": bool(user.get("use_salary_in_rating", False)),
         "key_skills": user.get("key_skills", []),
         "experience_level": user.get("experience_level", "mid"),
@@ -823,7 +844,7 @@ async def get_notifications(user=Depends(get_current_user)):
     # can suppress unconditionally: no dismissed job stays in this list
     # unless it went stale again.
     stale_jobs = await get_stale_followup_jobs(
-        db, user_id, limit=5, last_seen=last_seen
+        db, user_id, limit=5, last_seen=last_seen, prefs=age_prefs(user)
     )
     for job in stale_jobs:
         key = f"stale_followup:{job['id']}"
@@ -1009,17 +1030,13 @@ async def get_data_summary(user=Depends(get_current_user)):
         }
 
     return {
-        "roast": (
-            "We're not Google. We're also not your lawyer. But we ARE keeping your CV, "
-            "job prefs, and every listing you've crawled in a database like it's a "
-            "Pokémon card collection. Here's the inventory."
-        ),
+        "roast": "Here is what we store about you.",
         "legal_note": (
-            f"{settings.app_name} is a personal job-search tool. Listings come from third-party APIs "
-            "(Jooble, Indeed/JobsAPI, etc.), each has its own terms. Your CV and "
-            "preferences may be sent to an AI provider for job matching. This is not "
-            "legal advice; for a public product you'd want a proper Privacy Policy. "
-            "You can download or delete your data below anytime."
+            f"{settings.app_name} is a job-search tool. Job listings come from "
+            "third-party sources, each with its own terms. Your CV and preferences "
+            "may be sent to an AI provider to score jobs and write your CV. Read our "
+            "Privacy Policy (/privacy) and Terms (/terms). You can download or "
+            "delete your data below at any time."
         ),
         "account": {
             "name": user.get("name"),
@@ -1046,8 +1063,9 @@ async def get_data_summary(user=Depends(get_current_user)):
             "ratings_used": usage.get("ratings_used", 0),
         },
         "third_party_services": [
-            "Jooble API, job listings",
-            "JobsAPI (Indeed), job listings",
+            "JSearch, job listings",
+            "Jooble and JobsAPI (Indeed), job listings",
+            "Company career boards (Greenhouse, Lever, Ashby), job listings",
             "AI/LLM provider, CV + job description matching",
             "MongoDB, data storage",
         ],

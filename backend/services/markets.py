@@ -206,3 +206,53 @@ def salary_text(market: dict | None) -> str:
         f"{market['salary_amount']} {market['salary_currency']} "
         f"per {market['salary_period']}"
     )
+
+
+_US_STATES = {
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut",
+    "delaware", "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa",
+    "kansas", "kentucky", "louisiana", "maine", "maryland", "massachusetts", "michigan",
+    "minnesota", "mississippi", "missouri", "montana", "nebraska", "nevada",
+    "new hampshire", "new jersey", "new mexico", "new york", "north carolina",
+    "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island",
+    "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont",
+    "virginia", "washington", "west virginia", "wisconsin", "wyoming",
+}  # fmt: skip
+_US_CODES = {
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN",
+    "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV",
+    "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN",
+    "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC",
+}  # fmt: skip
+_OTHER_COUNTRIES = {
+    "united states": ["united states", "usa", "us"],
+    "australia": ["australia"],
+    "canada": ["canada"],
+    "germany": ["germany"],
+    "france": ["france"],
+    "spain": ["spain"],
+    "netherlands": ["netherlands"],
+    "india": ["india"],
+    "united kingdom": ["united kingdom", "uk", "england", "scotland", "wales"],
+    "ireland": ["ireland", "ie"],
+}  # fmt: skip
+
+
+def names_other_country(location: str, card: dict) -> bool:
+    """True when the location text names a country or US state that is not the card's.
+
+    "Dublin, Ohio" and "Dublin, OH, United States" both contain "Dublin", which a
+    Dublin, Ireland card matches by city name alone. A named state or country that
+    belongs somewhere else settles it. Used by the company-board gate only."""
+    want = _canon(card.get("country") or "")
+    named: set[str] = set()
+    if any(_has(location, st) for st in _US_STATES):
+        named.add("united states")
+    for part in re.split(r"[,/|]", location):
+        if part.strip() in _US_CODES:  # "OH", "CA": only as its own comma part
+            named.add("united states")
+    for country, words in _OTHER_COUNTRIES.items():
+        if any(_has(location, w) for w in words):
+            named.add(country)
+    named.discard("ireland") if want == "ireland" else None
+    return bool(named) and want not in named

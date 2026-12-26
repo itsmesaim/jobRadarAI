@@ -85,15 +85,22 @@ function Row({ item, busy, onAct }: { item: PackReviewItem; busy: boolean; onAct
   );
 }
 
+/** The button text: "Preparing PDF..." on the one being made, the usual text otherwise. */
+export function downloadLabel(downloading: Kind | null, kind: Kind, idle: string) {
+  return downloading === kind ? "Preparing PDF..." : idle;
+}
+
 export function PackReviewView({
   data,
   busy,
+  downloading = null,
   onAct,
   onDownload,
   onClose,
 }: {
   data: PackReviewData;
   busy: boolean;
+  downloading?: Kind | null;
   onAct: Act;
   onDownload: (kind: Kind) => void;
   onClose: () => void;
@@ -150,18 +157,18 @@ export function PackReviewView({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy}
+          disabled={busy || downloading !== null}
           onClick={() => onDownload("cv")}
         >
-          {`Download CV${anyway}`}
+          {downloadLabel(downloading, "cv", `Download CV${anyway}`)}
         </button>
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy}
+          disabled={busy || downloading !== null}
           onClick={() => onDownload("cover")}
         >
-          {`Download cover letter${anyway}`}
+          {downloadLabel(downloading, "cover", `Download cover letter${anyway}`)}
         </button>
         <button type="button" className="btn btn-secondary" onClick={onClose}>
           Close
@@ -174,10 +181,12 @@ export function PackReviewView({
 function PackReview({
   jobId,
   download,
+  downloading,
   onClose,
 }: {
   jobId: string;
-  download: Record<Kind, () => unknown>;
+  download: (kind: Kind) => unknown;
+  downloading: Kind | null;
   onClose: () => void;
 }) {
   const [data, setData] = useState<PackReviewData | null>(null);
@@ -216,8 +225,9 @@ function PackReview({
         <PackReviewView
           data={data}
           busy={busy}
+          downloading={downloading}
           onAct={act}
-          onDownload={(kind) => void download[kind]()}
+          onDownload={(kind) => void download(kind)}
           onClose={onClose}
         />
       )}
@@ -225,20 +235,44 @@ function PackReview({
   );
 }
 
-/** Downloads go through `gate`: with lines still to review, the review opens instead. */
+/** Downloads go through `gate`: with lines still to review, the review opens instead.
+ *  `downloading` is set from the click until the file is saved or fails, so a second click
+ *  cannot start a second PDF. */
 export function usePackReview(jobId: string, download: Record<Kind, () => unknown>) {
   const [open, setOpen] = useState(false);
+  const [downloading, setDownloading] = useState<Kind | null>(null);
+  const run = async (kind: Kind) => {
+    if (downloading) return;
+    setDownloading(kind);
+    try {
+      await download[kind]();
+    } finally {
+      setDownloading(null);
+    }
+  };
   const gate = async (kind: Kind) => {
-    // If the check itself fails, the download reports the problem.
-    const review = await jobsApi.getPackReview(jobId).catch(() => null);
-    if (review?.pending) setOpen(true);
-    else await download[kind]();
+    if (downloading) return;
+    setDownloading(kind);
+    try {
+      // If the check itself fails, the download reports the problem.
+      const review = await jobsApi.getPackReview(jobId).catch(() => null);
+      if (review?.pending) setOpen(true);
+      else await download[kind]();
+    } finally {
+      setDownloading(null);
+    }
   };
   return {
     gate,
+    downloading,
     openReview: () => setOpen(true),
     reviewModal: open ? (
-      <PackReview jobId={jobId} download={download} onClose={() => setOpen(false)} />
+      <PackReview
+        jobId={jobId}
+        download={run}
+        downloading={downloading}
+        onClose={() => setOpen(false)}
+      />
     ) : null,
   };
 }

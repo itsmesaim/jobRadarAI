@@ -10,6 +10,9 @@ run one throwaway compile after install to warm the cache ahead of the
 first real user request, see deploy notes.
 """
 
+import asyncio
+import hashlib
+import json
 import logging
 import os
 import resource
@@ -17,6 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import fitz  # PyMuPDF, already a dependency, see services/cv_parser.py
@@ -61,6 +65,63 @@ class PdfBusyError(PdfCompileError):
 # At most this many LaTeX compiles at once, across apply packs, CV preview and PDF export.
 # The rest wait up to latex_queue_wait_s, then get PdfBusyError (HTTP 503, no charge).
 _SLOTS = threading.BoundedSemaphore(max(1, settings.latex_max_concurrent))
+
+
+# Compiles started by the PDF routes run on their own threads, as many as there are slots.
+# The rest wait in this pool's queue, not in a thread of the shared default pool that DNS
+# checks and admin tasks use, so a pile of downloads cannot starve them.
+_POOL = ThreadPoolExecutor(
+    max_workers=max(1, settings.latex_max_concurrent), thread_name_prefix="pdf"
+)
+_INFLIGHT: dict[tuple, "asyncio.Future"] = {}
+# Longest a caller waits for a compile that has not started or finished: queue + compile.
+_WAIT_S = settings.latex_queue_wait_s + 90
+
+
+def pdf_key(kind: str, user: dict, job_id: str, parsed) -> tuple:
+    """Same key only when the PDF would come out the same: same user, job, kind, pack
+    content and CV/template settings. A changed pack or CV never reuses an older compile.
+    """
+    content = (
+        parsed.model_dump(mode="json") if hasattr(parsed, "model_dump") else parsed
+    )
+    mine = {
+        k: user.get(k)
+        for k in (
+            "name",
+            "cv",
+            "cv_template_preset",
+            "cv_sections",
+            "cv_latex_template",
+        )
+    }
+    digest = hashlib.sha256(
+        json.dumps([content, mine], sort_keys=True, default=str).encode()
+    ).hexdigest()
+    return (kind, str(user.get("_id")), str(job_id), digest)
+
+
+async def compile_once(key: tuple, work):
+    """Run `work` (a blocking compile) on the PDF pool. Requests with the same key that
+    arrive while it runs wait for that one result instead of starting their own compile.
+    A failure goes to every waiter; the next request after that compiles again."""
+    loop = asyncio.get_running_loop()
+    fut = _INFLIGHT.get(key)
+    if fut is None:
+        fut = asyncio.ensure_future(loop.run_in_executor(_POOL, work))
+        _INFLIGHT[key] = fut
+
+        def _done(f):
+            _INFLIGHT.pop(key, None)
+            if not f.cancelled():
+                f.exception()  # mark retrieved, even if every waiter gave up
+
+        fut.add_done_callback(_done)
+    try:
+        # shield: one waiter hanging up must not cancel the compile the others wait on
+        return await asyncio.wait_for(asyncio.shield(fut), _WAIT_S)
+    except asyncio.TimeoutError:
+        raise PdfBusyError()
 
 
 def _sandbox_command(work: Path) -> list[str]:
@@ -181,9 +242,15 @@ def _compile(tex: str, timeout_s: int) -> tuple[bytes, int]:
 
 
 def sandbox_selfcheck() -> dict:
-    """{ok, error}: a trivial compile through the real jail. Used at startup and by Admin."""
-    try:
-        _compile("\\documentclass{article}\\begin{document}ok\\end{document}", 60)
-        return {"ok": True, "error": ""}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)[:300]}
+    """{ok, error}: one real document per built-in template, through the real jail.
+
+    Used at startup and by Admin. A bare "article" compile passed while every 11pt cover
+    letter failed (size11.clo was never cached), so this compiles the letters too."""
+    from services.cv_latex_boilerplate import warm_documents
+
+    for name, tex in warm_documents():
+        try:
+            _compile(tex, 60)
+        except Exception as exc:
+            return {"ok": False, "error": f"{name}: {str(exc)[:260]}"}
+    return {"ok": True, "error": ""}

@@ -50,9 +50,11 @@ class Counter:
 
     def __init__(self, seconds=0.3):
         self.seconds, self.now, self.peak, self.lock = seconds, 0, 0, threading.Lock()
+        self.calls = 0
 
     def __call__(self, tex, timeout_s=60):
         with self.lock:
+            self.calls += 1
             self.now += 1
             self.peak = max(self.peak, self.now)
         time.sleep(self.seconds)
@@ -155,6 +157,118 @@ async def test_clicking_download_cv_six_times_gives_six_good_pdfs_and_respects_t
         for r in rs
     )
     assert c.peak <= 3
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["cv", "cover-letter"])
+async def test_six_identical_requests_compile_once(app_client, monkeypatch, kind):
+    c = Counter(0.4)
+    monkeypatch.setattr(pdf_compile, "_compile", c)
+    monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
+    rs = await asyncio.gather(
+        *[app_client.get(f"/jobs/abc/apply-pack/{kind}.pdf") for _ in range(6)]
+    )
+    assert [r.status_code for r in rs] == [200] * 6
+    assert c.calls == 1
+    await app_client.get(f"/jobs/abc/apply-pack/{kind}.pdf")  # next click builds again
+    assert c.calls == 2
+
+
+@pytest.mark.anyio
+async def test_different_jobs_still_compile_separately(app_client, monkeypatch):
+    c = Counter(0.2)
+    monkeypatch.setattr(pdf_compile, "_compile", c)
+    monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
+    rs = await asyncio.gather(
+        app_client.get("/jobs/a/apply-pack/cv.pdf"),
+        app_client.get("/jobs/b/apply-pack/cv.pdf"),
+        app_client.get("/jobs/a/apply-pack/cover-letter.pdf"),
+    )
+    assert [r.status_code for r in rs] == [200] * 3 and c.calls == 3
+
+
+@pytest.mark.anyio
+async def test_failure_is_shared_then_retried(app_client, monkeypatch):
+    calls = []
+
+    def flaky(tex, timeout_s=60):
+        calls.append(1)
+        time.sleep(0.2)
+        if len(calls) == 1:
+            raise pdf_compile.PdfCompileError("boom")
+        return REAL_PDF, 1
+
+    monkeypatch.setattr(pdf_compile, "_compile", flaky)
+    monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
+    rs = await asyncio.gather(
+        *[app_client.get("/jobs/abc/apply-pack/cover-letter.pdf") for _ in range(3)]
+    )
+    assert [r.status_code for r in rs] == [500] * 3 and len(calls) == 1
+    again = await app_client.get("/jobs/abc/apply-pack/cover-letter.pdf")
+    assert again.status_code == 200 and len(calls) == 2
+
+
+@pytest.mark.anyio
+async def test_a_changed_pack_never_gets_the_old_pdf(monkeypatch):
+    c = Counter(0.2)
+    monkeypatch.setattr(pdf_compile, "_compile", c)
+    monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
+    user, content = _user()
+    other = content.model_copy(update={"tailored_summary": "A different summary."})
+    k1 = pdf_compile.pdf_key("cv", user, "abc", content)
+    k2 = pdf_compile.pdf_key("cv", user, "abc", other)
+    assert k1 != k2 and k1 == pdf_compile.pdf_key("cv", user, "abc", content)
+
+
+async def _lag_while(coro_factory):
+    """Longest pause of the event loop while the work runs."""
+    worst, stop = 0.0, asyncio.Event()
+
+    async def probe():
+        nonlocal worst
+        last = time.perf_counter()
+        while not stop.is_set():
+            await asyncio.sleep(0.01)
+            now = time.perf_counter()
+            worst, last = max(worst, now - last - 0.01), now
+
+    p = asyncio.create_task(probe())
+    await coro_factory()
+    stop.set()
+    await p
+    return worst
+
+
+@pytest.mark.anyio
+async def test_api_stays_responsive_during_compiles(app_client, monkeypatch):
+    monkeypatch.setattr(pdf_compile, "_compile", Counter(0.5))
+    monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
+
+    async def six_jobs():
+        await asyncio.gather(
+            *[app_client.get(f"/jobs/j{i}/apply-pack/cv.pdf") for i in range(6)]
+        )
+
+    assert await _lag_while(six_jobs) < 0.2
+
+
+@pytest.mark.anyio
+async def test_other_threaded_work_is_not_starved_by_queued_compiles(monkeypatch):
+    monkeypatch.setattr(pdf_compile, "_compile", Counter(0.3))
+    monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
+    jobs = [
+        asyncio.create_task(
+            pdf_compile.compile_once(
+                ("k", i), lambda: pdf_compile.compile_tex_to_pdf("x")
+            )
+        )
+        for i in range(40)
+    ]
+    await asyncio.sleep(0.1)  # every worker thread is now busy or waiting for a slot
+    t0 = time.perf_counter()
+    assert await asyncio.to_thread(lambda: 1) == 1  # e.g. a DNS check, an admin task
+    assert time.perf_counter() - t0 < 0.2
+    await asyncio.gather(*jobs)
 
 
 @pytest.mark.anyio

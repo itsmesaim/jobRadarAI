@@ -143,9 +143,13 @@ export const jobsApi = {
     exclude_terminal?: boolean;
     job_id?: string;
     sort?: "score" | "newest";
+    age?: "active" | "old" | "all";
   }) => {
     const res = await api.get("/jobs", { params });
     return res.data as JobsResponse;
+  },
+  markOldSeen: async () => {
+    await api.post("/jobs/old/seen");
   },
 
   getChat: async (id: string) => {

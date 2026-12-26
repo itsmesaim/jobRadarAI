@@ -25,7 +25,7 @@ from pymongo import ReturnDocument
 
 from database import get_database
 from services.markets import market_for_job, salary_text
-from services.job_age import is_stale
+from services.job_age import age_bucket, age_prefs, engaged_clause
 from config import settings
 from services.ai_usage import (
     record_ai_usage,
@@ -97,6 +97,8 @@ _SALARY_NUMBER_PATTERN = re.compile(r"[\d,]{3,}")
 
 
 _GAP_TAG_RE = re.compile(r"^\[(essential|preferred)\]\s*", re.IGNORECASE)
+# The model sometimes writes an empty tag, "[] ...", instead of one of the two.
+_EMPTY_GAP_TAG_RE = re.compile(r"^\[\s*\]\s*")
 # long narrative ones, tune if real mechanical gaps start getting missed.
 _SKILL_GAP_TOKEN_CEILING = 10
 _PAREN_RE = re.compile(r"\([^)]*\)")
@@ -203,6 +205,8 @@ def _clean_rating_lists(
 
     def norm(s: str) -> str:
         return _GAP_TAG_RE.sub("", s.strip()).lower()
+
+    gaps = [_EMPTY_GAP_TAG_RE.sub("", g.strip()) for g in gaps]
 
     # Validated in code, not only in the prompt: "X is not evidenced" never ships as a strength.
     moved = [s for s in strengths if _NEGATIVE_STRENGTH.search(s)]
@@ -1427,6 +1431,34 @@ async def pick_top_by_similarity(
     return [j for _, j in scored[:n]]
 
 
+async def rateable_jobs(
+    db,
+    user: dict,
+    queue_filter: dict | None = None,
+    limit: int = RATE_ALL_MAX_JOBS,
+    projection: dict | None = None,
+) -> list[dict]:
+    """The one answer to "which jobs would Score the rest rate": the queue filter, minus
+    hidden jobs, minus untouched jobs that are old (Old jobs view). The count shown, the
+    credit price and the queue itself all come from here, so they cannot disagree."""
+    user_id = str(user["_id"])
+    prefs = age_prefs(user)
+    query = {
+        **(queue_filter or unrated_jobs_filter(user_id)),
+        f"hidden_{user_id}": {"$ne": True},
+    }
+    engaged = engaged_clause(user_id)
+    # Engaged jobs are never old. Untouched ones are checked by date.
+    kept = await db.jobs.find({"$and": [query, engaged]}, projection).to_list(
+        length=limit
+    )
+    untouched = await db.jobs.find(
+        {"$and": [query, {"$nor": engaged["$or"]}]}, projection
+    ).to_list(length=limit)
+    kept += [j for j in untouched if age_bucket(j, user_id, prefs=prefs) != "old"]
+    return kept[:limit]
+
+
 @traceable(name="rate_all_jobs", run_type="chain")
 async def rate_all_jobs_for_user(
     user: dict, queue_filter: dict | None = None, top_n: int | None = None
@@ -1466,9 +1498,7 @@ async def rate_all_jobs_for_user(
         return {"rated": 0, "error": msg}
 
     # Jobs matching queue_filter; per-job quota still enforced inside rate_and_store.
-    jobs = await db.jobs.find(queue_filter).to_list(length=RATE_ALL_MAX_JOBS)
-    # Hold jobs that are likely weeks old: no tokens spent rating them.
-    jobs = [j for j in jobs if not is_stale(j)]
+    jobs = await rateable_jobs(db, user, queue_filter)
     print(
         f"[rating] [queue] jobs found in queue for user: {len(jobs)} (capped by remaining quota)"
     )

@@ -127,6 +127,11 @@ class Settings(BaseSettings):
     # on a low-tier model/org (e.g. gpt-4.1-nano).
     rating_concurrency: int = 4
 
+    # Chat fact check of the free-text reply is skipped when the model that would judge it has one of
+    # these words in its name: small models flag correct claims (measured: gpt-5.4-nano warned on 95%
+    # of replies). The check of form answers[] always runs. Comma separated, case insensitive.
+    reply_check_skip_models: str = "nano,mini"
+
     langsmith_tracing: bool = False
     langsmith_endpoint: str = ""
     langsmith_api_key: str = ""

@@ -319,6 +319,33 @@ async def test_status_exposes_last_crawl_errors_without_keys(client, monkeypatch
     assert len(doc["crawl_status"]["errors"]) == 2  # the full list is kept for the logs
 
 
+def test_summary_marks_partial_when_some_source_still_worked():
+    bad = {"errors": [{"source": "jooble", "kind": "quota"}], "found": 0, "stored": 0}
+    good = {"errors": [], "found": 12, "stored": 3}
+    part = se.summarize(jooble=bad, indeed=good, ats={"boards": 0})
+    assert part["partial"] is True and part["all_failed"] is False
+    dead = se.summarize(jooble=bad, indeed=dict(bad), ats={"boards": 0})
+    assert dead["partial"] is False and dead["all_failed"] is True
+    clean = se.summarize(jooble=good, indeed=good, ats={"boards": 0})
+    assert clean["partial"] is False
+
+
+@pytest.mark.anyio
+async def test_status_exposes_partial_flag(client):
+    c, db, user, _ = client
+    await se.record_crawl_status(
+        str(user["_id"]),
+        errors=[{"source": "jooble", "kind": "quota"}],
+        stored=4,
+        partial=True,
+    )
+    assert (await c.get("/crawler/status")).json()["last_crawl_partial"] is True
+    await se.record_crawl_status(
+        str(user["_id"]), errors=[{"source": "jooble", "kind": "quota"}], stored=0
+    )
+    assert (await c.get("/crawler/status")).json()["last_crawl_partial"] is False
+
+
 # ── admin alerts ─────────────────────────────────────────────────────────────
 @pytest.mark.anyio
 async def test_alerts_only_quota_and_auth_once_per_source_per_day(

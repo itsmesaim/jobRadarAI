@@ -324,19 +324,18 @@ async def test_bell_apply_soon_dismiss_and_rearm(bell):
 @pytest.mark.anyio
 async def test_bell_stale_followup_named(bell, monkeypatch):
     c, db, uid = bell
-    monkeypatch.setattr(settings, "stale_followup_days", 7)
     await db.jobs.insert_one(
         {
             "crawled_by": uid,
             "title": "Backend Dev",
             "company": "Acme",
             f"status_{uid}": "APPLIED",
-            f"status_at_{uid}": NOW - timedelta(days=10),
+            f"status_at_{uid}": NOW - timedelta(days=16),
         }
     )
     n = (await c.get("/users/notifications")).json()["notifications"]
     assert n[0]["kind"] == "stale_followup"
-    assert "Backend Dev at Acme" in n[0]["message"] and "10d ago" in n[0]["message"]
+    assert "Backend Dev at Acme" in n[0]["message"] and "16d ago" in n[0]["message"]
 
 
 @pytest.mark.anyio

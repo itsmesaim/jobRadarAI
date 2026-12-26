@@ -47,6 +47,10 @@ export interface Job {
   auto_reject: boolean;
   status: JobStatus;
   status_at?: string | null;
+  age_days?: number; // from the posted date, else the date we added it
+  age_basis?: "posted" | "added";
+  age_bucket?: "fresh" | "aging" | "old"; // aging = "Old" tag, old = Old jobs view
+  needs_followup?: boolean; // no status change for the follow-up period
   full_text?: string;
   company?: string;
   location?: string;
@@ -129,6 +133,8 @@ export interface JobsResponse {
   total: number;
   pages: number;
   account_total?: number;
+  old_total?: number; // jobs in Old jobs
+  old_new?: number; // of those, found since you last opened Old jobs
 }
 export interface WorkMode {
   remote: boolean;
@@ -159,6 +165,11 @@ export interface UserPreferences {
   switching_to: string;
   primary_role: string;
   secondary_roles: string[];
+  /** Days. Untouched jobs get an Old tag, then move to Old jobs; replies are chased. */
+  job_tag_days?: number;
+  job_old_days?: number;
+  followup_days?: number;
+  saved_followup_days?: number;
   use_salary_in_rating?: boolean;
   key_skills: string[];
   experience_level: "intern" | "graduate" | "junior" | "mid" | "senior";

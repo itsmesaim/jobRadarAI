@@ -205,7 +205,7 @@ const STEPS = [
   },
   {
     title: "Get your matches each morning",
-    body: "We search Indeed and Jooble for you and score every job against your CV, best first.",
+    body: "We search Indeed, Jooble, Google for Jobs and company career boards for you and score every job against your CV, best first.",
   },
   {
     title: "Apply with a CV made for that job",
@@ -224,7 +224,7 @@ const DATA_FACTS = [
   },
   {
     title: "Job boards get search words only",
-    body: "Indeed and Jooble see things like \u201cMarketing Data Analyst, Dublin\u201d. Never your CV or your name.",
+    body: "Job boards see things like \u201cMarketing Data Analyst, Dublin\u201d. Never your CV or your name.",
   },
   {
     title: "Where the AI runs",

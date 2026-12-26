@@ -24,7 +24,9 @@ from services.job_dedup import (
     insert_job_if_new,
     job_exists_for_user,
 )
-from services.jooble_crawler import _clean_html, _is_relevant_job
+from services.job_age import age_prefs, listing_age
+from services.jooble_crawler import _clean_html, _is_relevant_job, _mentions
+from services.markets import market_for_job, markets_of, names_other_country
 
 _MAX_PER_BOARD = 40
 _USER_AGENT = (
@@ -89,6 +91,119 @@ def _parse_entry(entry: str) -> tuple[str, str] | None:
     return None
 
 
+def _location_ok(user: dict, location: str) -> bool:
+    """A board lists every office a company has. Keep only the places the user searches.
+
+    No saved places means no filter. A blank location, or "Remote", needs a Remote card.
+    """
+    cards = markets_of(user)
+    if not cards:
+        return True
+    has_remote = any(c["country"] == "Remote" and c.get("active", True) for c in cards)
+    where = (location or "").strip()
+    if not where or "remote" in where.lower():
+        return has_remote
+    card = market_for_job(user, {"location": where})
+    if not card or card["country"] == "Remote":
+        return False
+    return not names_other_country(where, card)
+
+
+# Same job under different names; seniority words say nothing about the kind of job.
+_ROLE_SWAPS = (
+    (r"full[\s-]*stack", "fullstack"),
+    (r"front[\s-]*end", "frontend"),
+    (r"back[\s-]*end", "backend"),
+    (r"\b(?:developer|programmer|dev|swe)\b", "engineer"),
+)
+_ROLE_NOISE = {
+    "senior", "junior", "lead", "staff", "principal", "sr", "jr", "associate", "i", "ii",
+    "iii", "the", "a", "an", "and", "of", "for", "in", "at", "remote",
+}  # fmt: skip
+
+
+def _role_words(text: str) -> set[str]:
+    text = (text or "").lower()
+    for pattern, word in _ROLE_SWAPS:
+        text = re.sub(pattern, word, text)
+    return {w for w in re.findall(r"[a-z0-9+#]+", text) if w not in _ROLE_NOISE}
+
+
+def _target_roles(user: dict) -> list[str]:
+    roles = [user.get("primary_role"), *(user.get("secondary_roles") or [])]
+    return [r.strip() for r in roles if isinstance(r, str) and r.strip()]
+
+
+# A developer title for someone else: selling, supporting, managing or advocating.
+_NOT_BUILDING = {
+    "sales", "business", "advocate", "advocacy", "evangelist", "solutions", "solution",
+    "presales", "customer", "support", "success", "manager", "management", "marketing",
+    "recruiter", "recruiting", "account", "partner", "relations", "director", "head",
+}  # fmt: skip
+# Where the job name ends and the team name starts.
+_TEAM_SPLIT = re.compile(r"\s*(?:[,(\[|:]|\s[-\u2013\u2014]\s)\s*")
+# Titles a full stack developer can fairly be shown.
+_NEARBY = {"fullstack", "frontend", "backend", "web", "software"}
+
+
+def title_matches_role(user: dict, title: str) -> bool:
+    """The job TITLE must be the user's target role or a close variant. Skills alone
+    never pass: a sales job that "sells AWS tools" is not a developer job.
+
+    A full stack target also takes frontend, backend, web and software titles, and any
+    developer/engineer title that names one of the user's skills ("React Developer").
+    Sales, solutions, support, advocate and manager titles never pass.
+
+    With no target role saved, fall back to skills (title first, then nothing else
+    to go on), and with no skills either keep everything."""
+    words = _role_words(title)
+    roles = _target_roles(user)
+    skills = user.get("key_skills") or []
+    if roles:
+        wanted = set().union(*(_role_words(r) for r in roles))
+        # Only the job name counts: "Software Engineer, Customer Platform" is a developer
+        # job on the customer platform team, "Sales Engineer - AWS" is a sales job.
+        head = _role_words(_TEAM_SPLIT.split(title, maxsplit=1)[0])
+        if head & (_NOT_BUILDING - wanted):
+            return False
+        for role in roles:
+            need = _role_words(role)
+            if need and need <= words:
+                return True
+            if "engineer" not in need or "engineer" not in words:
+                continue
+            # "Software Engineer" is every engineer role's plain form.
+            if words <= {"software", "engineer"}:
+                return True
+            if "fullstack" in need and words & _NEARBY:
+                return True
+            if any(_mentions(sk, title) for sk in skills):
+                return True  # React Developer, for someone who lists React
+        return False
+    if not skills:
+        return True
+    return any(_mentions(sk, title) for sk in skills)
+
+
+def board_job_ok(user: dict, title: str, location: str) -> bool:
+    return _location_ok(user, location) and title_matches_role(user, title)
+
+
+def _posted_iso(raw) -> str | None:
+    """A board's date (ISO text, or an epoch in seconds or milliseconds) as ISO, else None."""
+    if not raw:
+        return None
+    try:
+        if isinstance(raw, (int, float)):
+            ts = float(raw)
+            if ts > 1e12:  # Lever sends milliseconds
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).isoformat()
+    except Exception:
+        return None
+
+
 def _boards_for_user(user: dict) -> list[tuple[str, str]]:
     seen: set[tuple[str, str]] = set()
     out: list[tuple[str, str]] = []
@@ -121,7 +236,9 @@ async def _fetch_greenhouse(client: httpx.AsyncClient, slug: str) -> list[dict]:
                 "location": loc_name,
                 "full_text": text,
                 "snippet": text[:400],
-                "posted_at": j.get("first_published") or j.get("updated_at"),
+                # updated_at is when a recruiter last edited the posting (a median 53 days after it
+                # went live on one real board), so it is never used as the posting date.
+                "posted_at": j.get("first_published"),
                 "source": "greenhouse",
                 "query": f"greenhouse:{slug}",
             }
@@ -242,7 +359,8 @@ async def crawl_jobs_for_user_ats_boards(
         user = fresh
 
     boards = _boards_for_user(user)
-    found = stored = skipped = 0
+    found = stored = skipped = new_old = 0
+    old_days = age_prefs(user)["old"]
     errors: list[dict] = []
     if not boards:
         return {"found": 0, "stored": 0, "skipped": 0, "boards": 0, "errors": []}
@@ -291,28 +409,14 @@ async def crawl_jobs_for_user_ats_boards(
                 ):
                     skipped += 1
                     continue
+                if not board_job_ok(user, title, location):
+                    skipped += 1
+                    continue
                 if not _is_relevant_job(full_text, job.get("snippet") or "", user):
                     skipped += 1
                     continue
 
-                posted_at = None
-                raw_posted = job.get("posted_at")
-                if raw_posted:
-                    try:
-                        if isinstance(raw_posted, (int, float)):
-                            # Lever sometimes uses ms epoch
-                            ts = float(raw_posted)
-                            if ts > 1e12:
-                                ts /= 1000.0
-                            posted_at = datetime.fromtimestamp(
-                                ts, tz=timezone.utc
-                            ).isoformat()
-                        else:
-                            posted_at = datetime.fromisoformat(
-                                str(raw_posted).replace("Z", "+00:00")
-                            ).isoformat()
-                    except Exception:
-                        posted_at = None
+                posted_at = _posted_iso(job.get("posted_at"))
 
                 doc = {
                     "title": title,
@@ -339,6 +443,8 @@ async def crawl_jobs_for_user_ats_boards(
                     continue
                 stored += 1
                 kept += 1
+                if listing_age(doc)[0] >= old_days:
+                    new_old += 1  # stored, but it opens in Old jobs: say so
                 print(f"[ats] Stored: {title} @ {company} ({ats})", flush=True)
 
     return {
@@ -346,6 +452,7 @@ async def crawl_jobs_for_user_ats_boards(
         "stored": stored,
         "skipped": skipped,
         "boards": len(boards),
+        "new_old": new_old,
         "errors": errors,
     }
 

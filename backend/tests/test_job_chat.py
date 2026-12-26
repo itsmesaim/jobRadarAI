@@ -64,7 +64,7 @@ async def test_llm_reply_and_answers(llm):
 async def test_jd_and_message_are_fenced(llm):
     llm.responses = [ChatReply(reply="ok")]
     await _ask("what are my gaps?")
-    prompt = llm.prompt_text()
+    prompt = llm.prompt_text(0)
     jd_block = prompt.split("\n<<<JOB_DESCRIPTION>>>\n")[1].split(
         "\n<<<END_JOB_DESCRIPTION>>>"
     )[0]
@@ -88,7 +88,7 @@ async def test_model_declines_offtopic_in_its_own_words(llm):
 async def test_prompt_forbids_guessing_unstated_facts(llm):
     llm.responses = [ChatReply(reply="ok")]
     await _ask("do they sponsor visas?")
-    assert "The job description does not say" in llm.prompt_text()
+    assert "The job description does not say" in llm.prompt_text(0)
 
 
 @pytest.mark.anyio
@@ -127,7 +127,7 @@ async def test_history_reaches_llm(llm):
         },
     }
     await _ask("why is my score 7, shorter please", job=job)
-    assert "LONG_EARLIER_ANSWER" in llm.prompt_text()
+    assert "LONG_EARLIER_ANSWER" in llm.prompt_text(0)
 
 
 @pytest.mark.anyio
@@ -135,7 +135,7 @@ async def test_job_chat_sends_up_to_12000_jd_chars(llm):
     llm.responses = [ChatReply(reply="ok")]
     job = {**JOB, "full_text": "A" * 11_000 + "TAIL_MARKER"}
     await _ask("why is my score 7?", job=job)
-    assert "TAIL_MARKER" in llm.prompt_text()
+    assert "TAIL_MARKER" in llm.prompt_text(0)
 
 
 def _msg(role, content, **kw):
@@ -183,7 +183,7 @@ def test_history_skips_refused_replies():
 async def test_no_history_no_fence(llm):
     llm.responses = [ChatReply(reply="ok")]
     await _ask("why is my score 7?")
-    assert "<<<CHAT_HISTORY>>>" not in llm.prompt_text()
+    assert "<<<CHAT_HISTORY>>>" not in llm.prompt_text(0)
 
 
 @pytest.mark.anyio
@@ -194,7 +194,7 @@ async def test_history_with_answers_reaches_llm(llm):
         _msg("assistant", "Here:", answers=["SAVED_ANSWER_1"]),
     ]
     await _ask("why is my score 7?", job={**JOB, "job_threads": {"u1": thread}})
-    prompt = llm.prompt_text()
+    prompt = llm.prompt_text(0)
     assert "SAVED_ANSWER_1" in prompt
     assert prompt.index("<<<CHAT_HISTORY>>>") < prompt.index("<<<USER_MESSAGE>>>")
 
@@ -460,7 +460,7 @@ async def test_make_it_shorter_on_old_thread_without_answers(api, llm):
         f"/jobs/{job_id}/chat", json={"message": "make it shorter please"}
     )
     assert r.status_code == 200 and r.json()["reply"] == "short"
-    assert "OLD_REPLY" in llm.prompt_text()
+    assert "OLD_REPLY" in llm.prompt_text(0)
 
 
 # ── Phase 5: grounding check on answers[] ───────────────────────────────────
@@ -541,7 +541,10 @@ async def test_grader_error_marks_unchecked(llm):
 
 
 @pytest.mark.anyio
-async def test_no_answers_no_grading(llm):
+async def test_no_answers_no_grading(llm, picked):
+    picked(
+        "gpt-5.4-nano"
+    )  # a plain reply is only fact-checked on a model big enough to judge it
     llm.responses = [ChatReply(reply="ok")]
     r = await _ask("why is my score 7?")
     assert len(llm.calls) == 1 and "grounding" not in r
@@ -715,3 +718,77 @@ async def test_pack_note_uses_plain_words_and_real_balance(mongo_db, monkeypatch
     assert note == "This uses about 16 of your AI credits. You have 60 left."
     monkeypatch.setattr(settings, "credits_only", False)
     assert "This uses 1 of your CV packs. You have" in await pack_cost_note(u)
+
+
+# The reply fact check is skipped when the only judge is a small model (nano, mini).
+def test_is_small_model():
+    assert job_chat.is_small_model("gpt-5.4-nano")
+    assert job_chat.is_small_model("GPT-5.4-Mini")
+    assert not job_chat.is_small_model("deepseek/deepseek-v4.1-flash")
+    assert not job_chat.is_small_model("gpt-5.4")
+
+
+@pytest.fixture
+def picked(monkeypatch, llm):
+    """Run the chat on a chosen model name, so the small-model rule can be tested."""
+    from services.ai_models import ModelFallbackLLM, PickedModel
+
+    def use(name):
+        async def pick(user, purpose, make):
+            return PickedModel(
+                ModelFallbackLLM(llm, None, "apply_pack"), "openai", name
+            )
+
+        monkeypatch.setattr(job_chat, "pick_llm", pick)
+
+    return use
+
+
+def _grader_prompt(llm):
+    """Text of the last call if it was the fact check, else None."""
+    last = llm.prompt_text(-1)
+    return last if "ANSWERS" in last and "fact-check" in last else None
+
+
+@pytest.mark.anyio
+async def test_small_model_skips_reply_check_but_keeps_answers_check(llm, picked):
+    picked("gpt-5.4-nano")
+    llm.responses = [
+        ChatReply(reply="REPLY_TEXT you fit.", answers=["FORM_ANSWER"]),
+        _verdict(True),
+    ]
+    out = await _ask("Why do you want this job? Answer the form question.")
+    grader = _grader_prompt(llm)
+    assert grader and "FORM_ANSWER" in grader  # old behaviour kept
+    assert "REPLY_TEXT" not in grader  # the reply is not sent to a small judge
+    assert out["grounding"] == "passed"
+
+
+@pytest.mark.anyio
+async def test_small_model_reply_only_makes_no_fact_check_call(llm, picked):
+    picked("gpt-5.4-nano")
+    llm.responses = [ChatReply(reply="Plain reply.")]
+    out = await _ask("what are my gaps?")
+    assert len(llm.calls) == 1  # no extra call, no extra cost
+    assert "grounding" not in out
+
+
+@pytest.mark.anyio
+async def test_larger_model_checks_the_reply_too(llm, picked):
+    picked("gpt-5.4")
+    llm.responses = [
+        ChatReply(reply="REPLY_TEXT you fit.", answers=["FORM_ANSWER"]),
+        _verdict(True),
+    ]
+    await _ask("Why do you want this job? Answer the form question.")
+    grader = _grader_prompt(llm)
+    assert "REPLY_TEXT" in grader and "FORM_ANSWER" in grader
+
+
+@pytest.mark.anyio
+async def test_larger_model_reply_only_is_checked(llm, picked):
+    picked("gpt-5.4")
+    llm.responses = [ChatReply(reply="Plain reply."), _verdict(True)]
+    out = await _ask("what are my gaps?")
+    assert len(llm.calls) == 2
+    assert out["grounding"] == "passed"

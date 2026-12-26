@@ -35,11 +35,12 @@ const data: PackReviewData = {
   has_opening: false,
 };
 
-const render = (d: PackReviewData) =>
+const render = (d: PackReviewData, downloading: "cv" | "cover" | null = null) =>
   renderToStaticMarkup(
     <PackReviewView
       data={d}
       busy={false}
+      downloading={downloading}
       onAct={() => {}}
       onDownload={() => {}}
       onClose={() => {}}
@@ -65,5 +66,19 @@ describe("PackReviewView", () => {
     expect(html).toContain(">Download CV<");
     expect(html).not.toContain("anyway");
     expect(html).not.toContain("no opening");
+  });
+
+  it("disables both download buttons and says so while a PDF is being made", () => {
+    const html = render(data, "cv");
+    expect(html).toContain("Preparing PDF...");
+    const buttons = html.match(/<button[^>]*>[^<]*<\/button>/g) ?? [];
+    const downloads = buttons.filter((b) => /Download|Preparing/.test(b));
+    expect(downloads).toHaveLength(2);
+    expect(downloads.every((b) => b.includes("disabled"))).toBe(true);
+    expect(html.match(/Preparing PDF/g)).toHaveLength(1);
+  });
+
+  it("leaves the buttons alone when nothing is downloading", () => {
+    expect(render(data)).not.toContain("Preparing PDF");
   });
 });

@@ -55,6 +55,7 @@ import { mergeServerPrefs } from "../utils/mergePrefs";
 import { getMissingProfileFields } from "../utils/profileCompleteness";
 import type { AiModelCatalogEntry, DataSummary, ModelPurpose, UserPreferences } from "../types";
 import { APP_NAME } from "../config";
+import { PREFERENCES_KEY } from "../utils/queryKeys";
 
 const CV_UPLOAD_MESSAGES = [
   "Uploading your CV...",
@@ -85,6 +86,10 @@ const DEFAULT_PREFS: UserPreferences = {
   showcase_projects: [],
   email_reminders_enabled: true,
   reminder_hours: [],
+  job_tag_days: 10,
+  job_old_days: 30,
+  followup_days: 14,
+  saved_followup_days: 7,
   timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   rating_provider: "",
   rating_model: "",
@@ -337,7 +342,7 @@ export function SettingsPage() {
   });
 
   const { data: prefs } = useQuery({
-    queryKey: ["prefs"],
+    queryKey: PREFERENCES_KEY,
     queryFn: userApi.getPreferences,
   });
 
@@ -381,7 +386,7 @@ export function SettingsPage() {
       return userApi.updatePreferences(localPrefs);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["prefs"] });
+      queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
       setDirty(false);
       toast.success("Preferences saved");
     },
@@ -478,7 +483,7 @@ export function SettingsPage() {
     try {
       const { autofilled_fields, structured } = await cvApi.upload(file);
       queryClient.invalidateQueries({ queryKey: ["cv"] });
-      queryClient.invalidateQueries({ queryKey: ["prefs"] });
+      queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
       if (autofilled_fields?.length) {
         setAutofilledFields(autofilled_fields);
       }
@@ -1461,7 +1466,7 @@ export function SettingsPage() {
                 <Section
                   title="Company career boards"
                   usedBy="search"
-                  subtitle="Optional. Paste Greenhouse / Lever / Ashby careers URLs (or greenhouse:stripe). Searched with Jooble + Indeed - free public feeds, no API key."
+                  subtitle="Optional. Paste Greenhouse / Lever / Ashby careers URLs (or greenhouse:stripe). Searched on every search, along with your other job sources. Free public feeds, no API key."
                 >
                   <div
                     style={{
@@ -1764,6 +1769,53 @@ export function SettingsPage() {
             </SectionGroup>
 
             <SectionGroup id="notifications" icon={Bell} label="Notifications">
+              {/* Job ageing */}
+              <Section
+                title="Old jobs and follow-ups"
+                subtitle="Jobs you have not touched get an Old tag, then move to the Old jobs tab. Nothing is deleted. Saved, applied and later jobs are never hidden."
+              >
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                    gap: "var(--space-3)",
+                  }}
+                >
+                  {(
+                    [
+                      ["job_tag_days", "Tag as old after (days)"],
+                      ["job_old_days", "Move to Old jobs after (days)"],
+                      ["followup_days", "Follow up applied jobs after (days)"],
+                      ["saved_followup_days", "Remind about saved jobs after (days)"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} style={{ display: "grid", gap: "var(--space-1)" }}>
+                      <span style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>{label}</span>
+                      <input
+                        className="input"
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={localPrefs[key] ?? ""}
+                        onChange={(e) =>
+                          update({ [key]: e.target.value ? Number(e.target.value) : undefined })
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+                {(localPrefs.job_tag_days ?? 0) >= (localPrefs.job_old_days ?? 1) && (
+                  <p role="alert" style={{ color: "var(--danger)", fontSize: "var(--text-sm)" }}>
+                    The tag day must come before the Old jobs day.
+                  </p>
+                )}
+                <p style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+                  Age counts from the date the job was posted, or the day we added it when the
+                  source gives no date. Old jobs are left out of Score the rest, so no credits go on
+                  them.
+                </p>
+              </Section>
+
               {/* Email reminders */}
               <Section
                 title="Email reminders"
@@ -2217,7 +2269,7 @@ function AiModelPicker({
     },
     onSuccess: (_data, next) => {
       setLocalPrefs((p) => ({ ...p, [providerField]: next.provider, [modelField]: next.model }));
-      queryClient.invalidateQueries({ queryKey: ["prefs"] });
+      queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
       toast.success(`${title} switched to ${next.label}`);
       setPendingSelection(null);
     },
@@ -2233,7 +2285,7 @@ function AiModelPicker({
         ...p,
         [requestField]: { model, note, requested_at: new Date().toISOString() },
       }));
-      queryClient.invalidateQueries({ queryKey: ["prefs"] });
+      queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
       toast.success("Request sent, we'll email you when it's ready");
       setShowRequestModel(false);
     },
@@ -3191,7 +3243,7 @@ function LatexTemplateSection() {
         </div>
       ) : (
         <p style={{ fontSize: 13, color: "var(--text-muted)", margin: 0 }}>
-          No custom template yet - built-in Classic / Compact / Technical are used.
+          No custom template yet - built-in Slate / Classic / Compact / Technical are used.
         </p>
       )}
     </Section>

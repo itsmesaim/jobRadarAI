@@ -153,6 +153,24 @@ def test_alternatives_gap_dropped_when_candidate_has_one():
     assert gaps == []
 
 
+def test_empty_tag_prefix_is_removed_from_gaps():
+    # the model sometimes writes "[]" instead of [Essential] or [Preferred]
+    _, gaps = rating._clean_rating_lists(
+        [],
+        [
+            "[] No explicit evidence of Kubernetes",
+            "[ ] Cloud cost work",
+            "[Essential] Go",
+        ],
+        [],
+    )
+    assert gaps == [
+        "No explicit evidence of Kubernetes",
+        "Cloud cost work",
+        "[Essential] Go",
+    ]
+
+
 def test_billable_and_skip_rules():
     assert not rating.is_billable_rating({"verdict": ""})
     assert rating.is_billable_rating({"verdict": "Strong fit"})

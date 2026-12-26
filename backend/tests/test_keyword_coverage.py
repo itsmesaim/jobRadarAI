@@ -233,6 +233,10 @@ async def test_stream_reports_measured_coverage_and_restores_dropped_skill(monke
     )  # model guess kept for comparison, never shown as the result
     assert cov["draft_pct"] is not None
     assert "KEYWORD COVERAGE: 67%" in done["pack"]
+    # Each stage is measured, so a coverage drop can be pinned on the stage that caused it.
+    stages = [t["stage"] for t in cov["trace"]]
+    assert stages[:3] == ["first_draft", "after_revise", "after_humanize"]
+    assert stages[-1] == "final" and cov["trace"][-1]["pct"] == cov["combined_pct"]
 
 
 # ── alternatives: "MongoDB or PostgreSQL", "React/Vue" ───────────────────────

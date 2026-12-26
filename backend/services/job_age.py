@@ -76,6 +76,95 @@ def job_age_days(job: dict) -> int | None:
     return text_age_days(f"{job.get('snippet') or ''}\n{job.get('full_text') or ''}")
 
 
+# ── ageing: Old tag, Old jobs view, follow-up prompts ───────────────────────
+# Age counts from the posted date, else the date we added the job. Never from guesses in
+# the description text (that is is_stale's job). Nothing here deletes a job.
+DEFAULT_TAG_DAYS = 10  # untouched job gets an "Old" tag
+DEFAULT_OLD_DAYS = 30  # untouched job moves to the Old jobs view
+DEFAULT_FOLLOWUP_DAYS = 14  # applied / interviewing / follow up with no status change
+WAITING_STATUSES = ("APPLIED", "INTERVIEWING", "FOLLOWUP")
+SAVED_STATUSES = ("SAVED", "HALF_APPLIED")  # keep the shorter, older nudge
+
+
+def age_prefs(user: dict | None) -> dict:
+    """The user's thresholds in days: tag, old, followup (waiting), saved (saved/half applied)."""
+    u = user or {}
+
+    def pick(key: str, default: int) -> int:
+        v = u.get(key)
+        return (
+            v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else default
+        )
+
+    return {
+        "tag": pick("job_tag_days", DEFAULT_TAG_DAYS),
+        "old": pick("job_old_days", DEFAULT_OLD_DAYS),
+        "followup": pick("followup_days", DEFAULT_FOLLOWUP_DAYS),
+        "saved": pick("saved_followup_days", settings.stale_followup_days),
+    }
+
+
+def listing_age(job: dict, now: datetime | None = None) -> tuple[int, str]:
+    """(days, "posted" | "added"): from posted_at if it parses, else from crawled_at."""
+    now = now or datetime.now(timezone.utc)
+    posted = parse_dt(job.get("posted_at"))
+    added = parse_dt(job.get("crawled_at"))
+    start, basis = (posted, "posted") if posted else (added, "added")
+    if not start:
+        return 0, "added"
+    return max(0, (now - start).days), basis
+
+
+def is_engaged(job: dict, user_id: str) -> bool:
+    """The user did something with this job: moved it past NEW, chatted about it, or built a pack."""
+    if job.get(f"status_{user_id}") not in (None, "NEW"):
+        return True
+    if (job.get("job_threads") or {}).get(user_id):
+        return True
+    return bool((job.get("apply_pack_cache") or {}).get(user_id))
+
+
+def engaged_clause(user_id: str) -> dict:
+    """is_engaged as a Mongo query."""
+    return {
+        "$or": [
+            {f"status_{user_id}": {"$exists": True, "$nin": ["NEW", None]}},
+            {f"job_threads.{user_id}.0": {"$exists": True}},
+            {f"apply_pack_cache.{user_id}": {"$exists": True}},
+        ]
+    }
+
+
+def age_bucket(
+    job: dict, user_id: str, *, prefs: dict, now: datetime | None = None
+) -> str:
+    """ "fresh" | "aging" (Old tag) | "old" (Old jobs view). Touched jobs are always fresh."""
+    if is_engaged(job, user_id):
+        return "fresh"
+    days, _ = listing_age(job, now)
+    if days >= prefs["old"]:
+        return "old"
+    return "aging" if days >= prefs["tag"] else "fresh"
+
+
+def needs_followup(
+    job: dict, user_id: str, *, prefs: dict, now: datetime | None = None
+) -> bool:
+    """No status change for long enough: 14 days (editable) when waiting on a reply,
+    7 for saved / half applied. A status change resets the clock."""
+    status = job.get(f"status_{user_id}")
+    if status in WAITING_STATUSES:
+        limit = prefs["followup"]
+    elif status in SAVED_STATUSES:
+        limit = prefs["saved"]
+    else:
+        return False
+    since = parse_dt(job.get(f"status_at_{user_id}")) or parse_dt(job.get("crawled_at"))
+    if not since:
+        return False
+    return ((now or datetime.now(timezone.utc)) - since).days >= limit
+
+
 def is_stale(job: dict) -> bool:
     age = job_age_days(job)
     return age is not None and age > settings.max_job_age_days

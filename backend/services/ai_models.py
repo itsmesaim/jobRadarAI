@@ -328,6 +328,16 @@ def is_rate_limit_error(e: BaseException) -> bool:
     return bool(re.search(r"\b429\b|rate[_ ]limit|too many requests", str(e), re.I))
 
 
+def is_small_model(name: str) -> bool:
+    """True when the model name has a word from settings.reply_check_skip_models (e.g. nano, mini)."""
+    low = (name or "").lower()
+    return any(
+        w.strip().lower() in low
+        for w in settings.reply_check_skip_models.split(",")
+        if w.strip()
+    )
+
+
 class ModelUnavailableError(ValueError):
     """Safe to show users. The raw provider error is only logged.
 

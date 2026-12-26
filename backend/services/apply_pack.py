@@ -5,6 +5,7 @@ Apply pack, premium CV tailoring output (ATS keywords, XYZ bullets, LaTeX snippe
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from services.tracing import trace
 import json
 import re
@@ -1623,6 +1624,75 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         for e in structured_cv.get("experience", [])
         if e.get("company")
     }
+
+    def _kw_terms(raw: list[str]) -> tuple[list[str], list[list[str]]]:
+        """The job terms coverage is measured on, and their alternative groups."""
+        groups = keyword_coverage.alt_groups(raw)
+        terms = keyword_coverage.only_in_jd(raw, jd_text)
+        if job_terms:
+            own = flatten_skills(structured_cv.get("skills") or [])
+            terms = keyword_coverage.with_master_skills(
+                keyword_coverage.skill_terms(
+                    terms,
+                    jd_text=jd_text,
+                    title=job.get("title") or "",
+                    own_skills=own,
+                ),
+                jd_text,
+                own,
+            )
+        return terms, groups
+
+    # Keyword coverage after each stage, so a drop can be pinned on the stage that caused it.
+    coverage_trace: list[dict] = []
+    _trace_terms, _trace_groups = _kw_terms(
+        job_terms
+        or (
+            (list(critique.ats_keywords_matched) + list(critique.ats_keywords_missing))
+            if critique
+            else []
+        )
+    )
+
+    def _mark(stage: str, content) -> None:
+        try:
+            cov = keyword_coverage.coverage(
+                _trace_terms,
+                cv_text=keyword_coverage.cv_text_of(content),
+                letter_text=keyword_coverage.letter_text_of(content),
+                master_text=master_cv,
+                groups=_trace_groups,
+            )
+            coverage_trace.append(
+                {
+                    "stage": stage,
+                    "pct": cov["combined_pct"],
+                    "cv": cov["cv_pct"],
+                    "letter": cov["letter_pct"],
+                }
+            )
+        except Exception:  # a measurement must never break a pack
+            pass
+
+    if graph_state:
+        try:
+            _mark(
+                "first_draft", ApplyPackDraft(**(graph_state.get("first_draft") or {}))
+            )
+            _mark("after_revise", ApplyPackDraft(**(graph_state.get("draft") or {})))
+        except Exception:
+            pass
+    _mark(
+        "after_humanize",
+        SimpleNamespace(
+            tailored_summary=final_summary,
+            tailored_experience=final_experience,
+            selected_projects=final_projects,
+            selected_skills=final_skills,
+            cover_letter=final_cover_letter,
+        ),
+    )
+
     unbacked = _unbacked_summary_terms(final_summary, master_cv)
     if unbacked:
         _ap_log(f"unbacked summary terms (kept, logged): {unbacked}")
@@ -1751,6 +1821,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         ats_fixes=ats_fixes,
     )
     parsed = ApplyPackContent(**_strip_emdashes(parsed.model_dump()))
+    _mark("after_cleanup", parsed)
     parsed, quality = await _quality_gate(
         parsed,
         master_cv=master_cv,
@@ -1771,8 +1842,11 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
     reword_terms = job_terms or (
         list(parsed.ats_keywords_matched) + list(parsed.ats_keywords_missing)
     )
+    _mark("after_quality_gate", parsed)
     parsed = tailoring_rules.keep_source_wording(parsed, structured_cv, reword_terms)
+    _mark("after_source_wording", parsed)
     parsed, claim_report = await claim_check.ground(parsed, user=user, job=job, ask=ask)
+    _mark("after_claim_check", parsed)
     parsed, ranked = await tailoring_rules.rank(
         parsed, structured_cv, jd_text, user.get("showcase_projects") or [], ask
     )
@@ -1786,23 +1860,10 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
 
     # Measured, not guessed: how many of the job's key terms the final CV and
     # letter really contain (see services/keyword_coverage.py).
-    kw_raw = job_terms or (
-        list(parsed.ats_keywords_matched) + list(parsed.ats_keywords_missing)
+    kw_terms, kw_groups = _kw_terms(
+        job_terms
+        or (list(parsed.ats_keywords_matched) + list(parsed.ats_keywords_missing))
     )
-    kw_groups = keyword_coverage.alt_groups(kw_raw)
-    kw_terms = keyword_coverage.only_in_jd(kw_raw, jd_text)
-    if job_terms:
-        own = flatten_skills(structured_cv.get("skills") or [])
-        kw_terms = keyword_coverage.with_master_skills(
-            keyword_coverage.skill_terms(
-                kw_terms,
-                jd_text=jd_text,
-                title=job.get("title") or "",
-                own_skills=own,
-            ),
-            jd_text,
-            own,
-        )
     coverage = keyword_coverage.coverage(
         kw_terms,
         cv_text=keyword_coverage.cv_text_of(parsed),
@@ -1830,6 +1891,8 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
     bullet_review_result = bullet_review.review(
         parsed.tailored_experience, structured_cv, master_cv, kw_terms
     )
+    _mark("final", parsed)
+    coverage["trace"] = coverage_trace
     coverage["estimated_pct"] = parsed.ats_alignment_pct  # the model's own guess
     if coverage["combined_pct"] is not None:
         parsed.ats_alignment_pct = coverage["combined_pct"]

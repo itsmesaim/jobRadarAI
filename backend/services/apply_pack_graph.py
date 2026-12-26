@@ -31,6 +31,7 @@ class ApplyPackGraphState(TypedDict, total=False):
     master_cv: str
     cv_context: str
     draft: dict | None
+    first_draft: dict | None
     critique: dict | None
     revision: dict | None
     revise_issues: list
@@ -90,15 +91,13 @@ async def draft_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict
     draft_llm = llm.with_structured_output(
         ap.ApplyPackDraft, include_raw=True, method="function_calling", **kwargs
     )
-    draft_human = (
-        f"""
+    draft_human = f"""
     {state["job_header"]}
 
     {state["jd_block"]}
 
     {state["master_cv"]}
-    """.strip()
-    )  # the CV goes in once: a JSON copy of it (cv_context) only doubled the input tokens
+    """.strip()  # the CV goes in once: a JSON copy of it (cv_context) only doubled the input tokens
     draft = await ap._run_structured(
         draft_llm,
         [
@@ -136,7 +135,8 @@ async def draft_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict
                 f"draft: dropped {len(dropped)} bullets with no master CV source"
             )
         draft = draft.model_copy(update={"tailored_experience": roles})
-    return {"draft": draft.model_dump()}
+    # "draft" is overwritten by every revise pass; this keeps the writer's first version.
+    return {"draft": draft.model_dump(), "first_draft": draft.model_dump()}
 
 
 async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:

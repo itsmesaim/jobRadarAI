@@ -140,7 +140,9 @@ async def _auto_crawl_and_rate():
                 ats=res_a,
                 jsearch=res_s if settings.jsearch_key else None,
             )
-            await se.record_crawl_status(user_id, summary["all_errors"], stored)
+            await se.record_crawl_status(
+                user_id, summary["all_errors"], stored, summary["partial"]
+            )
             await se.alert_admin(summary["all_errors"])
             if summary["all_errors"]:
                 print(f"[scheduler] [{user_id}] Source errors: {summary['all_errors']}")

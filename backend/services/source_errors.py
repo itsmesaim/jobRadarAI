@@ -110,13 +110,17 @@ def summarize(
         )
     return {
         "all_failed": all_failed,
+        # Some source failed but others still returned jobs: a heads-up, not a failure.
+        "partial": bool(shown) and not all_failed and bool(ok),
         "message": message,
         "errors": shown,
         "all_errors": all_errors,
     }
 
 
-async def record_crawl_status(user_id: str, errors: list[dict], stored: int) -> None:
+async def record_crawl_status(
+    user_id: str, errors: list[dict], stored: int, partial: bool = False
+) -> None:
     """Last search outcome on the user, so a failed auto-crawl is never silent."""
     from bson import ObjectId
 
@@ -128,6 +132,7 @@ async def record_crawl_status(user_id: str, errors: list[dict], stored: int) -> 
                     "at": datetime.now(timezone.utc),
                     "errors": errors,
                     "stored": stored,
+                    "partial": partial,
                 }
             }
         },
