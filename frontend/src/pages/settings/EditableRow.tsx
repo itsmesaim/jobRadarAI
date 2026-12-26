@@ -14,6 +14,7 @@ export function EditableRow<T extends object>({
   source,
   onSave,
   editLabel = "Edit",
+  validate,
   children,
 }: {
   id: string;
@@ -26,10 +27,13 @@ export function EditableRow<T extends object>({
   source: T;
   onSave: (draft: T) => Promise<unknown>;
   editLabel?: string;
+  /** A problem with the edited values, shown under the form. Save stays off while there is one. */
+  validate?: (draft: T) => string | null;
   children: (edit: { draft: T; update: (patch: Partial<T>) => void }) => ReactNode;
 }) {
   const row = useRowDraft(source, onSave);
   useReportDirty(`row:${id}`, row.changed);
+  const problem = row.draft && validate ? validate(row.draft) : null;
   const empty = summary === null || summary === undefined || summary === "";
 
   return (
@@ -57,13 +61,17 @@ export function EditableRow<T extends object>({
           }}
         >
           {children({ draft: row.draft, update: row.update })}
-          {row.error && (
+          {(problem || row.error) && (
             <p role="alert" className="s2-error">
-              {row.error}
+              {problem || row.error}
             </p>
           )}
           <div className="s2-actions">
-            <button type="submit" className="btn btn-primary" disabled={row.saving || !row.changed}>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={row.saving || !row.changed || !!problem}
+            >
               {row.saving ? "Saving..." : "Save"}
             </button>
             <button type="button" className="btn btn-secondary" onClick={row.cancel}>

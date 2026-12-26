@@ -13,6 +13,7 @@ import { Dashboard } from "./pages/Dashboard";
 import { JobChatPage } from "./pages/JobChatPage";
 import { KanbanPage } from "./pages/Kanban";
 import { SettingsPage } from "./pages/Settings";
+import { SettingsPreviewPage } from "./pages/SettingsPreview";
 import { MfaRequiredPage } from "./components/MfaSetup";
 import { Navbar } from "./components/Navbar";
 import { AnnouncementBar } from "./components/AnnouncementBar";
@@ -124,6 +125,14 @@ export default function App() {
             element={
               <Protected>
                 <SettingsPage />
+              </Protected>
+            }
+          />
+          <Route
+            path="/settings-preview"
+            element={
+              <Protected>
+                <SettingsPreviewPage />
               </Protected>
             }
           />

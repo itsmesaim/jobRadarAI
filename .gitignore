@@ -256,3 +256,4 @@ frontend/*.tsbuildinfo
 # Real CVs and job adverts for scripts/compare_models.py (never commit)
 backend/real_inputs/
 backend/eval_results/
+eval_results
