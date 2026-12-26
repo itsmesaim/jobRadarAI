@@ -326,15 +326,33 @@ def send_source_alert_admin_email(*, to_email: str, source: str, kind: str) -> N
     what = {
         "quota": "has run out of quota",
         "auth": "is rejecting our API key",
+        "monthly_cap": "has used its monthly call budget",
+        "usage_warn": "has used most of its free requests this month",
     }.get(kind, kind)
     msg = EmailMessage()
     msg["Subject"] = f"{settings.app_name}: {source} {what}"
     _apply_mail_headers(msg, to_email=to_email)
-    msg.set_content(
-        f"The {source} job source {what}.\n\n"
-        "Searches that need it are skipping it and users are told it is at its limit. "
-        f"Check the plan or key. You get at most one of these per source per day.\n\n- {settings.app_name}\n"
-    )
+    if kind == "usage_warn":
+        body = (
+            f"The {source} job source {what}.\n\n"
+            "At this pace the free requests run out before the month ends. Look at the usage "
+            "page in the admin app; you can raise the cap or allow paid requests there. "
+            f"You get at most one of these a month.\n\n- {settings.app_name}\n"
+        )
+    elif kind == "monthly_cap":
+        body = (
+            f"The {source} job source {what}.\n\n"
+            "Searches carry on from saved results and users see no error, but new locations "
+            "and roles are not fetched until the month changes or you raise the cap in the "
+            f"server settings. You get at most one of these per source per day.\n\n- {settings.app_name}\n"
+        )
+    else:
+        body = (
+            f"The {source} job source {what}.\n\n"
+            "Searches that need it are skipping it and users are told it is at its limit. "
+            f"Check the plan or key. You get at most one of these per source per day.\n\n- {settings.app_name}\n"
+        )
+    msg.set_content(body)
     _send_email(msg)
 
 

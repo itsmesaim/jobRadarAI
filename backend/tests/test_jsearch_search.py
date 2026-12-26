@@ -62,8 +62,8 @@ class FakeJSearch:
 
 @pytest.fixture
 def key(monkeypatch):
-    monkeypatch.setattr(settings, "jsearch_key", "test-key-not-real")
-    monkeypatch.setattr(settings, "jsearch_max_calls", 4)
+    monkeypatch.setattr(settings, "openwebninja_api_key", "test-key-not-real")
+    monkeypatch.setattr(settings, "extra_calls_per_source", 4)
 
 
 async def _user(db, **over):
@@ -140,7 +140,7 @@ def test_country_sent_to_the_api_comes_from_the_place(place, country):
 
 @pytest.mark.anyio
 async def test_no_key_means_no_call_and_no_error(mongo_db, monkeypatch):
-    monkeypatch.setattr(settings, "jsearch_key", "")
+    monkeypatch.setattr(settings, "openwebninja_api_key", "")
     fake = FakeJSearch(monkeypatch)
     out = await js.crawl_jobs_for_user_jsearch(await _user(mongo_db))
     assert out == {"found": 0, "stored": 0, "skipped": 0, "errors": []}
@@ -154,12 +154,14 @@ async def test_search_request_carries_query_country_and_headers(
     fake = FakeJSearch(monkeypatch)
     await js.crawl_jobs_for_user_jsearch(await _user(mongo_db, key_skills=[]))
     req = fake.requests[0]
-    assert req.url.path == "/search-v2"
+    assert req.url.host == "api.openwebninja.com"
+    assert req.url.path == "/jsearch/search-v2"
+    assert "page" not in req.url.params  # search-v2 pages by cursor only
     assert req.url.params["query"] == "Backend Engineer in Dublin, Ireland"
     assert req.url.params["country"] == "ie"
     assert req.url.params["num_pages"] == "1"
-    assert req.headers["x-rapidapi-host"] == "jsearch.p.rapidapi.com"
-    assert req.headers["x-rapidapi-key"] == "test-key-not-real"
+    assert req.headers["x-api-key"] == "test-key-not-real"
+    assert "x-rapidapi-key" not in req.headers
 
 
 @pytest.mark.anyio
@@ -192,8 +194,10 @@ async def test_second_run_is_served_from_cache_and_stores_nothing_twice(
 
 
 @pytest.mark.anyio
-async def test_calls_per_run_are_capped_for_the_free_plan(mongo_db, monkeypatch, key):
-    monkeypatch.setattr(settings, "jsearch_max_calls", 2)
+async def test_every_location_is_searched_then_a_few_extra_calls(
+    mongo_db, monkeypatch, key
+):
+    monkeypatch.setattr(settings, "extra_calls_per_source", 2)
     fake = FakeJSearch(monkeypatch, jobs=[])
     user = await _user(
         mongo_db,
@@ -201,7 +205,13 @@ async def test_calls_per_run_are_capped_for_the_free_plan(mongo_db, monkeypatch,
         preferred_locations=["Dublin", "Berlin", "London"],
     )
     await js.crawl_jobs_for_user_jsearch(user)
-    assert len(fake.requests) == 2
+    queries = fake.queries()
+    assert len(queries) == 3 + 2  # primary role in all 3 places, then 2 extras
+    assert queries[:3] == [
+        "Backend Engineer in Dublin, Ireland",
+        "Backend Engineer in Berlin, Germany",
+        "Backend Engineer in London, United Kingdom",
+    ]
 
 
 @pytest.mark.anyio
@@ -253,8 +263,8 @@ async def test_bad_jobs_are_skipped_with_a_reason_each(mongo_db, monkeypatch, ke
         ),  # off target
     ]
     monkeypatch.setattr(
-        settings, "jsearch_max_calls", 1
-    )  # one call, so each job is counted once
+        settings, "extra_calls_per_source", 0
+    )  # one call, jobs counted once
     FakeJSearch(monkeypatch, jobs=jobs)
     out = await js.crawl_jobs_for_user_jsearch(await _user(mongo_db))
     assert (out["found"], out["stored"], out["skipped"]) == (5, 1, 4)

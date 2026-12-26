@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COUNTRIES, knownCountry, suggestCountry } from "./markets";
+import { addMarkets, COUNTRIES, knownCountry, REGIONS, suggestCountry } from "./markets";
 
 describe("country list", () => {
   it("is the world list plus Remote, with Remote first and no repeats", () => {
@@ -18,5 +18,18 @@ describe("country list", () => {
     expect(suggestCountry("Panvel")).toBeUndefined();
     expect(suggestCountry("Guine")).toBeUndefined(); // Guinea and Guinea-Bissau
     expect(suggestCountry("Ind")).toBeUndefined(); // too short
+  });
+});
+
+describe("regions", () => {
+  it("name only countries on the list, GCC includes Saudi Arabia", () => {
+    for (const [region, list] of Object.entries(REGIONS)) {
+      for (const c of list) expect(knownCountry(c), `${region}: ${c}`).toBe(c);
+    }
+    expect(REGIONS.GCC).toContain("Saudi Arabia");
+  });
+  it("addMarkets adds each once and stops at the limit", () => {
+    const got = addMarkets(addMarkets([], REGIONS.GCC), ["Qatar", "Spain", "Poland", "Italy"]);
+    expect(got.map((m) => m.country)).toEqual([...REGIONS.GCC, "Spain", "Poland"]);
   });
 });

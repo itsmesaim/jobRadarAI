@@ -1,5 +1,7 @@
 import api, { buildUrl, authHeaders, type ApiError } from "./client";
 import type {
+  SearchRequestRow,
+  SearchUsage,
   Job,
   JobsResponse,
   JobRatingFilter,
@@ -785,6 +787,18 @@ export const adminApi = {
         source?: string;
       }[];
     };
+  },
+  searchUsage: async (basePath: string) => {
+    const res = await api.get(`${basePath}/search-usage`);
+    return res.data as SearchUsage;
+  },
+  searchRequests: async (basePath: string, params: Record<string, string | number>) => {
+    const res = await api.get(`${basePath}/search-requests`, { params });
+    return res.data as { total: number; requests: SearchRequestRow[] };
+  },
+  saveSearchSettings: async (basePath: string, body: Record<string, unknown>) => {
+    const res = await api.patch(`${basePath}/search-settings`, body);
+    return res.data;
   },
   healthReport: async (basePath: string) => {
     const res = await api.get(`${basePath}/health-report`);

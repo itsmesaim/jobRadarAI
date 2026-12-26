@@ -64,25 +64,23 @@ async def test_the_crawler_stops_calling_at_the_cap_and_says_so_in_the_log(
 ):
     monkeypatch.setattr(settings, "jsearch_monthly_cap", 2)
     fake = FakeJSearch(monkeypatch, jobs=[])
-    user = await _user(mongo_db, secondary_roles=["Data Engineer"])
+    user = await _user(mongo_db, preferred_locations=["Dublin", "Berlin", "London"])
     out = await js.crawl_jobs_for_user_jsearch(user)
-    assert (
-        len(fake.requests) == 2
-    )  # four were planned, only two real calls were allowed
+    assert len(fake.requests) == 2  # three locations planned, two real requests allowed
     assert out["errors"] == []  # our own budget is not an error to show a user
-    assert "monthly cap of 2 calls reached" in capsys.readouterr().out
+    assert "monthly request cap reached" in capsys.readouterr().out
     assert (await api_quota.usage("jsearch", 2))["remaining"] == 0
 
     again = await js.crawl_jobs_for_user_jsearch(
         user
-    )  # nothing cached for the other terms
+    )  # the third place was never cached
     assert len(fake.requests) == 2 and again["errors"] == []
 
 
 @pytest.mark.anyio
 async def test_cached_answers_cost_no_call(mongo_db, monkeypatch, key):  # noqa: F811
     monkeypatch.setattr(settings, "jsearch_monthly_cap", 50)
-    monkeypatch.setattr(settings, "jsearch_max_calls", 1)
+    monkeypatch.setattr(settings, "extra_calls_per_source", 0)
     fake = FakeJSearch(monkeypatch, jobs=[])
     user = await _user(mongo_db)
     await js.crawl_jobs_for_user_jsearch(user)
@@ -98,7 +96,7 @@ async def test_a_failed_call_still_counts_because_the_provider_counted_it(
     key,  # noqa: F811
 ):
     monkeypatch.setattr(settings, "jsearch_monthly_cap", 50)
-    monkeypatch.setattr(settings, "jsearch_max_calls", 1)
+    monkeypatch.setattr(settings, "extra_calls_per_source", 0)
     FakeJSearch(monkeypatch, status=500, body="boom")
     await js.crawl_jobs_for_user_jsearch(await _user(mongo_db))
     assert (await api_quota.usage("jsearch", 50))["used"] == 1

@@ -19,7 +19,7 @@ from bson import ObjectId
 from database import get_database
 from services.job_reminders import send_job_apply_reminders
 from services.limits import CRAWL_STALE_SECONDS, claim_task, release_task
-from services.ats_boards_crawler import crawl_jobs_for_user_ats_boards
+from services.ats_boards_crawler import boards_for_user, crawl_jobs_for_user_ats_boards
 from services.jooble_crawler import crawl_jobs_for_user_jooble
 from services.jobsapi_indeed_crawler import crawl_jobs_for_user_jobsapi
 from services.jsearch_crawler import crawl_jobs_for_user_jsearch
@@ -110,7 +110,7 @@ async def _auto_crawl_and_rate():
         try:
             max_stored = settings.auto_crawl_max_stored_per_cycle
             # Jooble + Indeed + company ATS boards (when user configured any).
-            has_ats = bool(user.get("ats_boards"))
+            has_ats = bool(boards_for_user(user))  # own boards, or the built-in ones
             if has_ats:
                 jooble_cap = max_stored // 3
                 indeed_cap = max_stored // 3
@@ -138,7 +138,7 @@ async def _auto_crawl_and_rate():
                 jooble=res_j,
                 indeed=res_i,
                 ats=res_a,
-                jsearch=res_s if settings.jsearch_key else None,
+                jsearch=res_s if settings.openwebninja_api_key else None,
             )
             await se.record_crawl_status(
                 user_id, summary["all_errors"], stored, summary["partial"]

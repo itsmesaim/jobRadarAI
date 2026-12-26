@@ -1363,3 +1363,30 @@
 .mdl-use-grid .ops-field {
   margin: 0;
 }
+
+.ad-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.ad-table th,
+.ad-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.ad-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-card);
+  color: inherit;
+}
+.ad-tile[data-tone="warn"] {
+  border-color: var(--warning);
+}
+.ad-tile[data-tone="bad"] {
+  border-color: var(--danger, #c0392b);
+}

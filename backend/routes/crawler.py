@@ -159,7 +159,8 @@ async def manual_search(user=Depends(get_current_user)):
     charged = False
     try:
         # Cards exist but all are off: say so before anything is charged.
-        # Career boards do not need a country, so they can still be searched.
+        # The user's own career boards need no country, so they can still be searched. The
+        # built-in boards are filtered by country, so they do not count here.
         if (
             user.get("markets")
             and not search_locations(user)
@@ -185,16 +186,16 @@ async def manual_search(user=Depends(get_current_user)):
             crawl_jobs_for_user_jobsapi(
                 user, cache_max_age=search_cache.MANUAL_MAX_AGE
             ),
-            crawl_jobs_for_user_ats_boards(user),
-            crawl_jobs_for_user_jsearch(
+            crawl_jobs_for_user_ats_boards(
                 user, cache_max_age=search_cache.MANUAL_MAX_AGE
             ),
+            crawl_jobs_for_user_jsearch(user, trigger="manual"),
         )
         summary = se.summarize(
             jooble=result_jooble,
             indeed=result_jobsapi,
             ats=result_ats,
-            jsearch=result_js if settings.jsearch_key else None,
+            jsearch=result_js if settings.openwebninja_api_key else None,
         )
         stored_now = (
             result_jooble["stored"]

@@ -9,6 +9,7 @@ import {
   Mail,
   MessageSquare,
   ScrollText,
+  Search,
   Sparkles,
   Users,
   LogOut,
@@ -20,6 +21,7 @@ import { useAuthStore } from "../hooks/useStores";
 import { adminApi, authApi } from "../api";
 import { MfaRequiredPage } from "../components/MfaSetup";
 import { Overview, fmtUptime, type View } from "./Overview";
+import { JSearchUsagePage } from "./JSearchUsage";
 import { AiIssuesPage, EarningsPage, HealthPage, LogsPage } from "./Pages";
 import "./admin.css";
 import { APP_NAME } from "../config";
@@ -35,6 +37,7 @@ const NAV: { id: View; label: string; icon: typeof Users }[] = [
   { id: "mail", label: "Mail", icon: Mail },
   { id: "news", label: "Announcements", icon: Bell },
   { id: "health", label: "Health", icon: HeartPulse },
+  { id: "jsearch", label: "Job search usage", icon: Search },
   { id: "log", label: "Logs", icon: ScrollText },
 ];
 const TITLE: Record<View, string> = {
@@ -48,6 +51,7 @@ const TITLE: Record<View, string> = {
   mail: "Send email",
   news: "Announcements",
   health: "System health",
+  jsearch: "JSearch requests per month",
   log: "Logs and audit",
 };
 
@@ -152,6 +156,7 @@ export function AdminApp() {
         {view === "overview" && !!basePath && <Overview basePath={basePath} go={go} />}
         {(view === "users" || view === "models") && <AdminPage key={view} only={view} />}
         {view === "health" && !!basePath && <HealthPage basePath={basePath} />}
+        {view === "jsearch" && !!basePath && <JSearchUsagePage basePath={basePath} />}
         {view === "log" && !!basePath && <LogsPage basePath={basePath} />}
         {view === "earnings" && !!basePath && <EarningsPage basePath={basePath} />}
         {view === "ai" && !!basePath && <AiIssuesPage basePath={basePath} />}

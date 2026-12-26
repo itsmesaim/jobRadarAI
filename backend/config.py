@@ -118,9 +118,7 @@ class Settings(BaseSettings):
     # Lets you mix providers, e.g. parse CV with OpenAI, rate jobs with fast Grok.
     # Control everything via .env (RATING_MODEL, RATING_PROVIDER, etc.)
     rating_model: str = ""
-    rating_provider: str = (
-        ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
-    )
+    rating_provider: str = ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
     # Max concurrent LLM calls during bulk rating. Every call now uses the
     # full-length prompt (see rating.py), so this directly controls tokens/min
     # sent to your rating provider - lower it if you hit 429 TPM rate limits
@@ -142,11 +140,31 @@ class Settings(BaseSettings):
 
     jooble_api_key: str = ""
     jobsapi_key: str = ""
-    # JSearch on RapidAPI (free plan is small: each run makes at most this many calls)
-    jsearch_key: str = ""
-    jsearch_max_calls: int = 4
-    # Hard stop on real JSearch calls per calendar month (the free plan allows 200).
-    jsearch_monthly_cap: int = 180
+    # JSearch through OpenWeb Ninja. Missing key: JSearch is skipped, everything else runs.
+    openwebninja_api_key: str = ""
+    # Free plan: 200 requests a month, hard limit. These are defaults; admin edits override them.
+    jsearch_monthly_cap: int = 200
+    # Free + paid requests together. Paid stops here even when "allow paid" is on.
+    jsearch_monthly_total_cap: int = 1000
+    jsearch_allow_paid: bool = (
+        False  # pay as you go, off until the admin switches it on
+    )
+    jsearch_price_per_request: float = 0.005
+    # Extra roles and manual searches per user per day (a main-role search is never skipped).
+    jsearch_daily_limit: int = 10
+    jsearch_warn_at: float = 0.8  # tell the admin at this share of the free requests
+    # Jooble is metered too: a hard stop per calendar month.
+    jooble_monthly_cap: int = 60
+    # Each run searches the primary role in every active location. Other roles and skills
+    # get this many more real calls per source (Jooble, Indeed, JSearch); cache hits are free.
+    extra_calls_per_source: int = 4
+    # Built-in company boards (data/global_boards.json), shared by every user.
+    global_boards_enabled: bool = True
+    ats_board_concurrency: int = 6  # boards fetched at once
+    # Per user, per search: the list cannot flood one account or raise rating costs.
+    ats_max_stored_per_run: int = 40
+    # Per built-in board, so one big company cannot take the whole cap.
+    global_board_max_per_run: int = 5
     # Skip crawled jobs older than this many days.
     max_job_age_days: int = 14
 

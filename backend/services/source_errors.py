@@ -151,29 +151,43 @@ def send_source_alert_email(*, source: str, kind: str) -> None:
     )
 
 
-async def alert_admin(errors: list[dict]) -> None:
-    """Email the admin about quota/auth failures: at most one per source per day.
-    Never raises; a mail problem must not break a search."""
+async def _tell_admin_once(source: str, kind: str, key: str) -> None:
+    """One email per key per day. Never raises; a mail problem must not break a search."""
     to = (settings.admin_email or "").strip()
     if not to:
         return
-    for e in errors:
-        if e.get("kind") not in ALERT_KINDS:
-            continue
-        try:
-            await get_database().source_alerts.insert_one(
-                {"_id": f"{e['source']}:{_today()}", "kind": e["kind"]}
-            )
-        except DuplicateKeyError:
-            continue  # already told you today
-        except Exception:
-            log.warning("source alert bookkeeping failed", exc_info=True)
-            continue
-        try:
-            import asyncio
+    try:
+        await get_database().source_alerts.insert_one({"_id": key, "kind": kind})
+    except DuplicateKeyError:
+        return  # already told you today
+    except Exception:
+        log.warning("source alert bookkeeping failed", exc_info=True)
+        return
+    try:
+        import asyncio
 
-            await asyncio.to_thread(
-                send_source_alert_email, source=e["source"], kind=e["kind"]
-            )
-        except Exception as exc:
-            log.warning("source alert email failed: %s", type(exc).__name__)
+        await asyncio.to_thread(send_source_alert_email, source=source, kind=kind)
+    except Exception as exc:
+        log.warning("source alert email failed: %s", type(exc).__name__)
+
+
+async def alert_admin(errors: list[dict]) -> None:
+    """Email the admin about quota/auth failures: at most one per source per day."""
+    for e in errors:
+        if e.get("kind") in ALERT_KINDS:
+            await _tell_admin_once(e["source"], e["kind"], f"{e['source']}:{_today()}")
+
+
+MONTHLY_CAP = "monthly_cap"
+USAGE_WARN = "usage_warn"
+
+
+async def alert_usage_warning(source: str) -> None:
+    """The month's free requests are mostly used: one mail a month."""
+    await _tell_admin_once(source, USAGE_WARN, f"{source}:{_today()[:7]}:warn")
+
+
+async def alert_monthly_cap(source: str) -> None:
+    """Our own monthly call budget for a source is spent: tell the admin (once a day). Users are
+    told nothing; searches carry on from the cache."""
+    await _tell_admin_once(source, MONTHLY_CAP, f"{source}:{_today()}:cap")

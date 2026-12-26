@@ -18,7 +18,7 @@ from config import settings
 from database import get_database
 from services.markets import search_locations
 from services.cv_parser import flatten_skills, search_skills_from_cv
-from services import search_cache
+from services import api_quota, search_cache, search_plan
 from services import source_errors as se
 from services.job_age import DEAD_LISTING_MARKERS, is_stale
 from services.job_dedup import (
@@ -131,6 +131,9 @@ async def crawl_jobs_for_user_jooble(
     def _at_cap() -> bool:
         return dead or (max_stored is not None and stored >= max_stored)
 
+    extras = search_plan.ExtraBudget()  # real calls beyond the primary role this run
+    capped = False  # the month is used up: serve the cache, make no real call
+
     async with httpx.AsyncClient(timeout=15) as client:
         for term in search_terms:
             if _at_cap():
@@ -141,6 +144,13 @@ async def crawl_jobs_for_user_jooble(
                 jooble_loc = _jooble_location(raw_location)
 
                 async def _fetch(term=term, jooble_loc=jooble_loc):
+                    # Counted here, not before the cache lookup: a cached answer costs no call.
+                    if search_plan.is_extra(term, search_terms):
+                        extras.take()
+                    if capped or not await api_quota.reserve(
+                        "jooble", settings.jooble_monthly_cap
+                    ):
+                        raise search_plan.MonthlyCapReached()
                     await asyncio.sleep(1.5)
                     resp = await client.post(
                         f"{JOOBLE_BASE}/{settings.jooble_api_key}",
@@ -157,6 +167,17 @@ async def crawl_jobs_for_user_jooble(
                     data = await search_cache.cached_fetch(
                         "jooble", (term, jooble_loc), _fetch, cache_max_age
                     )
+                except search_plan.ExtraCallsUsed:
+                    continue  # cached pairs after this one are still free
+                except search_plan.MonthlyCapReached:
+                    if not capped:
+                        print(
+                            f"[jooble] monthly cap of {settings.jooble_monthly_cap} calls reached; "
+                            "serving cached results only"
+                        )
+                        await se.alert_monthly_cap("jooble")
+                    capped = True
+                    continue  # the rest of the cache is still served
                 except Exception as e:
                     print(f"[jooble] Error for '{term}' @ '{raw_location}': {e}")
                     kind = se.classify_exception(e)

@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
+import { CountryPicker } from "../../../components/CountryPicker";
 import { askConfirm } from "../../../components/askConfirm";
 import type { Market, UserPreferences } from "../../../types";
 import {
   addMarket,
+  addMarkets,
   COUNTRIES,
   knownCountry,
   MAX_CITIES,
@@ -16,6 +18,7 @@ import {
 import { isUnknownCountry, needsAnswer } from "../../../utils/profileCompleteness";
 import { EditableRow } from "../EditableRow";
 import { usePrefs } from "../usePrefs";
+import { errorText } from "../useRowDraft";
 
 export const COUNTRY_FIELDS = [
   "markets",
@@ -62,6 +65,27 @@ export function marketSummary(m: Market): string {
 export const marketProblem = (m: Market) =>
   knownCountry(m.country) ? marketsError([m]) : "Pick a country from the list.";
 
+/** Runs a remove and keeps the server's reason when it fails, so the row says why it stayed. */
+function useRemove(onRemove: () => void | Promise<void>) {
+  const [error, setError] = useState("");
+  const remove = async () => {
+    setError("");
+    try {
+      await onRemove();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  return {
+    remove,
+    failed: error ? (
+      <p role="alert" className="s2-error">
+        {error}
+      </p>
+    ) : null,
+  };
+}
+
 /** Fix a saved card whose country is not on the list: pick the real one, or remove the card. */
 function FixCountry({
   draft,
@@ -75,6 +99,7 @@ function FixCountry({
   onRemove: () => void;
 }) {
   const suggestion = suggestCountry(draft.country);
+  const { remove, failed } = useRemove(onRemove);
   return (
     <div className="s2-stack" style={{ maxWidth: "none" }}>
       {suggestion && !taken.includes(suggestion) && (
@@ -98,9 +123,10 @@ function FixCountry({
           <option key={c}>{c}</option>
         ))}
       </select>
-      <button type="button" className="btn btn-ghost btn-sm s2-remove" onClick={onRemove}>
+      <button type="button" className="btn btn-ghost btn-sm s2-remove" onClick={remove}>
         <Trash2 size={13} /> Remove {draft.country}
       </button>
+      {failed}
     </div>
   );
 }
@@ -115,6 +141,7 @@ function MarketEditor({
   onRemove: () => void;
 }) {
   const remote = draft.country === "Remote";
+  const { remove, failed } = useRemove(onRemove);
   return (
     <div className="s2-stack" style={{ maxWidth: "none" }}>
       <label className="s2-check">
@@ -202,15 +229,15 @@ function MarketEditor({
           <input
             className="input"
             aria-label={`${draft.country} cities`}
-            key={draft.cities.join(",")}
             defaultValue={draft.cities.join(", ")}
             onChange={(e) => update({ cities: parseCities(e.target.value) })}
           />
         </label>
       )}
-      <button type="button" className="btn btn-ghost btn-sm s2-remove" onClick={onRemove}>
+      <button type="button" className="btn btn-ghost btn-sm s2-remove" onClick={remove}>
         <Trash2 size={13} /> Remove {draft.country}
       </button>
+      {failed}
     </div>
   );
 }
@@ -313,19 +340,14 @@ export function CountriesSection() {
           }
         >
           {({ draft, update }) => (
-            <select
-              className="input"
-              aria-label="Country to add"
-              disabled={full}
+            <CountryPicker
+              taken={markets.map((m) => m.country)}
               value={draft.country}
-              onChange={(e) => update({ country: e.target.value })}
-              style={{ maxWidth: 260 }}
-            >
-              <option value="">Choose a country</option>
-              {COUNTRIES.filter((c) => !markets.some((m) => m.country === c)).map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
+              onChange={(country) => update({ country })}
+              onAddMany={(list) =>
+                saveRowWith((fresh) => ({ markets: addMarkets(fresh.markets ?? [], list) }))
+              }
+            />
           )}
         </EditableRow>
 

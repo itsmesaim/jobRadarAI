@@ -15,7 +15,7 @@ const PROBLEM: Record<string, string> = {
   rate_limit: "rate limited",
   auth: "key rejected",
   network: "not responding",
-  missing_key: "key not set",
+  missing_key: "not connected yet, add its API key on the server",
 };
 const OPERATION: Record<string, string> = {
   chat: "Job chat",
@@ -139,20 +139,26 @@ export function HealthPage({ basePath }: { basePath: string }) {
               key={k}
               state={v ? "ok" : "warn"}
               label={SOURCE[k] || k}
-              value={v ? "Key set" : "No key"}
+              value={v ? "Connected" : "Not connected, add its API key on the server"}
             />
           ))}
-          {h.jsearch_quota && (
+          {h.jsearch_usage && (
             <Line
               state={
-                h.jsearch_quota.remaining <= 0
-                  ? "bad"
-                  : h.jsearch_quota.remaining <= 20
-                    ? "warn"
-                    : "ok"
+                !h.jsearch_usage.key_set
+                  ? "off"
+                  : h.jsearch_usage.free_left <= 0
+                    ? "bad"
+                    : h.jsearch_usage.warning
+                      ? "warn"
+                      : "ok"
               }
-              label="JSearch calls left this month"
-              value={`${h.jsearch_quota.remaining} of ${h.jsearch_quota.cap}`}
+              label="JSearch requests this month"
+              value={
+                h.jsearch_usage.key_set
+                  ? `${h.jsearch_usage.requests_used} of ${h.jsearch_usage.free_cap}`
+                  : "Key not set"
+              }
             />
           )}
           <Line

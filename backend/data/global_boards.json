@@ -1,0 +1,317 @@
+[
+  {
+    "board": "ashby:airwallex",
+    "company": "Airwallex",
+    "verified": "2026-12-26",
+    "developer_jobs": 105,
+    "usable_jobs": 102
+  },
+  {
+    "board": "greenhouse:binance",
+    "company": "Binance",
+    "verified": "2026-12-26",
+    "developer_jobs": 35,
+    "usable_jobs": 35
+  },
+  {
+    "board": "greenhouse:block",
+    "company": "Block",
+    "verified": "2026-12-26",
+    "developer_jobs": 44,
+    "usable_jobs": 44
+  },
+  {
+    "board": "greenhouse:adyen",
+    "company": "Adyen",
+    "verified": "2026-12-26",
+    "developer_jobs": 26,
+    "usable_jobs": 17
+  },
+  {
+    "board": "greenhouse:celonis",
+    "company": "Celonis",
+    "verified": "2026-12-26",
+    "developer_jobs": 93,
+    "usable_jobs": 93
+  },
+  {
+    "board": "greenhouse:cloudflare",
+    "company": "Cloudflare",
+    "verified": "2026-12-26",
+    "developer_jobs": 150,
+    "usable_jobs": 32
+  },
+  {
+    "board": "ashby:cohere",
+    "company": "Cohere",
+    "verified": "2026-12-26",
+    "developer_jobs": 33,
+    "usable_jobs": 32
+  },
+  {
+    "board": "greenhouse:datadog",
+    "company": "Datadog",
+    "verified": "2026-12-26",
+    "developer_jobs": 22,
+    "usable_jobs": 22
+  },
+  {
+    "board": "greenhouse:elastic",
+    "company": "Elastic",
+    "verified": "2026-12-26",
+    "developer_jobs": 138,
+    "usable_jobs": 138
+  },
+  {
+    "board": "ashby:elevenlabs",
+    "company": "ElevenLabs",
+    "verified": "2026-12-26",
+    "developer_jobs": 27,
+    "usable_jobs": 27
+  },
+  {
+    "board": "greenhouse:gocardless",
+    "company": "GoCardless",
+    "verified": "2026-12-26",
+    "developer_jobs": 8,
+    "usable_jobs": 8
+  },
+  {
+    "board": "greenhouse:intercom",
+    "company": "Intercom",
+    "verified": "2026-12-26",
+    "developer_jobs": 38,
+    "usable_jobs": 38
+  },
+  {
+    "board": "ashby:lovable",
+    "company": "Lovable",
+    "verified": "2026-12-26",
+    "developer_jobs": 28,
+    "usable_jobs": 10
+  },
+  {
+    "board": "greenhouse:okta",
+    "company": "Okta",
+    "verified": "2026-12-26",
+    "developer_jobs": 142,
+    "usable_jobs": 137
+  },
+  {
+    "board": "lever:palantir",
+    "company": "Palantir",
+    "verified": "2026-12-26",
+    "developer_jobs": 185,
+    "usable_jobs": 185
+  },
+  {
+    "board": "greenhouse:stripe",
+    "company": "Stripe",
+    "verified": "2026-12-26",
+    "developer_jobs": 124,
+    "usable_jobs": 96
+  },
+  {
+    "board": "greenhouse:sumup",
+    "company": "SumUp",
+    "verified": "2026-12-26",
+    "developer_jobs": 18,
+    "usable_jobs": 18
+  },
+  {
+    "board": "greenhouse:tide",
+    "company": "Tide",
+    "verified": "2026-12-26",
+    "developer_jobs": 14,
+    "usable_jobs": 14
+  },
+  {
+    "board": "greenhouse:twilio",
+    "company": "Twilio",
+    "verified": "2026-12-26",
+    "developer_jobs": 41,
+    "usable_jobs": 41
+  },
+  {
+    "board": "greenhouse:druva",
+    "company": "Druva",
+    "verified": "2026-12-26",
+    "developer_jobs": 5,
+    "usable_jobs": 5
+  },
+  {
+    "board": "lever:meesho",
+    "company": "Meesho",
+    "verified": "2026-12-26",
+    "developer_jobs": 5,
+    "usable_jobs": 5
+  },
+  {
+    "board": "lever:mindtickle",
+    "company": "Mindtickle",
+    "verified": "2026-12-26",
+    "developer_jobs": 5,
+    "usable_jobs": 5
+  },
+  {
+    "board": "ashby:sarvam",
+    "company": "Sarvam AI",
+    "verified": "2026-12-26",
+    "developer_jobs": 21,
+    "usable_jobs": 21
+  },
+  {
+    "board": "lever:zeta",
+    "company": "Zeta",
+    "verified": "2026-12-26",
+    "developer_jobs": 8,
+    "usable_jobs": 8
+  },
+  {
+    "board": "greenhouse:zscaler",
+    "company": "Zscaler",
+    "verified": "2026-12-26",
+    "developer_jobs": 103,
+    "usable_jobs": 98
+  },
+  {
+    "board": "greenhouse:anthropic",
+    "company": "Anthropic",
+    "verified": "2026-12-26",
+    "developer_jobs": 194,
+    "usable_jobs": 190
+  },
+  {
+    "board": "greenhouse:brex",
+    "company": "Brex",
+    "verified": "2026-12-26",
+    "developer_jobs": 62,
+    "usable_jobs": 62
+  },
+  {
+    "board": "greenhouse:coinbase",
+    "company": "Coinbase",
+    "verified": "2026-12-26",
+    "developer_jobs": 81,
+    "usable_jobs": 81
+  },
+  {
+    "board": "greenhouse:databricks",
+    "company": "Databricks",
+    "verified": "2026-12-26",
+    "developer_jobs": 178,
+    "usable_jobs": 177
+  },
+  {
+    "board": "greenhouse:mongodb",
+    "company": "MongoDB",
+    "verified": "2026-12-26",
+    "developer_jobs": 111,
+    "usable_jobs": 81
+  },
+  {
+    "board": "ashby:openai",
+    "company": "OpenAI",
+    "verified": "2026-12-26",
+    "developer_jobs": 328,
+    "usable_jobs": 317
+  },
+  {
+    "board": "greenhouse:pinterest",
+    "company": "Pinterest",
+    "verified": "2026-12-26",
+    "developer_jobs": 48,
+    "usable_jobs": 46
+  },
+  {
+    "board": "greenhouse:reddit",
+    "company": "Reddit",
+    "verified": "2026-12-26",
+    "developer_jobs": 68,
+    "usable_jobs": 68
+  },
+  {
+    "board": "greenhouse:robinhood",
+    "company": "Robinhood",
+    "verified": "2026-12-26",
+    "developer_jobs": 79,
+    "usable_jobs": 79
+  },
+  {
+    "board": "greenhouse:scaleai",
+    "company": "Scale AI",
+    "verified": "2026-12-26",
+    "developer_jobs": 54,
+    "usable_jobs": 54
+  },
+  {
+    "board": "greenhouse:toast",
+    "company": "Toast",
+    "verified": "2026-12-26",
+    "developer_jobs": 51,
+    "usable_jobs": 51
+  },
+  {
+    "board": "greenhouse:waymo",
+    "company": "Waymo",
+    "verified": "2026-12-26",
+    "developer_jobs": 133,
+    "usable_jobs": 125
+  },
+  {
+    "board": "greenhouse:canonical",
+    "company": "Canonical",
+    "verified": "2026-12-26",
+    "developer_jobs": 105,
+    "usable_jobs": 14
+  },
+  {
+    "board": "greenhouse:gitlab",
+    "company": "GitLab",
+    "verified": "2026-12-26",
+    "developer_jobs": 55,
+    "usable_jobs": 55
+  },
+  {
+    "board": "greenhouse:grafanalabs",
+    "company": "Grafana Labs",
+    "verified": "2026-12-26",
+    "developer_jobs": 26,
+    "usable_jobs": 26
+  },
+  {
+    "board": "ashby:render",
+    "company": "Render",
+    "verified": "2026-12-26",
+    "developer_jobs": 19,
+    "usable_jobs": 19
+  },
+  {
+    "board": "ashby:resend",
+    "company": "Resend",
+    "verified": "2026-12-26",
+    "developer_jobs": 12,
+    "usable_jobs": 12
+  },
+  {
+    "board": "ashby:supabase",
+    "company": "Supabase",
+    "verified": "2026-12-26",
+    "developer_jobs": 32,
+    "usable_jobs": 32
+  },
+  {
+    "board": "ashby:temporal",
+    "company": "Temporal",
+    "verified": "2026-12-26",
+    "developer_jobs": 34,
+    "usable_jobs": 34
+  },
+  {
+    "board": "greenhouse:vercel",
+    "company": "Vercel",
+    "verified": "2026-12-26",
+    "developer_jobs": 24,
+    "usable_jobs": 24
+  }
+]

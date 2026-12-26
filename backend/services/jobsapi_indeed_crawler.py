@@ -13,7 +13,7 @@ from bson import ObjectId
 
 from config import settings
 from database import get_database
-from services import search_cache
+from services import search_cache, search_plan
 from services import source_errors as se
 from services.markets import search_locations
 from services.cv_parser import flatten_skills, search_skills_from_cv
@@ -62,8 +62,8 @@ def _build_search_terms(user: dict) -> list[str]:
     return unique[:10]
 
 
-def _detect_country_code(location: str) -> str:
-    """Auto-detect Indeed countryCode from free-text location string.
+def _known_code(location: str) -> str | None:
+    """The countryCode for the places we know by name, else None.
     Whole words only: "Milwaukee" must not hit "uk", "Indiana" not "india"."""
     words = " ".join(re.findall(r"[a-z]+", location.lower()))
     loc = f" {words} "
@@ -135,7 +135,13 @@ def _detect_country_code(location: str) -> str:
         f" {x} " in loc for x in ["remote", "worldwide", "global", "anywhere", "europe"]
     ):
         return "us"  # Indeed's remote/global jobs indexed under US
-    return "us"  # safe default
+    return None
+
+
+def _detect_country_code(location: str) -> str:
+    """Indeed's countryCode. Unknown places stay "us": the Indeed API is only trusted with the
+    countries listed above. JSearch has its own, wider list (jsearch_crawler.country_code)."""
+    return _known_code(location) or "us"
 
 
 def _detect_location_string(location: str) -> str:
@@ -197,6 +203,7 @@ async def crawl_jobs_for_user_jobsapi(
     skipped = 0
     errors: list[dict] = []
     dead = False  # quota / rate limit / auth: stop calling this source
+    extras = search_plan.ExtraBudget()  # real calls beyond the primary role this run
 
     def _at_cap() -> bool:
         return dead or (max_stored is not None and stored >= max_stored)
@@ -214,6 +221,9 @@ async def crawl_jobs_for_user_jobsapi(
                 async def _fetch(
                     term=term, location_str=location_str, country_code=country_code
                 ):
+                    # Only a real call is counted: a cached answer never gets here.
+                    if search_plan.is_extra(term, search_terms):
+                        extras.take()
                     await asyncio.sleep(1.5)
                     resp = await client.get(
                         f"{BASE_URL}/v2/indeed/search",
@@ -237,6 +247,8 @@ async def crawl_jobs_for_user_jobsapi(
                         _fetch,
                         cache_max_age,
                     )
+                except search_plan.ExtraCallsUsed:
+                    continue  # cached pairs after this one are still free
                 except httpx.HTTPStatusError as e:
                     body = e.response.text[:200] if e.response is not None else ""
                     print(

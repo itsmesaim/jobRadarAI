@@ -38,9 +38,15 @@ def _per_feature_limits(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_builtin_boards(monkeypatch):
+    """The shipped list is 45 real companies. Only the tests about it turn it on."""
+    monkeypatch.setattr(settings, "global_boards_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_job_api_keys(monkeypatch):
     """backend/.env may hold a real JSearch key. A test must never spend its quota."""
-    monkeypatch.setattr(settings, "jsearch_key", "")
+    monkeypatch.setattr(settings, "openwebninja_api_key", "")
 
 
 @pytest.fixture

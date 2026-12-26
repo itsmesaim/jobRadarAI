@@ -9,6 +9,7 @@ The prefix comes from .env - do not hardcode real value in code.
 Example final URL (whatever you set in .env): /k9x7p2mQvL4r/users
 """
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -18,9 +19,10 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     HTTPException,
+    Query,
     status as http_status,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from database import get_database
 from services.erasure import erase_user_data
@@ -1094,13 +1096,116 @@ async def credit_report(days: int = 7, user=Depends(get_current_user)):
     return await ai_credits.credit_report(days)
 
 
+# ── JSearch usage ────────────────────────────────────────────────────────────
+
+
+class SearchSettings(BaseModel):
+    monthly_free_cap: int | None = Field(None, ge=0, le=100000)
+    monthly_total_cap: int | None = Field(None, ge=0, le=100000)
+    per_user_daily_limit: int | None = Field(None, ge=0, le=1000)
+    allow_paid: bool | None = None
+
+
+@router.get("/search-usage")
+async def admin_search_usage(user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import jsearch_budget
+
+    return await jsearch_budget.usage()
+
+
+@router.patch("/search-settings")
+async def admin_search_settings(body: SearchSettings, user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import jsearch_budget
+
+    patch = body.model_dump(exclude_none=True)
+    cfg = {**await jsearch_budget.get_settings(), **patch}
+    if cfg["monthly_total_cap"] < cfg["monthly_free_cap"]:
+        raise HTTPException(
+            status_code=422,
+            detail="The monthly total (free + paid) cannot be below the free requests.",
+        )
+    saved = await jsearch_budget.save_settings(patch)
+    await _audit(user, "search_settings", str(patch))
+    return saved
+
+
+@router.get("/search-requests")
+async def admin_search_requests(
+    user_q: str = Query("", alias="user", max_length=200),
+    date_from: str = Query("", max_length=10),
+    date_to: str = Query("", max_length=10),
+    tier: Literal["", "free", "paid", "cache"] = "",
+    ok: Literal["", "yes", "no"] = "",
+    skip: int = Query(0, ge=0, le=100000),
+    limit: int = Query(50, ge=1, le=200),
+    user=Depends(get_current_user),
+):
+    """The request log, newest first. `user` is an email (part of it) or a user id."""
+    _require_admin(user)
+    db = get_database()
+    q: dict = {"provider": "jsearch"}
+    if user_q.strip():
+        needle = user_q.strip()
+        ids = [
+            str(u["_id"])
+            async for u in db.users.find(
+                {"email": {"$regex": re.escape(needle), "$options": "i"}}, {"_id": 1}
+            ).limit(50)
+        ]
+        q["user_id"] = {"$in": [*ids, needle]}
+    when: dict = {}
+    try:
+        if date_from:
+            when["$gte"] = datetime.fromisoformat(date_from).replace(
+                tzinfo=timezone.utc
+            )
+        if date_to:
+            when["$lt"] = datetime.fromisoformat(date_to).replace(
+                tzinfo=timezone.utc
+            ) + timedelta(days=1)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Dates look like 2026-12-31.")
+    if when:
+        q["at"] = when
+    if tier:
+        q["tier"] = tier
+    if ok:
+        q["ok"] = ok == "yes"
+    total = await db.search_requests.count_documents(q)
+    rows = [
+        r
+        async for r in db.search_requests.find(q).sort("at", -1).skip(skip).limit(limit)
+    ]
+    emails = {
+        str(u["_id"]): u.get("email", "")
+        async for u in db.users.find(
+            {
+                "_id": {
+                    "$in": [
+                        ObjectId(r["user_id"])
+                        for r in rows
+                        if ObjectId.is_valid(r["user_id"])
+                    ]
+                }
+            },
+            {"email": 1},
+        )
+    }
+    for r in rows:
+        r["id"] = str(r.pop("_id"))
+        r["user_email"] = emails.get(r["user_id"], "")
+    return {"total": total, "requests": rows}
+
+
 # ── Health ───────────────────────────────────────────────────────────────────
 @router.get("/health-report")
 async def admin_health_report(user=Depends(get_current_user)):
     _require_admin(user)
     import time
 
-    from services import ai_billing, api_quota, search_cache
+    from services import ai_billing, api_quota, jsearch_budget, search_cache
     from services.email import smtp_configured
     from services.llm import provider_api_key
     from services.scheduler import scheduler
@@ -1126,9 +1231,10 @@ async def admin_health_report(user=Depends(get_current_user)):
         "job_sources": {
             "jooble": bool(settings.jooble_api_key),
             "indeed": bool(settings.jobsapi_key),
-            "jsearch": bool(settings.jsearch_key),
+            "jsearch": bool(settings.openwebninja_api_key),
         },
         "jsearch_quota": await api_quota.usage("jsearch", settings.jsearch_monthly_cap),
+        "jsearch_usage": await jsearch_budget.usage(),
         "scheduler": {
             "running": bool(scheduler.running),
             "last_cycle_started": state.get("started_at"),

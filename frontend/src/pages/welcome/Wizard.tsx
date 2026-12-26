@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
+import { CountryPicker } from "../../components/CountryPicker";
 import { cvApi, userApi } from "../../api/index";
 import { APP_NAME } from "../../config";
 import type { Market } from "../../types";
 import { fromServer } from "../../utils/defaultPrefs";
-import { addMarket, COUNTRIES, MAX_MARKETS, suggestCountry } from "../../utils/markets";
+import { addMarket, addMarkets, suggestCountry } from "../../utils/markets";
 import { getReadyGaps, isUnknownCountry } from "../../utils/profileCompleteness";
 import { PREFERENCES_KEY } from "../../utils/queryKeys";
 import { EXPERIENCE_LEVELS } from "../settings/constants";
@@ -222,19 +223,12 @@ export function Wizard() {
             ),
           )}
           <div className="s2-actions">
-            <select
-              className="input"
-              aria-label="Country to add"
+            <CountryPicker
+              taken={form.markets.map((m) => m.country)}
               value={country}
-              disabled={form.markets.length >= MAX_MARKETS}
-              onChange={(e) => setCountry(e.target.value)}
-              style={{ maxWidth: 260 }}
-            >
-              <option value="">Choose a country</option>
-              {COUNTRIES.filter((c) => !form.markets.some((m) => m.country === c)).map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
+              onChange={setCountry}
+              onAddMany={(list) => set({ markets: addMarkets(form.markets, list) })}
+            />
             <button
               type="button"
               className="btn btn-secondary"

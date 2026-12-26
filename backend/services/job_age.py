@@ -93,7 +93,9 @@ def age_prefs(user: dict | None) -> dict:
     def pick(key: str, default: int) -> int:
         v = u.get(key)
         return (
-            v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else default
+            v
+            if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 365
+            else default
         )
 
     return {

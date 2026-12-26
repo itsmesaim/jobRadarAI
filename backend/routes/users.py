@@ -83,13 +83,13 @@ class UserPreferences(BaseModel):
     # Capped: both go into every rating prompt.
     about_me: str = ""  # user's notes, CV parse never writes it
     about_me_from_cv: str = ""  # CV summary, set on upload
-    showcase_projects: list[str] = (
-        []
-    )  # flagship work to lead tailored CVs, any user's list
+    showcase_projects: list[
+        str
+    ] = []  # flagship work to lead tailored CVs, any user's list
     email_reminders_enabled: bool = True  # daily high-score apply nudges via SMTP
-    reminder_hours: list[int] = (
-        []
-    )  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
+    reminder_hours: list[
+        int
+    ] = []  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
     timezone: str = ""  # IANA tz; empty = UTC until they pick one in Settings
     # "" = app default. Otherwise must match an active entry in the
     # admin-managed AI model catalog (services/ai_models.py), validated in
@@ -202,6 +202,11 @@ async def update_preferences(
                 )
 
     async def _validate_model_choice(provider_key: str, model_key: str, purpose: str):
+        if (prefs[provider_key], prefs[model_key]) == (
+            user.get(provider_key) or "",
+            user.get(model_key) or "",
+        ):
+            return  # sent back as saved: a model that left the catalog must not block a save
         if prefs[provider_key]:
             catalog_entry = await get_model(
                 prefs[provider_key], prefs[model_key], purpose
@@ -264,8 +269,9 @@ async def update_preferences(
         if prefs[key] is not None:
             updates[key] = prefs[key]
     if any(prefs[k] is not None for k in age_keys):
-        merged = age_prefs({**user, **updates})
-        if merged["tag"] >= merged["old"]:
+        merged, before = age_prefs({**user, **updates}), age_prefs(user)
+        changed = (merged["tag"], merged["old"]) != (before["tag"], before["old"])
+        if changed and merged["tag"] >= merged["old"]:
             raise HTTPException(
                 status_code=422,
                 detail="Tag jobs as old before you move them to Old jobs: the first number must be smaller.",
@@ -365,44 +371,66 @@ async def get_faq(q: str = "", user=Depends(get_current_user)):
     return {"items": list_faq(), "model": "none"}
 
 
+LEVELS = ("intern", "graduate", "junior", "mid", "senior")
+OLD_LEVELS = {"entry": "junior", "lead": "senior"}  # names we used to accept
+
+
+def clean_level(value) -> str:
+    """A saved level the save accepts. Old names map over; empty or unknown becomes mid."""
+    v = value.strip().lower() if isinstance(value, str) else ""
+    v = OLD_LEVELS.get(v, v)
+    return v if v in LEVELS else "mid"
+
+
+def _text(user: dict, key: str) -> str:
+    v = user.get(key)
+    return v if isinstance(v, str) else ""
+
+
+def _items(user: dict, key: str) -> list:
+    v = user.get(key)
+    return v if isinstance(v, list) else []
+
+
 @router.get("/preferences")
 async def get_preferences(user=Depends(get_current_user)):
+    """Everything here goes straight back to PATCH when one row is saved, so an old saved value
+    the PATCH model would refuse (a retired level, null, out of range) is cleaned on the way out."""
     return {
         "markets": markets_of(user),
         "locations_left_out": dropped_from_legacy(user),
         **{f"link_{key}": url for key, url in links_of(user).items()},
-        "switching_from": user.get("switching_from", ""),
-        "switching_to": user.get("switching_to", ""),
-        "primary_role": user.get("primary_role", ""),
-        "secondary_roles": user.get("secondary_roles", []),
+        "switching_from": _text(user, "switching_from"),
+        "switching_to": _text(user, "switching_to"),
+        "primary_role": _text(user, "primary_role"),
+        "secondary_roles": _items(user, "secondary_roles"),
         "job_tag_days": age_prefs(user)["tag"],
         "job_old_days": age_prefs(user)["old"],
         "followup_days": age_prefs(user)["followup"],
         "saved_followup_days": age_prefs(user)["saved"],
         "use_salary_in_rating": bool(user.get("use_salary_in_rating", False)),
-        "key_skills": user.get("key_skills", []),
-        "experience_level": user.get("experience_level", "mid"),
-        "nationality": user.get("nationality", ""),
-        "visa_status": user.get("visa_status", ""),
-        "work_authorization": user.get("work_authorization", ""),
-        "avoid_industries": user.get("avoid_industries", []),
-        "work_mode": user.get(
-            "work_mode", {"remote": True, "hybrid": True, "onsite": False}
-        ),
-        "about_me": user.get("about_me", ""),
-        "about_me_from_cv": user.get("about_me_from_cv", ""),
-        "showcase_projects": user.get("showcase_projects", []),
+        "key_skills": _items(user, "key_skills"),
+        "experience_level": clean_level(user.get("experience_level")),
+        "nationality": _text(user, "nationality"),
+        "visa_status": _text(user, "visa_status"),
+        "work_authorization": _text(user, "work_authorization"),
+        "avoid_industries": _items(user, "avoid_industries"),
+        "work_mode": user.get("work_mode")
+        or {"remote": True, "hybrid": True, "onsite": False},
+        "about_me": _text(user, "about_me"),
+        "about_me_from_cv": _text(user, "about_me_from_cv"),
+        "showcase_projects": _items(user, "showcase_projects"),
         "email_reminders_enabled": user.get("email_reminders_enabled", True),
-        "reminder_hours": user.get("reminder_hours", []),
-        "timezone": user.get("timezone", ""),
-        "rating_provider": user.get("rating_provider", ""),
-        "rating_model": user.get("rating_model", ""),
+        "reminder_hours": _items(user, "reminder_hours"),
+        "timezone": _text(user, "timezone"),
+        "rating_provider": _text(user, "rating_provider"),
+        "rating_model": _text(user, "rating_model"),
         "rating_model_request": user.get("rating_model_request"),
-        "apply_pack_provider": user.get("apply_pack_provider", ""),
-        "apply_pack_model": user.get("apply_pack_model", ""),
+        "apply_pack_provider": _text(user, "apply_pack_provider"),
+        "apply_pack_model": _text(user, "apply_pack_model"),
         "apply_pack_model_request": user.get("apply_pack_model_request"),
-        "cv_parsing_provider": user.get("cv_parsing_provider", ""),
-        "cv_parsing_model": user.get("cv_parsing_model", ""),
+        "cv_parsing_provider": _text(user, "cv_parsing_provider"),
+        "cv_parsing_model": _text(user, "cv_parsing_model"),
         "cv_parsing_model_request": user.get("cv_parsing_model_request"),
         "calibration_notes": user.get("calibration_notes", ""),
         "calibration_notes_updated_at": user.get("calibration_notes_updated_at"),
@@ -446,11 +474,7 @@ async def get_available_ai_models(
         m["data_note"] = notes.get(m["provider"], "")
 
     op = {"apply_pack": "pack", "rating": "rating"}.get(purpose)
-    for (
-        m
-    ) in (
-        models
-    ):  # what one use costs on this model, from its real price (no price is shown, only credits)
+    for m in models:  # what one use costs on this model, from its real price (no price is shown, only credits)
         est = (
             await ai_credits.estimate_credits(op, m["provider"], m["model"])
             if op
@@ -458,9 +482,7 @@ async def get_available_ai_models(
         )
         m["est_credits"] = est["credits"] if est else None
     chosen = None
-    if (
-        op
-    ):  # what this user's next call would really use, so the page can say "about N credits" first
+    if op:  # what this user's next call would really use, so the page can say "about N credits" first
         from services.ai_models import chosen_model
 
         p, mdl = await chosen_model(user, purpose)

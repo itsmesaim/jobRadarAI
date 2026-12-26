@@ -19,6 +19,32 @@ export function suggestCountry(text: string): string | undefined {
   return hits.length === 1 ? hits[0] : undefined;
 }
 
+/** Quick filters for the country picker. Names must be on the list (a test checks). */
+export const REGIONS: Record<string, readonly string[]> = {
+  Europe: [
+    "Albania", "Andorra", "Austria", "Belarus", "Belgium", "Bosnia and Herzegovina",
+    "Bulgaria", "Croatia", "Cyprus", "Czech Republic", "Denmark", "Estonia", "Finland",
+    "France", "Germany", "Greece", "Hungary", "Iceland", "Ireland", "Italy", "Kosovo",
+    "Latvia", "Liechtenstein", "Lithuania", "Luxembourg", "Malta", "Moldova", "Monaco",
+    "Montenegro", "Netherlands", "North Macedonia", "Norway", "Poland", "Portugal",
+    "Romania", "San Marino", "Serbia", "Slovakia", "Slovenia", "Spain", "Sweden",
+    "Switzerland", "Ukraine", "United Kingdom", "Vatican City",
+  ],
+  GCC: ["Bahrain", "Kuwait", "Oman", "Qatar", "Saudi Arabia", "United Arab Emirates"],
+  Americas: [
+    "Antigua and Barbuda", "Argentina", "Bahamas", "Barbados", "Belize", "Bolivia", "Brazil",
+    "Canada", "Chile", "Colombia", "Costa Rica", "Cuba", "Dominica", "Dominican Republic",
+    "Ecuador", "El Salvador", "Grenada", "Guatemala", "Guyana", "Haiti", "Honduras",
+    "Jamaica", "Mexico", "Nicaragua", "Panama", "Paraguay", "Peru", "Puerto Rico",
+    "Saint Kitts and Nevis", "Saint Lucia", "Saint Vincent and the Grenadines", "Suriname",
+    "Trinidad and Tobago", "United States", "Uruguay", "Venezuela",
+  ],
+}; // prettier-ignore
+
+/** Countries from `list` not yet taken, as many as fit under the limit. */
+export const addMarkets = (markets: Market[], list: readonly string[]): Market[] =>
+  list.reduce(addMarket, markets);
+
 export const addMarket = (markets: Market[], country: string): Market[] =>
   !country || markets.length >= MAX_MARKETS || markets.some((m) => m.country === country)
     ? markets

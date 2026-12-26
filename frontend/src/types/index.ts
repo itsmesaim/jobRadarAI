@@ -342,3 +342,42 @@ export interface PackReviewData {
 }
 
 export type PackReviewAction = "accept" | "edit" | "remove";
+
+/** JSearch (OpenWeb Ninja) usage for the admin. Requests per month. */
+export interface SearchUsage {
+  month: string;
+  month_reset: string;
+  key_set: boolean;
+  requests_used: number;
+  requests_failed: number;
+  free_used: number;
+  free_cap: number;
+  free_left: number;
+  paid_used: number;
+  spend_usd: number;
+  total_cap: number;
+  allow_paid: boolean;
+  per_user_daily_limit: number;
+  warn_at: number;
+  warning: boolean;
+  days_left: number;
+  per_day_allowance: number;
+  run_out_date: string | null;
+  needed_per_month: Record<string, number>;
+}
+
+export interface SearchRequestRow {
+  id: string;
+  at: string;
+  user_id: string;
+  user_email: string;
+  location: string;
+  query: string;
+  trigger: "scheduled" | "manual";
+  ok: boolean;
+  status: number | null;
+  jobs_returned: number;
+  jobs_new: number;
+  tier: "free" | "paid" | "cache";
+  cost_usd: number;
+}

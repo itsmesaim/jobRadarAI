@@ -52,7 +52,7 @@ def test_boards_for_user_dedups_same_board():
             "lever:a",
         ]
     }
-    assert ats._boards_for_user(user) == [("greenhouse", "stripe"), ("lever", "a")]
+    assert ats.boards_for_user(user) == [("greenhouse", "stripe"), ("lever", "a")]
 
 
 # ── board API response parsing (fake HTTP) ──────────────────────────────────

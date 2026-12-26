@@ -255,3 +255,61 @@ describe("Ready chip on the preview", () => {
     expect(await screen.findByText("Ready")).toBeTruthy();
   });
 });
+
+describe("cities box", () => {
+  it("keeps focus and the text while typing, one letter at a time", async () => {
+    h.userApi.getPreferences.mockResolvedValue(
+      server([card("Ireland", { sponsorship: "needed", cities: ["Dublin"] })]),
+    );
+    mount(<CountriesSection />);
+    await screen.findByText("Ireland", { selector: ".s2-k" });
+    fireEvent.click(within(row("Ireland")).getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Ireland cities") as HTMLInputElement;
+    box.focus();
+    for (const text of ["Galway", "Galway,", "Galway, ", "Galway, C"]) {
+      fireEvent.change(box, { target: { value: text } });
+      const now = screen.getByLabelText("Ireland cities") as HTMLInputElement;
+      expect(now).toBe(box); // the same element, never replaced
+      expect(document.activeElement).toBe(box);
+      expect(now.value).toBe(text);
+    }
+  });
+});
+
+describe("removing a country", () => {
+  const removeCard = async (country: string, button: string, others: Market[]) => {
+    h.ask.mockResolvedValue(true);
+    h.userApi.getPreferences.mockResolvedValue(server([card(country), ...others]));
+    mount(<CountriesSection />);
+    await screen.findByText(country, { selector: ".s2-k" });
+    fireEvent.click(within(row(country)).getByRole("button", { name: button }));
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`Remove ${country}`) }));
+  };
+  const ireland = card("Ireland", { sponsorship: "needed" });
+
+  it("works for a country that is not on the list", async () => {
+    await removeCard("Panvel", "Fix", [ireland]);
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences.mock.calls[0][0].markets).toEqual([ireland]),
+    );
+  });
+
+  it("works for a normal country", async () => {
+    await removeCard("Germany", "Answer", [ireland]);
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences.mock.calls[0][0].markets).toEqual([ireland]),
+    );
+  });
+
+  it.each([
+    ["Panvel", "Fix"],
+    ["Germany", "Answer"],
+  ])("a refused save of %s shows the server's reason in the row", async (country, button) => {
+    h.userApi.updatePreferences.mockRejectedValue({
+      response: { data: { detail: "Input should be 'intern', 'junior' or 'senior'" } },
+    });
+    await removeCard(country, button, [ireland]);
+    expect(await screen.findByText("Input should be 'intern', 'junior' or 'senior'")).toBeTruthy();
+    expect(screen.getByText(country, { selector: ".s2-k" })).toBeTruthy(); // still listed
+  });
+});

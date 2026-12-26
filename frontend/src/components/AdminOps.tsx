@@ -23,7 +23,7 @@ const PROBLEM_LABEL: Record<string, string> = {
   rate_limit: "rate limited",
   auth: "key rejected",
   network: "not responding",
-  missing_key: "key not set",
+  missing_key: "not connected yet, add its API key on the server",
 };
 const STATUS_LABEL: Record<string, string> = {
   ok: "OK",

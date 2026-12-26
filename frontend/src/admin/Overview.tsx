@@ -13,6 +13,7 @@ export type View =
   | "mail"
   | "news"
   | "health"
+  | "jsearch"
   | "log";
 
 const usd = (n: number | null | undefined, d = 2) => (n == null ? "-" : `$${n.toFixed(d)}`);

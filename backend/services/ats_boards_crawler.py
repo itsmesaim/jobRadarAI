@@ -8,10 +8,13 @@ Free, keyless board APIs. User supplies board URLs or `ats:slug` entries in
 from __future__ import annotations
 
 import asyncio
+import json
+import random
 import re
 from datetime import datetime, timezone
 
 from config import settings
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -24,6 +27,7 @@ from services.job_dedup import (
     insert_job_if_new,
     job_exists_for_user,
 )
+from services import search_cache
 from services.job_age import age_prefs, listing_age
 from services.jooble_crawler import _clean_html, _is_relevant_job, _mentions
 from services.markets import market_for_job, markets_of, names_other_country
@@ -204,7 +208,25 @@ def _posted_iso(raw) -> str | None:
         return None
 
 
-def _boards_for_user(user: dict) -> list[tuple[str, str]]:
+GLOBAL_BOARDS_FILE = (
+    Path(__file__).resolve().parent.parent / "data" / "global_boards.json"
+)
+
+
+def global_boards() -> list[tuple[str, str]]:
+    """The built-in boards, from data/global_boards.json. Empty when turned off or unreadable."""
+    if not settings.global_boards_enabled:
+        return []
+    try:
+        entries = json.loads(GLOBAL_BOARDS_FILE.read_text())
+    except (OSError, ValueError):
+        print("[ats] data/global_boards.json missing or unreadable", flush=True)
+        return []
+    boards = (parse_ats_board(str(e.get("board", ""))) for e in entries)
+    return [b for b in boards if b]
+
+
+def own_boards(user: dict) -> list[tuple[str, str]]:
     seen: set[tuple[str, str]] = set()
     out: list[tuple[str, str]] = []
     for entry in user.get("ats_boards") or []:
@@ -214,6 +236,32 @@ def _boards_for_user(user: dict) -> list[tuple[str, str]]:
         seen.add(parsed)
         out.append(parsed)
     return out
+
+
+def boards_for_user(user: dict) -> list[tuple[str, str]]:
+    """The user's own boards first, then the built-in ones in a fresh order each run, so a
+    per-run cap does not always favour the same companies."""
+    own = own_boards(user)
+    taken = set(own)
+    shared = [b for b in global_boards() if b not in taken]
+    random.shuffle(shared)
+    return own + shared
+
+
+# One board's listings are cached for everyone. Text is cut and the count capped so one cache
+# document stays far below Mongo's 16 MB limit.
+_CACHE_TEXT = 12000
+_CACHE_JOBS = 500
+
+
+async def _board_listings(client, ats: str, slug: str, max_age: int) -> list[dict]:
+    async def fetch():
+        jobs = (await _FETCHERS[ats](client, slug))[:_CACHE_JOBS]
+        for j in jobs:
+            j["full_text"] = (j.get("full_text") or "")[:_CACHE_TEXT]
+        return jobs
+
+    return await search_cache.cached_fetch("ats", (ats, slug), fetch, max_age)
 
 
 async def _fetch_greenhouse(client: httpx.AsyncClient, slug: str) -> list[dict]:
@@ -351,107 +399,138 @@ async def check_board(entry: str) -> tuple[bool, int, str]:
 
 
 async def crawl_jobs_for_user_ats_boards(
-    user: dict, max_stored: int | None = None
+    user: dict,
+    max_stored: int | None = None,
+    cache_max_age: int = search_cache.AUTO_MAX_AGE,
 ) -> dict:
     db = get_database()
     fresh = await db.users.find_one({"_id": ObjectId(user["_id"])})
     if fresh:
         user = fresh
 
-    boards = _boards_for_user(user)
+    boards = boards_for_user(user)
     found = stored = skipped = new_old = 0
     old_days = age_prefs(user)["old"]
     errors: list[dict] = []
     if not boards:
         return {"found": 0, "stored": 0, "skipped": 0, "boards": 0, "errors": []}
 
-    def _at_cap() -> bool:
-        return max_stored is not None and stored >= max_stored
+    own = set(own_boards(user))
+    # One search never stores more than this for one user, however many boards there are.
+    cap = min(
+        max_stored or settings.ats_max_stored_per_run, settings.ats_max_stored_per_run
+    )
 
+    def _at_cap() -> bool:
+        return stored >= cap
+
+    # Fetch every board at once but a few at a time. Cached boards cost nothing, and one
+    # failing board is only its own result, never the whole search.
+    gate = asyncio.Semaphore(max(1, settings.ats_board_concurrency))
     headers = {"User-Agent": _USER_AGENT, "Accept": "application/json"}
+
     async with httpx.AsyncClient(timeout=25, headers=headers) as client:
-        for ats, slug in boards:
-            if _at_cap():
+
+        async def load(ats: str, slug: str):
+            async with gate:
+                return await _board_listings(client, ats, slug, cache_max_age)
+
+        loaded = await asyncio.gather(
+            *(load(a, sl) for a, sl in boards), return_exceptions=True
+        )
+
+    failed_own = failed_shared = 0
+    for (ats, slug), listings in zip(boards, loaded):
+        if isinstance(listings, BaseException):
+            print(f"[ats] {ats}:{slug} error: {type(listings).__name__}", flush=True)
+            if (ats, slug) in own:
+                failed_own += 1
+            else:
+                failed_shared += 1
+    shared_total = len(boards) - len(own)
+    # A broken company page is not the user's problem. Report only their own boards, or the
+    # built-in set failing as a whole (no network, say).
+    if failed_own or (shared_total and failed_shared == shared_total and not own):
+        errors.append({"source": "ats", "kind": "network"})
+
+    user_id = str(user["_id"])
+    for (ats, slug), listings in zip(boards, loaded):
+        if _at_cap():
+            break
+        if isinstance(listings, BaseException):
+            continue
+        mine = (ats, slug) in own
+        per_board = _MAX_PER_BOARD if mine else settings.global_board_max_per_run
+        print(f"[ats] {ats}:{slug} → {len(listings)} openings", flush=True)
+        kept = 0
+        for job in listings:
+            if _at_cap() or kept >= per_board:
                 break
-            fetcher = _FETCHERS[ats]
-            try:
-                await asyncio.sleep(0.35)
-                listings = await fetcher(client, slug)
-            except Exception as e:
-                print(f"[ats] {ats}:{slug} error: {e}", flush=True)
-                if not any(x["source"] == "ats" for x in errors):
-                    errors.append({"source": "ats", "kind": "network"})
+            url = job.get("url") or ""
+            title = job.get("title") or "Unknown Role"
+            company = job.get("company") or slug
+            location = job.get("location") or ""
+            full_text = job.get("full_text") or ""
+            if mine:
+                found += 1
+
+            if not url or len(full_text) < 80:
+                skipped += 1
+                continue
+            # Cheap checks first: a built-in board lists hundreds of jobs for other people.
+            if not board_job_ok(user, title, location):
+                skipped += 1
+                continue
+            if not _is_relevant_job(full_text, job.get("snippet") or "", user):
+                skipped += 1
+                continue
+            if not mine:
+                found += 1
+            if await job_exists_for_user(
+                db,
+                user_id=user_id,
+                url=url,
+                title=title,
+                company=company,
+                location=location,
+            ):
+                skipped += 1
                 continue
 
-            print(f"[ats] {ats}:{slug} → {len(listings)} openings", flush=True)
-            kept = 0
-            for job in listings:
-                if _at_cap() or kept >= _MAX_PER_BOARD:
-                    break
-                found += 1
-                url = job.get("url") or ""
-                title = job.get("title") or "Unknown Role"
-                company = job.get("company") or slug
-                location = job.get("location") or ""
-                full_text = job.get("full_text") or ""
-                user_id = str(user["_id"])
-
-                if not url or len(full_text) < 80:
-                    skipped += 1
-                    continue
-                if await job_exists_for_user(
-                    db,
-                    user_id=user_id,
-                    url=url,
-                    title=title,
-                    company=company,
-                    location=location,
-                ):
-                    skipped += 1
-                    continue
-                if not board_job_ok(user, title, location):
-                    skipped += 1
-                    continue
-                if not _is_relevant_job(full_text, job.get("snippet") or "", user):
-                    skipped += 1
-                    continue
-
-                posted_at = _posted_iso(job.get("posted_at"))
-
-                doc = {
-                    "title": title,
-                    "url": url,
-                    "url_hash": hash_url(url),
-                    "content_fingerprint": content_fingerprint(
-                        title, company, location
-                    ),
-                    "snippet": (job.get("snippet") or full_text)[:400],
-                    "full_text": full_text,
-                    "company": company,
-                    "location": location,
-                    "salary_text": "",
-                    "source": job["source"],
-                    "query": job.get("query") or f"{ats}:{slug}",
-                    "search_location": location,
-                    "crawled_at": datetime.now(timezone.utc),
-                    "posted_at": posted_at,
-                    "crawled_by": user_id,
-                    "ratings": {},
-                }
-                if not await insert_job_if_new(db, doc):  # another scraper stored it
-                    skipped += 1
-                    continue
-                stored += 1
-                kept += 1
-                if listing_age(doc)[0] >= old_days:
-                    new_old += 1  # stored, but it opens in Old jobs: say so
-                print(f"[ats] Stored: {title} @ {company} ({ats})", flush=True)
+            posted_at = _posted_iso(job.get("posted_at"))
+            doc = {
+                "title": title,
+                "url": url,
+                "url_hash": hash_url(url),
+                "content_fingerprint": content_fingerprint(title, company, location),
+                "snippet": (job.get("snippet") or full_text)[:400],
+                "full_text": full_text,
+                "company": company,
+                "location": location,
+                "salary_text": "",
+                "source": job["source"],
+                "query": job.get("query") or f"{ats}:{slug}",
+                "search_location": location,
+                "crawled_at": datetime.now(timezone.utc),
+                "posted_at": posted_at,
+                "crawled_by": user_id,
+                "ratings": {},
+            }
+            if not await insert_job_if_new(db, doc):  # another scraper stored it
+                skipped += 1
+                continue
+            stored += 1
+            kept += 1
+            if listing_age(doc)[0] >= old_days:
+                new_old += 1  # stored, but it opens in Old jobs: say so
+            print(f"[ats] Stored: {title} @ {company} ({ats})", flush=True)
 
     return {
         "found": found,
         "stored": stored,
         "skipped": skipped,
         "boards": len(boards),
+        "own_boards": len(own),
         "new_old": new_old,
         "errors": errors,
     }

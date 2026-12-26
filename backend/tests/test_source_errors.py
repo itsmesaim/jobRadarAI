@@ -122,6 +122,7 @@ async def test_network_error_is_reported_once_and_other_terms_still_tried(
         post = _answer
 
     monkeypatch.setattr(jooble_crawler.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(settings, "extra_calls_per_source", 8)  # 2 places + 8 extras
     res = await jooble_crawler.crawl_jobs_for_user_jooble(crawl_user)
     assert len(calls) == 10  # transient: keep trying the other terms
     assert res["errors"] == [{"source": "jooble", "kind": "network"}]  # but one entry
