@@ -16,7 +16,7 @@ This is a working product for job seekers in any country. Defaults are empty (no
 
 ## What's new
 
-Country cards with their own salary and sponsorship answer, five experience levels, a stack-switch field, checked career links and safer saves. Tested with 1377 backend and 25 frontend tests. Details: [What's new](guides/whats-new.md).
+A redesigned Settings (seven sections, each row shows its value and edits on its own), a short first-time setup at `/welcome`, a clearer "Ready to search" rule that asks about work rights per country, an installable app, and proper "not found" screens. Tested with 1656 backend and 172 frontend tests. Details: [What's new](guides/whats-new.md).
 
 ---
 
@@ -27,7 +27,7 @@ Country cards with their own salary and sponsorship answer, five experience leve
 | Layer | Tech | Role |
 |-------|------|------|
 | **Backend** | FastAPI, Motor (MongoDB), LangChain, FAISS, PyMuPDF | Auth, CV parsing, job crawling, AI rating + calibration, REST API |
-| **Frontend** | React 18, TypeScript, Vite, TanStack Query, Zustand, @dnd-kit | Landing page, dashboard, drag-and-drop Kanban, settings |
+| **Frontend** | React 18, TypeScript, Vite, TanStack Query, Zustand, @dnd-kit | Landing page, dashboard, drag-and-drop Kanban, settings, setup wizard, installable app |
 
 The rating engine isn't a one-shot prompt: a cosine-similarity pre-filter skips the LLM entirely for obvious mismatches, FAISS retrieves the most relevant JD chunks instead of truncating long postings, and every rating you correct with a star + note gets pulled back in as calibration context the next time a similar job shows up.
 

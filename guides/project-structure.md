@@ -57,19 +57,22 @@ JobRadar/
 │       │   ├── Dashboard.tsx          # Jobs, quotas, search, rate, Paste JD
 │       │   ├── JobChatPage.tsx        # Per-job chat: rating Q&A, build/rebuild pack, MASTER CV propose/edit, Jobs rail
 │       │   ├── Kanban.tsx             # Shown as "Track" in the nav
-│       │   ├── Settings.tsx           # CV, flagship work, prefs, privacy, skill overrides
+│       │   ├── Settings.tsx           # New Settings page: section nav, ready chip
+│       │   ├── settings/              # EditableRow, leave guard, sections/ (one file per section), widgets
+│       │   ├── Welcome.tsx / welcome/ # First-time setup wizard (/welcome)
 │       │   ├── Admin.tsx
 │       │   └── Privacy.tsx / Terms.tsx / Cookies.tsx
 │       ├── components/
 │       │   ├── JobCard.tsx / JobDetailModal.tsx / ScoreBadge.tsx / StarRating.tsx
 │       │   ├── RejectReasonModal.tsx / RadarSweep.tsx / FaqRichText.tsx / FlowDiagram.tsx / Reveal.tsx
-│       │   ├── NotificationBell.tsx / CvHistoryBell.tsx
+│       │   ├── NotificationBell.tsx / CvHistoryBell.tsx / InstallApp.tsx
+│       │   ├── NotFound.tsx / ErrorBoundary.tsx
 │       │   ├── SetRatingModelModal.tsx / RatingProviderConfirmModal.tsx / RequestModelModal.tsx
 │       │   ├── ManualJDModal.tsx / WelcomeModal.tsx / LimitContactModal.tsx / Modal.tsx (Overlay)
 │       │   ├── ProgressBar.tsx / StatTile.tsx      # shared dashboard/admin primitives
 │       │   └── Navbar.tsx (top bar + mobile bottom tabs) / AuthPageShell.tsx / LegalShell.tsx / ThemeToggle.tsx / Logo.tsx
 │       ├── hooks/                     # useIsMobile, useStores (Zustand auth)
-│       ├── utils/                     # profileCompleteness (Dashboard gating + Settings), jobLabels, theme, time
+│       ├── utils/                     # profileCompleteness (Ready rule: Search gating, wizard, Settings chip), jobLabels, theme, time
 │       └── api/                       # fetch-based client + API helpers
 ├── README.md
 ```

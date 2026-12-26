@@ -173,8 +173,9 @@ export function PrivacyPage() {
           third-party scripts. Fonts and JavaScript are self-hosted.
         </p>
         <p>
-          After you sign in, your session token and theme sit in your browser's local storage, not
-          in cookies, and are only sent to our API. See the{" "}
+          After you sign in, your session token, theme and a few interface choices (setup tour
+          progress, dismissed reminders) sit in your browser's local storage, not in cookies. Only
+          the session token is sent, and only to our API. See the{" "}
           <Link to="/cookies" style={{ color: "var(--accent)" }}>
             Cookie Policy
           </Link>
