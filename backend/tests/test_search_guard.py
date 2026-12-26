@@ -45,7 +45,7 @@ def _fake_crawl(monkeypatch, gate=None, boom=False):
 
     for name in (
         "crawl_jobs_for_user_jooble",
-        "crawl_jobs_for_user_jobsapi",
+        "crawl_jobs_for_user_jsearch",
         "crawl_jobs_for_user_ats_boards",
     ):
         monkeypatch.setattr(crawler_routes, name, crawl)

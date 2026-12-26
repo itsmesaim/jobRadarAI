@@ -22,7 +22,7 @@ flowchart TB
             Rating["rating.py - prefilter + RAG + calibration"]
             Vectorstore["vectorstore.py - FAISS chunk/retrieve"]
             ApplyPack["apply_pack.py + apply_pack_graph.py (LangGraph) + cv_latex_boilerplate.py + pdf_compile.py"]
-            Crawlers["jooble_crawler.py · jobsapi_indeed_crawler.py · ats_boards_crawler.py"]
+            Crawlers["jooble_crawler.py · jsearch_crawler.py · ats_boards_crawler.py"]
             Scheduler["scheduler.py - auto crawl + rate, apply reminders"]
             LLM["llm.py + ai_models.py - catalog + keys"]
         end
@@ -35,7 +35,7 @@ flowchart TB
 
     subgraph External["External Services"]
         Jooble["Jooble API"]
-        JobsAPI["JobsAPI (Indeed)"]
+        JSearch["JSearch (OpenWeb Ninja)"]
         ATS["Greenhouse / Lever / Ashby boards"]
         Ollama["Ollama (local, free)"]
         LLMs["Ollama / Grok / Claude / Mistral / OpenAI / DeepSeek"]
@@ -52,7 +52,7 @@ flowchart TB
     Rating --> LLM
     ApplyPack --> LLM
     ApplyPack --> Tectonic
-    Crawlers --> Jooble & JobsAPI & ATS
+    Crawlers --> Jooble & JSearch & ATS
     Scheduler --> Crawlers
     Scheduler --> Rating
     LLM --> Ollama & LLMs
@@ -120,7 +120,7 @@ sequenceDiagram
     API->>API: Check search + token quota
     par Parallel crawl
         API->>Crawler: crawl_jobs_for_user_jooble()
-        API->>Crawler: crawl_jobs_for_user_jobsapi()
+        API->>Crawler: crawl_jobs_for_user_jsearch()
         API->>Crawler: crawl_jobs_for_user_ats_boards()
     end
     Crawler->>DB: Dedupe by url_hash, skip short JDs, insert new

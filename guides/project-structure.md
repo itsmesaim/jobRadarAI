@@ -48,7 +48,7 @@ JobRadar/
 │       ├── scheduler.py               # Auto crawl + rate every 12h, apply reminders (respects limits)
 │       ├── user_time.py               # Per-user timezone and local-day helpers (quota resets, reminders)
 │       ├── email.py / job_reminders.py
-│       ├── jooble_crawler.py / jobsapi_indeed_crawler.py
+│       ├── jooble_crawler.py / jsearch_crawler.py
 │       └── ats_boards_crawler.py      # Greenhouse / Lever / Ashby public feeds
 ├── frontend/
 │   └── src/
@@ -100,7 +100,7 @@ JobRadar/
 | GET | `/users/data-summary` / `/users/data-export` | What's stored / full JSON export |
 | GET/POST | `/users/notifications`, `/notifications/seen`, `/notifications/dismiss` | Notification bell feed / mark seen / dismiss |
 | DELETE | `/users/account` | Permanently delete account + all jobs |
-| POST | `/crawler/search` | Run job discovery (Jooble + JobsAPI + ATS boards) |
+| POST | `/crawler/search` | Run job discovery (Jooble + JSearch + ATS boards) |
 | GET | `/crawler/status` | Crawl stats + quota fields |
 | GET | `/jobs` | List jobs (filters; `kanban=true` for pipeline board) |
 | GET | `/jobs/{id}` / DELETE `/jobs/{id}` | Fetch or delete one job |

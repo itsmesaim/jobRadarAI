@@ -22,7 +22,6 @@ from services.markets import search_locations
 from services.ats_boards_crawler import crawl_jobs_for_user_ats_boards
 from services.job_age import is_open, open_fields, open_job_query
 from services.jooble_crawler import crawl_jobs_for_user_jooble
-from services.jobsapi_indeed_crawler import crawl_jobs_for_user_jobsapi
 from services.jsearch_crawler import crawl_jobs_for_user_jsearch
 from services.limits import (
     CRAWL_STALE_SECONDS,
@@ -180,12 +179,9 @@ async def manual_search(user=Depends(get_current_user)):
             )
         charged = True
 
-        # Jooble + Indeed + optional company ATS boards (Greenhouse/Lever/Ashby).
-        result_jooble, result_jobsapi, result_ats, result_js = await asyncio.gather(
+        # Jooble + JSearch + company boards (Greenhouse/Lever/Ashby).
+        result_jooble, result_ats, result_js = await asyncio.gather(
             crawl_jobs_for_user_jooble(user, cache_max_age=search_cache.MANUAL_MAX_AGE),
-            crawl_jobs_for_user_jobsapi(
-                user, cache_max_age=search_cache.MANUAL_MAX_AGE
-            ),
             crawl_jobs_for_user_ats_boards(
                 user, cache_max_age=search_cache.MANUAL_MAX_AGE
             ),
@@ -193,15 +189,11 @@ async def manual_search(user=Depends(get_current_user)):
         )
         summary = se.summarize(
             jooble=result_jooble,
-            indeed=result_jobsapi,
             ats=result_ats,
             jsearch=result_js if settings.openwebninja_api_key else None,
         )
         stored_now = (
-            result_jooble["stored"]
-            + result_jobsapi["stored"]
-            + result_ats["stored"]
-            + result_js["stored"]
+            result_jooble["stored"] + result_ats["stored"] + result_js["stored"]
         )
         await se.record_crawl_status(
             user_id, summary["all_errors"], stored_now, summary["partial"]
@@ -224,13 +216,9 @@ async def manual_search(user=Depends(get_current_user)):
         await release_task(user_id, "crawl")
 
     result = {
-        "found": result_jooble["found"]
-        + result_jobsapi["found"]
-        + result_ats["found"]
-        + result_js["found"],
+        "found": result_jooble["found"] + result_ats["found"] + result_js["found"],
         "stored": stored_now,
         "skipped": result_jooble["skipped"]
-        + result_jobsapi["skipped"]
         + result_ats["skipped"]
         + result_js["skipped"],
         "ats_boards": result_ats.get("boards", 0),

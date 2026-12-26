@@ -155,7 +155,6 @@ async def test_one_broken_board_never_fails_the_search_or_shows_an_error(
     assert res["errors"] == []  # a company page being down is not the user's problem
     summary = se.summarize(
         jooble={"found": 0, "stored": 0, "errors": []},
-        indeed={"found": 0, "stored": 0, "errors": []},
         ats=res,
     )
     assert not summary["all_failed"] and summary["message"] is None

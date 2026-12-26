@@ -16,6 +16,14 @@ import { ANSWERS } from "../settings/sections/CountriesSection";
 import { CvRow } from "../settings/sections/ProfileSection";
 import { firstStep, stepProblem, WIZARD_STEPS, type StepId, type WizardForm } from "./steps";
 
+function RemoveCountry({ name, onClick }: { name: string; onClick: () => void }) {
+  return (
+    <button type="button" className="wz-remove" onClick={onClick} aria-label={`Remove ${name}`}>
+      <span aria-hidden="true">×</span> Remove
+    </button>
+  );
+}
+
 /** The short first-time setup. Same fields and the same save as Settings, nothing else. */
 export function Wizard() {
   const navigate = useNavigate();
@@ -118,11 +126,18 @@ export function Wizard() {
 
   return (
     <div className="s2-wizard">
-      <p className="s2-note" aria-live="polite">
+      <ol className="wz-steps" aria-hidden="true">
+        {WIZARD_STEPS.map((st, i) => (
+          <li key={st.id} className={i < index ? "is-done" : i === index ? "is-now" : ""}>
+            <span>{i < index ? "✓" : i + 1}</span>
+          </li>
+        ))}
+      </ol>
+      <p className="wz-count" aria-live="polite">
         Step {index + 1} of {WIZARD_STEPS.length}
       </p>
-      <progress value={index + 1} max={WIZARD_STEPS.length} aria-hidden="true" />
       <h1>{WIZARD_STEPS[index].title}</h1>
+      <p className="wz-hint">{WIZARD_STEPS[index].hint}</p>
 
       {step === "cv" && (
         <div className="s2-card">
@@ -164,6 +179,10 @@ export function Wizard() {
             isUnknownCountry(m) ? (
               <fieldset key={m.country} className="mkt">
                 <legend>{m.country}</legend>
+                <RemoveCountry
+                  name={m.country}
+                  onClick={() => set({ markets: form.markets.filter((_, j) => j !== i) })}
+                />
                 <p className="s2-note">Not a country we recognise, so it is ignored.</p>
                 {suggestCountry(m.country) && (
                   <button
@@ -174,17 +193,14 @@ export function Wizard() {
                     Did you mean {suggestCountry(m.country)}?
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm s2-remove"
-                  onClick={() => set({ markets: form.markets.filter((_, j) => j !== i) })}
-                >
-                  Remove {m.country}
-                </button>
               </fieldset>
             ) : (
               <fieldset key={m.country} className="mkt">
                 <legend>{m.country}</legend>
+                <RemoveCountry
+                  name={m.country}
+                  onClick={() => set({ markets: form.markets.filter((_, j) => j !== i) })}
+                />
                 <label className="s2-check">
                   <input
                     type="checkbox"
@@ -212,13 +228,6 @@ export function Wizard() {
                     ))}
                   </div>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm s2-remove"
-                  onClick={() => set({ markets: form.markets.filter((_, j) => j !== i) })}
-                >
-                  Remove {m.country}
-                </button>
               </fieldset>
             ),
           )}

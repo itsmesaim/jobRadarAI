@@ -7,36 +7,30 @@ from fastapi import FastAPI
 
 from deps import get_current_user
 from routes import crawler
-from services import jobsapi_indeed_crawler as indeed
+from services import job_match
 from services import jooble_crawler as jooble
 
 USER = {"primary_role": "Developer", "key_skills": ["Python"]}
 
 
-@pytest.mark.parametrize("module", [indeed, jooble])
+def _terms(module, user):
+    """Search terms from a module: job_match (JSearch) or the Jooble crawler."""
+    fn = getattr(module, "build_search_terms", None) or module._build_search_terms
+    return fn(user)
+
+
+@pytest.mark.parametrize("module", [job_match, jooble])
 def test_early_levels_add_the_word_to_role_terms(module):
     for level in ("intern", "graduate"):
-        terms = module._build_search_terms({**USER, "experience_level": level})
+        terms = _terms(module, {**USER, "experience_level": level})
         assert terms[:2] == [f"{level} Developer", f"{level} Developer Python"]
 
 
-@pytest.mark.parametrize("module", [indeed, jooble])
+@pytest.mark.parametrize("module", [job_match, jooble])
 def test_other_levels_leave_terms_alone(module):
     for level in ("junior", "mid", "senior", None):
-        terms = module._build_search_terms({**USER, "experience_level": level})
+        terms = _terms(module, {**USER, "experience_level": level})
         assert terms[0] == "Developer"
-
-
-def test_country_codes_for_card_countries():
-    cases = {
-        "United Kingdom": "gb",
-        "United Arab Emirates": "ae",
-        "Saudi Arabia": "sa",
-        "Doha Qatar": "qa",
-        "Pune India": "in",
-        "United States": "us",
-    }
-    assert {k: indeed._detect_country_code(k) for k in cases} == cases
 
 
 @pytest.mark.anyio
@@ -65,6 +59,6 @@ def test_crawlers_read_only_the_cards():
 
     from services import jsearch_crawler
 
-    for module in (indeed, jooble, jsearch_crawler):
+    for module in (jooble, jsearch_crawler):
         source = inspect.getsource(module)
         assert "preferred_locations" not in source and "search_locations(" in source

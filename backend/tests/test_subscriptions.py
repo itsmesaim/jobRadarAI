@@ -20,11 +20,13 @@ def test_default_low_balance_line_is_two_dollars():
 async def test_status_follows_the_date(mongo_db):
     await subs.set_renewal("jsearch", _in(30), 25)
     await subs.set_renewal("jooble", _in(3), None)
-    await subs.set_renewal("jobsapi", _in(-2), 10)
     rows = {r["source"]: r for r in await subs.overview()}
     assert rows["jsearch"]["status"] == "ok"
     assert rows["jooble"]["status"] == "soon"
-    assert rows["jobsapi"]["status"] == "overdue" and rows["jobsapi"]["days_left"] == -2
+    assert "jobsapi" not in rows  # retired source
+    await subs.set_renewal("jooble", _in(-2), 10)
+    rows = {r["source"]: r for r in await subs.overview()}
+    assert rows["jooble"]["status"] == "overdue" and rows["jooble"]["days_left"] == -2
 
 
 async def test_unset_clear_and_bad_input(mongo_db):

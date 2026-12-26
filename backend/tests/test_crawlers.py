@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from services import ats_boards_crawler as ats
-from services import jobsapi_indeed_crawler as indeed
+from services import job_match as indeed
 from services import jooble_crawler as jooble
 from services.job_dedup import content_fingerprint, hash_url
 
@@ -185,13 +185,13 @@ USER = {"primary_role": "Backend Engineer", "key_skills": ["Python", "FastAPI"]}
 
 def test_relevant_when_a_key_skill_appears():
     assert jooble._is_relevant_job("We use python daily", "", USER)
-    assert indeed._is_relevant_job("We use python daily", USER)
+    assert indeed.is_relevant_job("We use python daily", USER)
 
 
 def test_irrelevant_when_no_skill_and_no_role_word():
     text = "Forklift driver for our warehouse night shift"
     assert not jooble._is_relevant_job(text, "", USER)
-    assert not indeed._is_relevant_job(text, USER)
+    assert not indeed.is_relevant_job(text, USER)
 
 
 def test_role_word_alone_keeps_job():
@@ -207,7 +207,7 @@ def test_short_skill_does_not_match_inside_words():
     user = {"primary_role": "Backend Engineer", "key_skills": ["Go"]}
     text = "Good communication for our Google Ads team"
     assert not jooble._is_relevant_job(text, "", user)
-    assert not indeed._is_relevant_job(text, user)
+    assert not indeed.is_relevant_job(text, user)
 
 
 @pytest.mark.parametrize(
@@ -225,64 +225,7 @@ def test_short_skill_does_not_match_inside_words():
 def test_whole_word_skill_still_matches(skill, text):
     user = {"primary_role": "Engineer", "key_skills": [skill]}
     assert jooble._is_relevant_job(text, "", user)
-    assert indeed._is_relevant_job(text, user)
-
-
-# ── Indeed location helpers ─────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "loc,code",
-    [
-        ("Dublin, Ireland", "ie"),
-        ("Bengaluru", "in"),
-        ("Dubai", "ae"),
-        ("London, UK", "gb"),
-        ("Berlin", "de"),
-        ("Amsterdam", "nl"),
-        ("Toronto", "ca"),
-        ("Sydney", "au"),
-        ("Singapore", "sg"),
-        ("Paris", "fr"),
-        ("Remote", "us"),
-        ("Austin, TX", "us"),
-    ],
-)
-def test_detect_country_code(loc, code):
-    assert indeed._detect_country_code(loc) == code
-
-
-@pytest.mark.parametrize(
-    "loc", ["Milwaukee, WI", "Indianapolis, Indiana", "Duke University, NC"]
-)
-def test_us_cities_not_detected_as_other_country(loc):
-    assert indeed._detect_country_code(loc) == "us"
-
-
-@pytest.mark.parametrize(
-    "loc,expected",
-    [
-        ("Remote - Worldwide", "Remote"),
-        ("Anywhere in Europe", "Remote"),
-        ("Europe", "Europe"),
-        ("Berlin, Germany", "Berlin, Germany"),
-    ],
-)
-def test_detect_location_string(loc, expected):
-    assert indeed._detect_location_string(loc) == expected
-
-
-def test_skip_jobsapi(monkeypatch):
-    monkeypatch.setattr(indeed.settings, "jobsapi_key", "")
-    assert indeed._skip_jobsapi(None, "x") == {
-        "found": 0,
-        "stored": 0,
-        "skipped": 0,
-        "errors": [{"source": "indeed", "kind": "missing_key"}],
-    }
-    monkeypatch.setattr(indeed.settings, "jobsapi_key", "k")
-    assert indeed._skip_jobsapi(None, "x") is None
-    assert indeed._skip_jobsapi(0, "x") is not None  # cap already reached
+    assert indeed.is_relevant_job(text, user)
 
 
 # ── search terms ────────────────────────────────────────────────────────────
@@ -298,7 +241,7 @@ def test_search_terms_roles_and_skills_unique_and_capped():
     assert terms[0] == "Backend Engineer"
     assert "Backend Engineer Python" in terms and "SRE AWS" in terms
     assert len(terms) == len(set(terms)) <= 12
-    assert len(indeed._build_search_terms(user)) <= 10
+    assert len(indeed.build_search_terms(user)) <= 10
 
 
 def test_search_terms_without_role_use_skills():

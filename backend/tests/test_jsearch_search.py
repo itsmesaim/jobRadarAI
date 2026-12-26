@@ -12,7 +12,7 @@ import pytest
 
 from config import settings
 from services import jsearch_crawler as js
-from services import jobsapi_indeed_crawler as indeed
+from services import job_match as indeed
 from services import source_errors as se
 
 PY_JD = "We build Python and FastAPI services for logistics customers in Dublin. " * 5
@@ -83,7 +83,7 @@ async def _user(db, **over):
 
 
 def test_terms_start_with_the_users_role_then_role_plus_skill():
-    terms = indeed._build_search_terms(
+    terms = indeed.build_search_terms(
         {"primary_role": "Data Analyst", "key_skills": ["SQL", "Power BI", "Excel"]}
     )
     assert terms[0] == "Data Analyst"
@@ -95,7 +95,7 @@ def test_terms_start_with_the_users_role_then_role_plus_skill():
 
 
 def test_terms_use_secondary_roles_too():
-    terms = indeed._build_search_terms(
+    terms = indeed.build_search_terms(
         {"primary_role": "Data Analyst", "secondary_roles": ["BI Developer"]}
     )
     assert terms[:2] == ["Data Analyst", "BI Developer"]
@@ -110,13 +110,13 @@ def test_terms_fall_back_to_skills_parsed_from_the_cv():
             }
         },
     }
-    terms = indeed._build_search_terms(user)
+    terms = indeed.build_search_terms(user)
     assert terms[0] == "Backend Engineer"
     assert any("Go" in t or "Rust" in t for t in terms[1:])
 
 
 def test_user_without_role_or_skills_searches_for_nothing():
-    assert indeed._build_search_terms({}) == []
+    assert indeed.build_search_terms({}) == []
 
 
 def test_query_joins_term_and_place():
@@ -129,10 +129,15 @@ def test_query_joins_term_and_place():
 
 @pytest.mark.parametrize(
     "place,country",
-    [("Dublin, Ireland", "ie"), ("Berlin", "de"), ("London", "gb"), ("Toronto", "ca")],
+    [
+        ("Dublin, Ireland", "ie"),
+        ("Berlin, Germany", "de"),
+        ("London, United Kingdom", "gb"),
+        ("Toronto, Canada", "ca"),
+    ],
 )
 def test_country_sent_to_the_api_comes_from_the_place(place, country):
-    assert indeed._detect_country_code(place) == country
+    assert js.country_code(place) == country
 
 
 # ── pulling jobs ────────────────────────────────────────────────────────────
@@ -334,7 +339,7 @@ def test_summary_names_jsearch_when_it_fails_but_others_work():
         "skipped": 0,
         "errors": [{"source": "jsearch", "kind": se.QUOTA}],
     }
-    s = se.summarize(jooble=ok, indeed=ok, ats={"boards": 0}, jsearch=bad)
+    s = se.summarize(jooble=ok, ats={"boards": 0}, jsearch=bad)
     assert s["all_failed"] is False
     assert "JSearch is at its limit." in s["message"]
     assert "Jooble" in s["message"]
@@ -342,7 +347,7 @@ def test_summary_names_jsearch_when_it_fails_but_others_work():
 
 def test_summary_without_jsearch_is_unchanged():
     ok = {"found": 3, "stored": 3, "skipped": 0, "errors": []}
-    s = se.summarize(jooble=ok, indeed=ok, ats={"boards": 0})
+    s = se.summarize(jooble=ok, ats={"boards": 0})
     assert s["message"] is None and s["all_failed"] is False
 
 
@@ -355,8 +360,7 @@ def test_all_sources_failing_including_jsearch_is_all_failed():
     }
     s = se.summarize(
         jooble=bad("jooble"),
-        indeed=bad("indeed"),
-        ats={"boards": 0},
+        ats={"boards": 0, **bad("ats")},
         jsearch=bad("jsearch"),
     )
     assert s["all_failed"] is True

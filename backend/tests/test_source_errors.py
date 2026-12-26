@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from config import settings
 from deps import get_current_user
 from routes import crawler as crawler_routes
-from services import ats_boards_crawler, jobsapi_indeed_crawler, jooble_crawler
+from services import ats_boards_crawler, jooble_crawler
 from services import source_errors as se
 
 
@@ -50,7 +50,6 @@ async def crawl_user(mongo_db, monkeypatch):
 
     monkeypatch.setattr(asyncio, "sleep", fast)
     monkeypatch.setattr(settings, "jooble_api_key", "k")
-    monkeypatch.setattr(settings, "jobsapi_key", "k")
     user = {
         "_id": ObjectId(),
         "email": "c@example.com",
@@ -98,17 +97,6 @@ async def test_jooble_stops_after_one_failing_call(crawl_user, monkeypatch, code
 
 
 @pytest.mark.anyio
-async def test_jobsapi_stops_after_one_failing_call(crawl_user, monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        jobsapi_indeed_crawler.httpx, "AsyncClient", _fake_client(calls, 429)
-    )
-    res = await jobsapi_indeed_crawler.crawl_jobs_for_user_jobsapi(crawl_user)
-    assert len(calls) == 1
-    assert res["errors"] == [{"source": "indeed", "kind": "rate_limit"}]
-
-
-@pytest.mark.anyio
 async def test_network_error_is_reported_once_and_other_terms_still_tried(
     crawl_user, monkeypatch
 ):
@@ -132,16 +120,10 @@ async def test_network_error_is_reported_once_and_other_terms_still_tried(
 async def test_missing_keys_are_errors_and_make_no_calls(crawl_user, monkeypatch):
     calls = []
     monkeypatch.setattr(settings, "jooble_api_key", "")
-    monkeypatch.setattr(settings, "jobsapi_key", "")
     monkeypatch.setattr(jooble_crawler.httpx, "AsyncClient", _fake_client(calls, 200))
-    monkeypatch.setattr(
-        jobsapi_indeed_crawler.httpx, "AsyncClient", _fake_client(calls, 200)
-    )
     j = await jooble_crawler.crawl_jobs_for_user_jooble(crawl_user)
-    i = await jobsapi_indeed_crawler.crawl_jobs_for_user_jobsapi(crawl_user)
     assert not calls
     assert j["errors"] == [{"source": "jooble", "kind": "missing_key"}]
-    assert i["errors"] == [{"source": "indeed", "kind": "missing_key"}]
 
 
 @pytest.mark.anyio
@@ -162,20 +144,20 @@ def _r(found=0, stored=0, errors=(), boards=None):
 def test_partial_failure_names_the_source():
     out = se.summarize(
         jooble=_r(3, 2),
-        indeed=_r(errors=[{"source": "indeed", "kind": "quota"}]),
+        jsearch=_r(errors=[{"source": "jsearch", "kind": "quota"}]),
         ats=_r(1, 1, boards=2),
     )
     assert not out["all_failed"]
     assert (
-        out["message"] == "Searched Jooble and career boards. Indeed is at its limit."
+        out["message"] == "Searched Jooble and career boards. JSearch is at its limit."
     )
-    assert out["errors"] == [{"source": "indeed", "kind": "quota"}]
+    assert out["errors"] == [{"source": "jsearch", "kind": "quota"}]
 
 
 def test_all_failed_when_every_active_source_errored():
     out = se.summarize(
         jooble=_r(errors=[{"source": "jooble", "kind": "rate_limit"}]),
-        indeed=_r(errors=[{"source": "indeed", "kind": "missing_key"}]),
+        jsearch=_r(errors=[{"source": "jsearch", "kind": "network"}]),
         ats=_r(boards=0),  # no boards configured: not an active source
     )
     assert out["all_failed"]
@@ -185,7 +167,7 @@ def test_all_failed_when_every_active_source_errored():
 def test_missing_key_is_never_shown_to_the_user():
     out = se.summarize(
         jooble=_r(2, 2),
-        indeed=_r(errors=[{"source": "indeed", "kind": "missing_key"}]),
+        jsearch=_r(errors=[{"source": "jsearch", "kind": "missing_key"}]),
         ats=_r(boards=0),
     )
     assert not out["all_failed"] and out["message"] is None and out["errors"] == []
@@ -194,7 +176,6 @@ def test_missing_key_is_never_shown_to_the_user():
 def test_source_that_errored_after_finding_jobs_is_partial_not_failed():
     out = se.summarize(
         jooble=_r(5, 3, errors=[{"source": "jooble", "kind": "network"}]),
-        indeed=_r(),
         ats=_r(boards=0),
     )
     assert not out["all_failed"]
@@ -202,7 +183,7 @@ def test_source_that_errored_after_finding_jobs_is_partial_not_failed():
 
 
 def test_clean_run_has_no_message():
-    out = se.summarize(jooble=_r(1, 1), indeed=_r(1, 1), ats=_r(boards=0))
+    out = se.summarize(jooble=_r(1, 1), jsearch=_r(1, 1), ats=_r(boards=0))
     assert out["message"] is None and not out["all_failed"]
 
 
@@ -230,10 +211,13 @@ async def client(mongo_db, monkeypatch):
         yield c, mongo_db, user, alerts
 
 
-def _crawlers(monkeypatch, jooble, indeed, ats):
+def _crawlers(monkeypatch, jooble, jsearch, ats):
+    monkeypatch.setattr(
+        settings, "openwebninja_api_key", "k"
+    )  # JSearch counts as a source
     for name, res in (
         ("crawl_jobs_for_user_jooble", jooble),
-        ("crawl_jobs_for_user_jobsapi", indeed),
+        ("crawl_jobs_for_user_jsearch", jsearch),
         ("crawl_jobs_for_user_ats_boards", ats),
     ):
 
@@ -254,7 +238,7 @@ async def test_all_sources_failed_refunds_the_search(client, monkeypatch):
     _crawlers(
         monkeypatch,
         _r(errors=[{"source": "jooble", "kind": "rate_limit"}]),
-        _r(errors=[{"source": "indeed", "kind": "quota"}]),
+        _r(errors=[{"source": "jsearch", "kind": "quota"}]),
         _r(boards=0),
     )
     r = await c.post("/crawler/search")
@@ -275,16 +259,16 @@ async def test_partial_failure_returns_message_and_still_counts(client, monkeypa
     _crawlers(
         monkeypatch,
         _r(3, 2),
-        _r(errors=[{"source": "indeed", "kind": "quota"}]),
+        _r(errors=[{"source": "jsearch", "kind": "quota"}]),
         _r(1, 1, boards=2),
     )
     r = await c.post("/crawler/search")
     body = r.json()
     assert r.status_code == 200
     assert (
-        body["warning"] == "Searched Jooble and career boards. Indeed is at its limit."
+        body["warning"] == "Searched Jooble and career boards. JSearch is at its limit."
     )
-    assert body["source_errors"] == [{"source": "indeed", "kind": "quota"}]
+    assert body["source_errors"] == [{"source": "jsearch", "kind": "quota"}]
     assert await _searches(db, user) == 1
 
 
@@ -294,7 +278,7 @@ async def test_missing_key_stays_out_of_the_response(client, monkeypatch):
     _crawlers(
         monkeypatch,
         _r(2, 2),
-        _r(errors=[{"source": "indeed", "kind": "missing_key"}]),
+        _r(errors=[{"source": "jsearch", "kind": "missing_key"}]),
         _r(boards=0),
     )
     r = await c.post("/crawler/search")
@@ -309,7 +293,8 @@ async def test_status_exposes_last_crawl_errors_without_keys(client, monkeypatch
         str(user["_id"]),
         errors=[
             {"source": "jooble", "kind": "quota"},
-            {"source": "indeed", "kind": "missing_key"},
+            {"source": "jsearch", "kind": "missing_key"},
+            {"source": "indeed", "kind": "auth"},  # retired source, saved before
         ],
         stored=0,
     )
@@ -317,17 +302,17 @@ async def test_status_exposes_last_crawl_errors_without_keys(client, monkeypatch
     assert s["last_crawl_errors"] == [{"source": "jooble", "kind": "quota"}]
     assert s["last_crawl_message"] == "Jooble is at its limit."
     doc = await db.users.find_one({"_id": user["_id"]})
-    assert len(doc["crawl_status"]["errors"]) == 2  # the full list is kept for the logs
+    assert len(doc["crawl_status"]["errors"]) == 3  # the full list is kept for the logs
 
 
 def test_summary_marks_partial_when_some_source_still_worked():
     bad = {"errors": [{"source": "jooble", "kind": "quota"}], "found": 0, "stored": 0}
     good = {"errors": [], "found": 12, "stored": 3}
-    part = se.summarize(jooble=bad, indeed=good, ats={"boards": 0})
+    part = se.summarize(jooble=bad, jsearch=good, ats={"boards": 0})
     assert part["partial"] is True and part["all_failed"] is False
-    dead = se.summarize(jooble=bad, indeed=dict(bad), ats={"boards": 0})
+    dead = se.summarize(jooble=bad, jsearch=dict(bad), ats={"boards": 0})
     assert dead["partial"] is False and dead["all_failed"] is True
-    clean = se.summarize(jooble=good, indeed=good, ats={"boards": 0})
+    clean = se.summarize(jooble=good, jsearch=good, ats={"boards": 0})
     assert clean["partial"] is False
 
 
@@ -368,7 +353,7 @@ async def test_alerts_only_quota_and_auth_once_per_source_per_day(
     )  # same source, same day
     assert len(sent) == 1 and sent[0]["source"] == "jooble"
 
-    await se.alert_admin([{"source": "indeed", "kind": "auth"}])
+    await se.alert_admin([{"source": "jsearch", "kind": "auth"}])
     assert len(sent) == 2
 
     # next day: allowed again
@@ -385,3 +370,15 @@ async def test_a_failing_email_never_breaks_the_search(mongo_db, monkeypatch):
     monkeypatch.setattr(se, "send_source_alert_email", boom)
     monkeypatch.setattr(settings, "admin_email", "admin@example.com")
     await se.alert_admin([{"source": "jooble", "kind": "quota"}])  # must not raise
+
+
+# ── Indeed is retired: saved errors from it are never shown to users ─────────
+def test_saved_indeed_errors_are_never_shown_to_users():
+    old = [
+        {"source": "indeed", "kind": "auth"},
+        {"source": "indeed", "kind": "rate_limit"},
+        {"source": "jooble", "kind": "quota"},
+    ]
+    assert se.visible(old) == [{"source": "jooble", "kind": "quota"}]
+    assert se.describe(old) == "Jooble is at its limit."
+    assert se.describe([{"source": "indeed", "kind": "auth"}]) is None

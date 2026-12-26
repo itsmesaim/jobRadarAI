@@ -4,10 +4,22 @@ import { isUnknownCountry, needsAnswer } from "../../utils/profileCompleteness";
 
 /** The four questions of the first-time setup, in order. Step 5 is the done screen. */
 export const WIZARD_STEPS = [
-  { id: "cv", title: "Upload your CV" },
-  { id: "role", title: "Your role and level" },
-  { id: "countries", title: "Where you want to work" },
-  { id: "nationality", title: "Your nationality" },
+  { id: "cv", title: "Upload your CV", hint: "We read it once to fill in the rest for you." },
+  {
+    id: "role",
+    title: "Your role and level",
+    hint: "This decides which jobs we search for and how we score them.",
+  },
+  {
+    id: "countries",
+    title: "Where you want to work",
+    hint: "Add every country you would move to. You can switch one off later.",
+  },
+  {
+    id: "nationality",
+    title: "Your nationality",
+    hint: "Background only. We ask about work rights for each country.",
+  },
 ] as const;
 export type StepId = (typeof WIZARD_STEPS)[number]["id"] | "done";
 

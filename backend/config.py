@@ -139,7 +139,6 @@ class Settings(BaseSettings):
     )
 
     jooble_api_key: str = ""
-    jobsapi_key: str = ""
     # JSearch through OpenWeb Ninja. Missing key: JSearch is skipped, everything else runs.
     openwebninja_api_key: str = ""
     # Free plan: 200 requests a month, hard limit. These are defaults; admin edits override them.

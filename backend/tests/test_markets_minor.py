@@ -8,16 +8,22 @@ from fastapi import FastAPI
 from deps import get_current_user
 from routes import crawler
 from services import ats_boards_crawler as ats
-from services import jobsapi_indeed_crawler as indeed
+from services import job_match
 from services import jooble_crawler as jooble
 from services import markets as m
 from tests.test_abuse_limits import api  # noqa: F401  (fixture)
 
 
-@pytest.mark.parametrize("module", [indeed, jooble])
+def _terms(module, user):
+    """Search terms from a module: job_match (JSearch) or the Jooble crawler."""
+    fn = getattr(module, "build_search_terms", None) or module._build_search_terms
+    return fn(user)
+
+
+@pytest.mark.parametrize("module", [job_match, jooble])
 def test_the_level_word_is_not_doubled(module):
-    terms = module._build_search_terms(
-        {"primary_role": "Graduate Engineer", "experience_level": "graduate"}
+    terms = _terms(
+        module, {"primary_role": "Graduate Engineer", "experience_level": "graduate"}
     )
     assert terms[0] == "Graduate Engineer"
 
@@ -109,7 +115,7 @@ async def test_all_countries_off_still_searches_career_boards(mongo_db, monkeypa
         ran.append(1)
         return {"found": 0, "stored": 0, "skipped": 0, "errors": []}
 
-    for name in ("jooble", "jobsapi", "ats_boards", "jsearch"):
+    for name in ("jooble", "ats_boards", "jsearch"):
         monkeypatch.setattr(crawler, f"crawl_jobs_for_user_{name}", quiet)
     app = FastAPI()
     app.include_router(crawler.router)

@@ -1230,7 +1230,6 @@ async def admin_health_report(user=Depends(get_current_user)):
         },
         "job_sources": {
             "jooble": bool(settings.jooble_api_key),
-            "indeed": bool(settings.jobsapi_key),
             "jsearch": bool(settings.openwebninja_api_key),
         },
         "jsearch_quota": await api_quota.usage("jsearch", settings.jsearch_monthly_cap),

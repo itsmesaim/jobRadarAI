@@ -8418,17 +8418,114 @@
   background: var(--bg);
 }
 .s2-wizard {
+  position: relative;
   width: 100%;
-  max-width: 560px;
+  max-width: 580px;
   display: grid;
   gap: 16px;
+  padding: 32px 30px 28px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--bg-card);
+  box-shadow: 0 18px 50px -24px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+.s2-wizard::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 5px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-hover, var(--accent)));
 }
 .s2-wizard h1 {
   font-size: var(--text-2xl, 28px);
+  letter-spacing: -0.02em;
   margin: 0;
 }
-.s2-wizard progress {
-  width: 100%;
-  height: 6px;
-  accent-color: var(--accent);
+.wz-steps {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wz-steps li {
+  display: flex;
+  align-items: center;
+  flex: 1;
+}
+.wz-steps li:last-child {
+  flex: 0;
+}
+.wz-steps li::after {
+  content: "";
+  flex: 1;
+  height: 2px;
+  margin: 0 8px;
+  background: var(--border);
+}
+.wz-steps li:last-child::after {
+  display: none;
+}
+.wz-steps li.is-done::after {
+  background: var(--accent);
+}
+.wz-steps span {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  background: var(--bg-card);
+}
+.wz-steps .is-now span {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.wz-steps .is-done span {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.wz-count {
+  margin: 4px 0 -8px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+.wz-hint {
+  margin: -8px 0 4px;
+  color: var(--text-secondary);
+}
+.s2-wizard .mkt {
+  position: relative;
+}
+.wz-remove {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.wz-remove:hover,
+.wz-remove:focus-visible {
+  border-color: var(--danger, #b3261e);
+  color: var(--danger, #b3261e);
+}
+@media (max-width: 520px) {
+  .s2-wizard {
+    padding: 24px 18px 20px;
+    border-radius: 16px;
+  }
 }

@@ -21,7 +21,6 @@ from services.job_reminders import send_job_apply_reminders
 from services.limits import CRAWL_STALE_SECONDS, claim_task, release_task
 from services.ats_boards_crawler import boards_for_user, crawl_jobs_for_user_ats_boards
 from services.jooble_crawler import crawl_jobs_for_user_jooble
-from services.jobsapi_indeed_crawler import crawl_jobs_for_user_jobsapi
 from services.jsearch_crawler import crawl_jobs_for_user_jsearch
 from services.rating import rate_all_jobs_for_user
 from services import search_cache, source_errors as se
@@ -109,34 +108,30 @@ async def _auto_crawl_and_rate():
             continue
         try:
             max_stored = settings.auto_crawl_max_stored_per_cycle
-            # Jooble + Indeed + company ATS boards (when user configured any).
-            has_ats = bool(boards_for_user(user))  # own boards, or the built-in ones
+            # Jooble + JSearch + company boards (the user's own, or the built-in ones).
+            has_ats = bool(boards_for_user(user))
             if has_ats:
                 jooble_cap = max_stored // 3
-                indeed_cap = max_stored // 3
-                ats_cap = max_stored - jooble_cap - indeed_cap
+                jsearch_cap = max_stored // 3
+                ats_cap = max_stored - jooble_cap - jsearch_cap
             else:
                 jooble_cap = max_stored // 2
-                indeed_cap = max_stored - jooble_cap
+                jsearch_cap = max_stored - jooble_cap
                 ats_cap = 0
             print(
                 f"[scheduler] [{user_id}] → Starting crawl "
-                f"(cap {max_stored}/cycle: jooble={jooble_cap}, indeed={indeed_cap}, "
+                f"(cap {max_stored}/cycle: jooble={jooble_cap}, jsearch={jsearch_cap}, "
                 f"ats={ats_cap})..."
             )
-            res_j, res_i, res_a, res_s = await asyncio.gather(
+            res_j, res_a, res_s = await asyncio.gather(
                 crawl_jobs_for_user_jooble(user, max_stored=jooble_cap),
-                crawl_jobs_for_user_jobsapi(user, max_stored=indeed_cap),
                 crawl_jobs_for_user_ats_boards(user, max_stored=ats_cap or None),
-                crawl_jobs_for_user_jsearch(user, max_stored=indeed_cap),
+                crawl_jobs_for_user_jsearch(user, max_stored=jsearch_cap),
             )
-            stored = sum(
-                (r or {}).get("stored", 0) for r in (res_j, res_i, res_a, res_s)
-            )
+            stored = sum((r or {}).get("stored", 0) for r in (res_j, res_a, res_s))
             print(f"[scheduler] [{user_id}] Crawl done: stored={stored} new jobs")
             summary = se.summarize(
                 jooble=res_j,
-                indeed=res_i,
                 ats=res_a,
                 jsearch=res_s if settings.openwebninja_api_key else None,
             )

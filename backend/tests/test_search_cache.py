@@ -8,7 +8,7 @@ import pytest
 from bson import ObjectId
 
 from config import settings
-from services import jobsapi_indeed_crawler, jooble_crawler
+from services import jooble_crawler
 from services import search_cache as sc
 
 
@@ -151,7 +151,7 @@ def _client(calls):
 
 
 @pytest.mark.anyio
-async def test_two_users_same_search_one_api_call_each_source(mongo_db, monkeypatch):
+async def test_two_users_same_search_one_api_call(mongo_db, monkeypatch):
     real = asyncio.sleep
 
     async def fast(_):
@@ -159,10 +159,8 @@ async def test_two_users_same_search_one_api_call_each_source(mongo_db, monkeypa
 
     monkeypatch.setattr(asyncio, "sleep", fast)
     monkeypatch.setattr(settings, "jooble_api_key", "k")
-    monkeypatch.setattr(settings, "jobsapi_key", "k")
     calls = []
     monkeypatch.setattr(jooble_crawler.httpx, "AsyncClient", _client(calls))
-    monkeypatch.setattr(jobsapi_indeed_crawler.httpx, "AsyncClient", _client(calls))
     users = []
     for i in range(2):
         u = {
@@ -176,6 +174,5 @@ async def test_two_users_same_search_one_api_call_each_source(mongo_db, monkeypa
         users.append(u)
     for u in users:
         await jooble_crawler.crawl_jobs_for_user_jooble(u)
-        await jobsapi_indeed_crawler.crawl_jobs_for_user_jobsapi(u)
-    # 2 terms ("Data Analyst", "Data Analyst SQL") x 1 location x 2 sources, once
-    assert len(calls) == 4
+    # 2 terms ("Data Analyst", "Data Analyst SQL") x 1 location, fetched once for both users
+    assert len(calls) == 2

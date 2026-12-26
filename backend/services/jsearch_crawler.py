@@ -22,7 +22,7 @@ from services.jd_text import is_incomplete_jd
 from services.job_dedup import content_fingerprint, hash_url, insert_job_if_new
 from services.markets import search_locations
 from services.countries import code_in_text
-from services.jobsapi_indeed_crawler import _build_search_terms, _is_relevant_job
+from services.job_match import build_search_terms, is_relevant_job
 from services.markets import _US_CODES, _US_STATES
 
 BASE_URL = "https://api.openwebninja.com/jsearch"
@@ -107,7 +107,7 @@ async def crawl_jobs_for_user_jsearch(
         user = fresh
     user_id = str(user["_id"])
 
-    terms = _build_search_terms(user)
+    terms = build_search_terms(user)
     locations = search_locations(user)
     # Primary role in every location first, then other roles and skills (term-major order).
     pairs = [(t, loc) for t in terms for loc in locations]
@@ -215,7 +215,7 @@ async def crawl_jobs_for_user_jsearch(
                     skipped += 1
                     continue
                 posted = _posted_at(job)
-                if _too_old(posted) or not _is_relevant_job(text, user):
+                if _too_old(posted) or not is_relevant_job(text, user):
                     skipped += 1
                     continue
                 title = job.get("job_title") or "Unknown Role"

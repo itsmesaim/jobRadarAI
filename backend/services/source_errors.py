@@ -73,9 +73,18 @@ def _join(labels: list[str]) -> str:
     )
 
 
+RETIRED = frozenset(
+    {"indeed"}
+)  # sources we no longer use; old saved errors stay hidden
+
+
 def visible(errors: list[dict]) -> list[dict]:
-    """What the user may be told: never anything about our API keys."""
-    return [e for e in errors if e.get("kind") != MISSING_KEY]
+    """What the user may be told: nothing about our API keys, nothing about retired sources."""
+    return [
+        e
+        for e in errors
+        if e.get("kind") != MISSING_KEY and e.get("source") not in RETIRED
+    ]
 
 
 def describe(errors: list[dict]) -> str | None:
@@ -87,9 +96,12 @@ def describe(errors: list[dict]) -> str | None:
 
 
 def summarize(
-    *, jooble: dict, indeed: dict, ats: dict, jsearch: dict | None = None
+    *,
+    jooble: dict,
+    ats: dict,
+    jsearch: dict | None = None,
 ) -> dict:
-    results = {"jooble": jooble, "indeed": indeed, "ats": ats}
+    results = {"jooble": jooble, "ats": ats}
     if jsearch is not None:
         results["jsearch"] = jsearch
     active = [k for k, r in results.items() if k != "ats" or r.get("boards", 0) > 0]

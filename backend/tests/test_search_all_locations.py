@@ -9,7 +9,6 @@ import httpx
 import pytest
 
 from config import settings
-from services import jobsapi_indeed_crawler as indeed
 from services import jooble_crawler as jooble
 from services import jsearch_crawler as js
 from services import source_errors as se
@@ -68,17 +67,12 @@ class Wire:
 @pytest.fixture(autouse=True)
 def keys(monkeypatch):
     monkeypatch.setattr(settings, "jooble_api_key", "k-not-real")
-    monkeypatch.setattr(settings, "jobsapi_key", "k-not-real")
     monkeypatch.setattr(settings, "openwebninja_api_key", "k-not-real")
     monkeypatch.setattr(settings, "extra_calls_per_source", 4)
 
 
 def jooble_wire(mp):
     return Wire(mp, jooble, {"jobs": []})
-
-
-def indeed_wire(mp):
-    return Wire(mp, indeed, {"data": []})
 
 
 def jsearch_wire(mp):
@@ -88,20 +82,17 @@ def jsearch_wire(mp):
 def places(w, source):
     if source == "jooble":
         return [json.loads(r.content)["location"] for r in w.requests]
-    if source == "indeed":
-        return [parse_qs(r.url.query.decode())["location"][0] for r in w.requests]
     return [r.url.params["query"].split(" in ", 1)[1] for r in w.requests]
 
 
 CRAWL = {
     "jooble": (jooble_wire, lambda u: jooble.crawl_jobs_for_user_jooble(u)),
-    "indeed": (indeed_wire, lambda u: indeed.crawl_jobs_for_user_jobsapi(u)),
     "jsearch": (jsearch_wire, lambda u: js.crawl_jobs_for_user_jsearch(u)),
 }
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("source", ["jooble", "indeed", "jsearch"])
+@pytest.mark.parametrize("source", ["jooble", "jsearch"])
 async def test_all_five_locations_are_searched_in_every_source(
     mongo_db, monkeypatch, source
 ):
@@ -118,7 +109,7 @@ async def test_all_five_locations_are_searched_in_every_source(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("source", ["jooble", "indeed", "jsearch"])
+@pytest.mark.parametrize("source", ["jooble", "jsearch"])
 async def test_extra_calls_are_zero_means_primary_role_only_everywhere(
     mongo_db, monkeypatch, source
 ):
@@ -130,7 +121,7 @@ async def test_extra_calls_are_zero_means_primary_role_only_everywhere(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("source", ["jooble", "indeed", "jsearch"])
+@pytest.mark.parametrize("source", ["jooble", "jsearch"])
 async def test_a_second_run_costs_nothing_for_cached_pairs(
     mongo_db, monkeypatch, source
 ):
@@ -205,14 +196,6 @@ def test_every_country_on_the_list_has_one_code_and_finds_itself():
             "Tbilisi" if name == "Georgia" else "Somewhere"
         )  # "Georgia" alone means the US state
         assert js.country_code(f"{city}, {name}") == code, name
-
-
-def test_indeed_keeps_its_own_list_and_old_default():
-    assert (
-        indeed._detect_country_code("Madrid, Spain") == "us"
-    )  # not an Indeed-tested country
-    assert indeed._detect_country_code("Dublin, Ireland") == "ie"
-    assert indeed._detect_country_code("Milwaukee, WI") == "us"
 
 
 @pytest.mark.anyio

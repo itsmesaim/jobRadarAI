@@ -139,13 +139,6 @@ async def lifespan(app: FastAPI):
         print(
             "[startup] WARNING: JOOBLE_API_KEY unset, Jooble crawler will not fetch jobs"
         )
-    if not settings.jobsapi_key:
-        print(
-            "[startup] WARNING: JOBSAPI_KEY unset, Indeed crawler "
-            "(jobs-api14 RapidAPI) will not fetch jobs"
-        )
-    else:
-        print("[startup] JobsAPI (Indeed) key configured")
 
     if smtp_configured():
         print(

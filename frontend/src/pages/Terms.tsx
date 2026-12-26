@@ -41,11 +41,11 @@ export function TermsPage() {
 
       <LegalSection title="4. Listings, scores, and generated documents are not guarantees">
         <p>
-          Job listings come from third-party APIs (Jooble, Indeed/JobsAPI, JSearch) and company
-          career boards and may be incomplete, outdated, or wrong. We do not verify them. Fit
-          scores, gaps, tips, and apply-pack CVs and letters are automated suggestions, not
-          professional, immigration, or legal advice. Always read the original listing. Generated
-          documents must only contain experience you actually have.
+          Job listings come from third-party APIs (Jooble, JSearch) and company career boards and
+          may be incomplete, outdated, or wrong. We do not verify them. Fit scores, gaps, tips, and
+          apply-pack CVs and letters are automated suggestions, not professional, immigration, or
+          legal advice. Always read the original listing. Generated documents must only contain
+          experience you actually have.
         </p>
       </LegalSection>
 

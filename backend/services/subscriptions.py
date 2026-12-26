@@ -17,10 +17,9 @@ from database import get_database
 
 log = logging.getLogger(__name__)
 
-SOURCES = {"jooble": "Jooble", "jobsapi": "Indeed (JobsAPI)", "jsearch": "JSearch"}
+SOURCES = {"jooble": "Jooble", "jsearch": "JSearch"}
 _KEY_FIELD = {
     "jooble": "jooble_api_key",
-    "jobsapi": "jobsapi_key",
     "jsearch": "openwebninja_api_key",
 }
 REMIND_DAYS = 5  # start reminding this many days before the renewal date

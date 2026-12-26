@@ -7,10 +7,16 @@ reaching the prompt, ratings silently ignore what the user told us.
 
 import pytest
 
-from services import jobsapi_indeed_crawler as indeed
+from services import job_match
 from services import jooble_crawler as jooble
 from services import rating
 from tests.test_rating import USER, _job, _rating, llm  # noqa: F401  (fixture)
+
+
+def _terms(module, user):
+    """Search terms from a module: job_match (JSearch) or the Jooble crawler."""
+    fn = getattr(module, "build_search_terms", None) or module._build_search_terms
+    return fn(user)
 
 
 async def _prompt(llm, **fields):  # noqa: F811
@@ -68,20 +74,20 @@ async def test_unset_fields_say_not_specified(llm):  # noqa: F811
     assert "Visa/permit status: not specified" in prompt
 
 
-@pytest.mark.parametrize("crawler", [jooble, indeed])
+@pytest.mark.parametrize("crawler", [jooble, job_match])
 def test_target_roles_and_skills_drive_search_terms(crawler):
     user = {
         "primary_role": "Marketing Data Analyst",
         "secondary_roles": ["CRM Analyst"],
         "key_skills": ["SQL", "Power BI"],
     }
-    terms = crawler._build_search_terms(user)
+    terms = _terms(crawler, user)
     assert terms[0] == "Marketing Data Analyst"
     assert "CRM Analyst" in terms
     assert "Marketing Data Analyst SQL" in terms
 
 
-@pytest.mark.parametrize("crawler", [jooble, indeed])
+@pytest.mark.parametrize("crawler", [jooble, job_match])
 def test_no_key_skills_falls_back_to_cv_skills(crawler):
     user = {
         "primary_role": "Data Analyst",
@@ -89,13 +95,13 @@ def test_no_key_skills_falls_back_to_cv_skills(crawler):
             "structured": {"skills": [{"category": "Tools", "items": ["Excel", "SQL"]}]}
         },
     }
-    terms = crawler._build_search_terms(user)
+    terms = _terms(crawler, user)
     assert any("Excel" in t or "SQL" in t for t in terms[1:])
 
 
-@pytest.mark.parametrize("crawler", [jooble, indeed])
+@pytest.mark.parametrize("crawler", [jooble, job_match])
 def test_no_roles_searches_by_skills(crawler):
-    assert crawler._build_search_terms({"key_skills": ["Python", "Go"]})[:2] == [
+    assert _terms(crawler, {"key_skills": ["Python", "Go"]})[:2] == [
         "Python",
         "Go",
     ]
