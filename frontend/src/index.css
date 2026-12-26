@@ -8920,3 +8920,78 @@
   padding: 12px 14px;
   margin: 0 0 8px;
 }
+
+.s2-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.s2-remove {
+  justify-self: start;
+  color: var(--danger);
+}
+
+/* Not found, crash screen and the iPhone install hint. */
+.not-found {
+  max-width: 520px;
+  margin: 12vh auto 0;
+  padding: 0 var(--space-5, 20px);
+  text-align: center;
+}
+.not-found h1 {
+  font-size: var(--text-2xl, 28px);
+  margin: 0 0 12px;
+}
+.not-found p {
+  color: var(--text-secondary);
+  margin: 0 0 24px;
+}
+.not-found-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.install-hint {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 50;
+  width: 220px;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: var(--shadow-lg);
+}
+
+/* First-time setup wizard (/welcome). */
+.s2-welcome {
+  min-height: 100vh;
+  display: grid;
+  place-items: start center;
+  padding: 8vh 16px 40px;
+  background: var(--bg);
+}
+.s2-wizard {
+  width: 100%;
+  max-width: 560px;
+  display: grid;
+  gap: 16px;
+}
+.s2-wizard h1 {
+  font-size: var(--text-2xl, 28px);
+  margin: 0;
+}
+.s2-wizard progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent);
+}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { NotFound } from "../components/NotFound";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -1139,24 +1140,31 @@ export function JobChatPage() {
     return (
       <div className="page-shell">
         {notMine ? (
-          <>
-            <p>
-              This job isn&apos;t on your account. Job links are private to the account that added
-              it.
-            </p>
-            <button type="button" onClick={() => setShowPasteJd(true)}>
-              Paste the job description to add it
-            </button>
-          </>
+          <NotFound
+            title="Job not found"
+            homeLabel="Back to jobs"
+            extra={
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowPasteJd(true)}
+              >
+                Paste the job description to add it
+              </button>
+            }
+          >
+            We could not find this job. The link may be wrong, or the job may have been removed. Job
+            links are private to the account that added them.
+          </NotFound>
         ) : (
           <>
             <p>Couldn&apos;t load this job.</p>
             <button type="button" onClick={() => jobQ.refetch()}>
               Try again
             </button>
+            <Link to="/">Back to jobs</Link>
           </>
         )}
-        <Link to="/">Back to jobs</Link>
         {pasteJdModal}
       </div>
     );

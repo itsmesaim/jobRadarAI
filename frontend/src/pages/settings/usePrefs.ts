@@ -5,7 +5,7 @@ import { userApi } from "../../api/index";
 import { fromServer } from "../../utils/defaultPrefs";
 import { PREFERENCES_KEY } from "../../utils/queryKeys";
 import type { UserPreferences } from "../../types";
-import { saveRowPrefs } from "./savePrefs";
+import { saveRowPrefs, saveRowPrefsWith } from "./savePrefs";
 
 /** The saved preferences, and a row saver: it writes only that row's fields, refreshes the
  *  page data and says "Saved". A failure throws, so the row stays open and shows why. */
@@ -23,5 +23,13 @@ export function usePrefs() {
     },
     [queryClient],
   );
-  return { prefs: data ? fromServer(data) : undefined, isLoading, saveRow };
+  const saveRowWith = useCallback(
+    async (build: (fresh: UserPreferences) => Partial<UserPreferences>) => {
+      await saveRowPrefsWith(build);
+      await queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
+      toast.success("Saved");
+    },
+    [queryClient],
+  );
+  return { prefs: data ? fromServer(data) : undefined, isLoading, saveRow, saveRowWith };
 }

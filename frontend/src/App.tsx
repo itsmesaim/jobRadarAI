@@ -13,6 +13,9 @@ import { Dashboard } from "./pages/Dashboard";
 import { JobChatPage } from "./pages/JobChatPage";
 import { KanbanPage } from "./pages/Kanban";
 import { SettingsPage } from "./pages/Settings";
+import { NotFound } from "./components/NotFound";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { WelcomePage } from "./pages/Welcome";
 import { SettingsPreviewPage } from "./pages/SettingsPreview";
 import { MfaRequiredPage } from "./components/MfaSetup";
 import { Navbar } from "./components/Navbar";
@@ -39,7 +42,7 @@ function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Protected({ children }: { children: React.ReactNode }) {
+function Protected({ children, bare }: { children: React.ReactNode; bare?: boolean }) {
   const token = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
   const location = useLocation();
@@ -55,7 +58,19 @@ function Protected({ children }: { children: React.ReactNode }) {
         }
       />
     );
-  return <Layout>{children}</Layout>;
+  return bare ? <>{children}</> : <Layout>{children}</Layout>;
+}
+
+/** Unknown address. Signed-in people keep the navigation bar; everyone gets a way home. */
+function NotFoundPage() {
+  const token = useAuthStore((s) => s.token);
+  return token ? (
+    <Layout>
+      <NotFound />
+    </Layout>
+  ) : (
+    <NotFound />
+  );
 }
 
 function Home() {
@@ -96,48 +111,50 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       {/* <BrowserRouter> */}
       <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-          <Route path="/reset-password" element={<ResetPasswordPage />} />
-          <Route path="/privacy" element={<PrivacyPage />} />
-          <Route path="/terms" element={<TermsPage />} />
-          <Route path="/cookies" element={<CookiesPage />} />
-          <Route path="/" element={<Home />} />
-          <Route
-            path="/jobs/:jobId"
-            element={
-              <Protected>
-                <JobChatPage />
-              </Protected>
-            }
-          />
-          <Route
-            path="/kanban"
-            element={
-              <Protected>
-                <KanbanPage />
-              </Protected>
-            }
-          />
-          <Route
-            path="/settings"
-            element={
-              <Protected>
-                <SettingsPage />
-              </Protected>
-            }
-          />
-          <Route
-            path="/settings-preview"
-            element={
-              <Protected>
-                <SettingsPreviewPage />
-              </Protected>
-            }
-          />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <ErrorBoundary>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/cookies" element={<CookiesPage />} />
+            <Route path="/" element={<Home />} />
+            <Route
+              path="/jobs/:jobId"
+              element={
+                <Protected>
+                  <JobChatPage />
+                </Protected>
+              }
+            />
+            <Route
+              path="/kanban"
+              element={
+                <Protected>
+                  <KanbanPage />
+                </Protected>
+              }
+            />
+            <Route
+              path="/settings"
+              element={
+                <Protected>
+                  <SettingsPage />
+                </Protected>
+              }
+            />
+            <Route
+              path="/settings-preview"
+              element={
+                <Protected>
+                  <SettingsPreviewPage />
+                </Protected>
+              }
+            />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </ErrorBoundary>
       </BrowserRouter>
       <AppToaster />
     </QueryClientProvider>

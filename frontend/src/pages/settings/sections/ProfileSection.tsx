@@ -34,7 +34,7 @@ export function uploadProblem(file: { name: string; size: number }): string | nu
   return null;
 }
 
-function CvRow() {
+export function CvRow() {
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const { data: cv } = useQuery({ queryKey: ["cv"], queryFn: cvApi.get, retry: false });

@@ -33,3 +33,55 @@ export function getMissingProfileFields(
   }
   return missing;
 }
+
+export interface ReadyGap {
+  key: string;
+  label: string;
+  /** Section of the new Settings page (pages/settings/sections.ts) that fixes it. */
+  section: "profile" | "job-search" | "countries";
+}
+
+/** Work rights are asked for a real country that is switched on. Remote has none. */
+export const needsAnswer = (m: { country: string; active: boolean; sponsorship: string }) =>
+  m.active && m.country !== "Remote" && !m.sponsorship;
+
+/** The NEW "Ready" rule (new Settings page only; Search gating still uses the rule above).
+ *  Same as the old rule, except the free-text visa status is no longer required: every
+ *  switched-on country must have its "Can you work there?" answer instead. Each reason names
+ *  the country, so nobody sees a bare "1 left". */
+export function getReadyGaps(
+  cv: CVData | null | undefined,
+  prefs: UserPreferences | undefined,
+): ReadyGap[] {
+  const gaps: ReadyGap[] = [];
+  if (!cv) gaps.push({ key: "cv", label: "Upload your CV", section: "profile" });
+  if (!prefs?.primary_role?.trim())
+    gaps.push({ key: "primary_role", label: "Add your primary role", section: "job-search" });
+  if (!prefs?.markets?.some((m) => m.active))
+    gaps.push({ key: "markets", label: "Add a country to search", section: "countries" });
+  if (!prefs?.experience_level)
+    gaps.push({
+      key: "experience_level",
+      label: "Pick your experience level",
+      section: "job-search",
+    });
+  if (!prefs?.nationality?.trim())
+    gaps.push({ key: "nationality", label: "Add your nationality", section: "countries" });
+  for (const m of prefs?.markets ?? [])
+    if (needsAnswer(m))
+      gaps.push({
+        key: `sponsorship:${m.country}`,
+        label: `Say if you can work in ${m.country}`,
+        section: "countries",
+      });
+  return gaps;
+}
+
+/** Anyone who is ready today but would not be under the new rule, with the reasons. Empty for
+ *  people who are ready under both, and for people who were not ready anyway. */
+export function newlyNotReady(
+  cv: CVData | null | undefined,
+  prefs: UserPreferences | undefined,
+): ReadyGap[] {
+  return getMissingProfileFields(cv, prefs).length === 0 ? getReadyGaps(cv, prefs) : [];
+}

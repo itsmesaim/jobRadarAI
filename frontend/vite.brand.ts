@@ -1,4 +1,4 @@
-// Fills __APP_NAME__ and __APP_DOMAIN__ in index.html, sitemap.xml and robots.txt from the same
+// Fills __APP_NAME__ and __APP_DOMAIN__ in index.html, sitemap.xml, robots.txt and manifest.webmanifest from the same
 // settings as src/config.ts (VITE_APP_NAME, VITE_APP_DOMAIN in frontend/.env).
 import fs from "node:fs";
 import path from "node:path";
@@ -15,7 +15,7 @@ export function brand(envDir: string, outDir: string): Plugin {
     name: "brand",
     transformIndexHtml: fill,
     closeBundle() {
-      for (const f of ["sitemap.xml", "robots.txt"]) {
+      for (const f of ["sitemap.xml", "robots.txt", "manifest.webmanifest"]) {
         const p = path.resolve(outDir, f);
         if (fs.existsSync(p)) fs.writeFileSync(p, fill(fs.readFileSync(p, "utf8")));
       }

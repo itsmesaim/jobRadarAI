@@ -5,6 +5,7 @@ import { clearUserScopedCache } from "../queryClient";
 import { Logo } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 import { NotificationBell } from "./NotificationBell";
+import { InstallApp } from "./InstallApp";
 import { CvHistoryBell } from "./CvHistoryBell";
 import { APP_NAME } from "../config";
 
@@ -95,6 +96,7 @@ export function Navbar({ onHelpClick }: Props = {}) {
                 <HelpCircle size={16} />
               </button>
             )}
+            <InstallApp />
             <CvHistoryBell />
             <NotificationBell />
             <ThemeToggle />

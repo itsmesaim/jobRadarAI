@@ -8,3 +8,13 @@ export async function saveRowPrefs(patch: Partial<UserPreferences>): Promise<voi
   const fresh = await userApi.getPreferences();
   await userApi.updatePreferences({ ...fresh, ...patch });
 }
+
+/** Like saveRowPrefs, but the change is worked out from the newest server copy. Needed when a
+ *  row owns one item of a list (one country card): the other items must come from the server,
+ *  not from this row's older copy of the page. */
+export async function saveRowPrefsWith(
+  build: (fresh: UserPreferences) => Partial<UserPreferences>,
+): Promise<void> {
+  const fresh = await userApi.getPreferences();
+  await userApi.updatePreferences({ ...fresh, ...build(fresh) });
+}
