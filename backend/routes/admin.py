@@ -23,6 +23,7 @@ from fastapi import (
 from pydantic import BaseModel
 
 from database import get_database
+from services.erasure import erase_user_data
 from deps import get_current_user
 from config import settings
 from services.ai_usage import get_platform_ai_summary
@@ -122,6 +123,11 @@ async def _audit(admin: dict, action: str, detail: str) -> None:
     )
 
 
+def _is_admin_email(email) -> bool:
+    admin_email = (settings.admin_email or "").strip().lower()
+    return bool(admin_email) and (email or "").strip().lower() == admin_email
+
+
 def _require_admin(user: dict):
     admin_email = (settings.admin_email or "").strip().lower()
     user_email = (user.get("email") or "").strip().lower()
@@ -205,12 +211,18 @@ async def add_ai_model(payload: AiModelCreate, user=Depends(get_current_user)):
             status_code=422, detail=f"Model test failed, not added: {probe['error']}"
         )
     try:
-        return await create_model(
+        created = await create_model(
             payload.provider.strip(),
             payload.model.strip(),
             payload.label.strip(),
             payload.purpose,
         )
+        await _audit(
+            user,
+            "ai_model_add",
+            f"{payload.provider.strip()}/{payload.model.strip()} ({payload.purpose})",
+        )
+        return created
     except Exception as e:
         raise HTTPException(
             status_code=400, detail=f"Could not add model (duplicate?): {e}"
@@ -372,6 +384,7 @@ async def remove_ai_model(catalog_id: str, user=Depends(get_current_user)):
     deleted = await delete_model(catalog_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Model not found.")
+    await _audit(user, "ai_model_remove", catalog_id)
     return {"deleted": True}
 
 
@@ -402,9 +415,13 @@ async def update_user_access(
     - full_access_duration_hours=12 or 24 : temporary full access for free users
     """
     _require_admin(user)
-    return await admin_update_user_limits(
+    result = await admin_update_user_limits(
         user_id=user_id, **payload.model_dump(exclude_unset=True)
     )
+    await _audit(
+        user, "user_access", f"{user_id}: {payload.model_dump(exclude_unset=True)}"
+    )
+    return result
 
 
 @router.post("/users/{user_id}/credits")
@@ -457,6 +474,10 @@ async def suspend_user(
     and auto-crawl/rating for them until un-suspended. Does not delete data."""
     _require_admin(user)
     db = get_database()
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    if str(user["_id"]) == user_id:
+        raise HTTPException(status_code=400, detail="You cannot suspend yourself.")
 
     target = await db.users.find_one(
         {"_id": ObjectId(user_id)}, {"email": 1, "token_version": 1}
@@ -474,6 +495,11 @@ async def suspend_user(
         update["suspended_reason"] = ""
 
     await db.users.update_one({"_id": ObjectId(user_id)}, {"$set": update})
+    await _audit(
+        user,
+        "user_suspend" if payload.suspended else "user_reactivate",
+        f"{target.get('email')}: {payload.reason or ''}".strip(": "),
+    )
     print(
         f"[admin] {'Suspended' if payload.suspended else 'Reactivated'} "
         f"user={target.get('_id')} reason={payload.reason!r}"
@@ -504,6 +530,11 @@ async def override_user_model(
             "$set": {provider_field: payload.provider, model_field: payload.model},
             "$unset": {request_field: ""},
         },
+    )
+    await _audit(
+        user,
+        "user_model",
+        f"{target.get('email')}: {payload.purpose} {payload.provider}/{payload.model}",
     )
     print(
         f"[admin] Set custom {payload.purpose} model for user={target.get('_id')}: "
@@ -538,21 +569,21 @@ async def delete_user(user_id: str, user=Depends(get_current_user)):
     """Permanently delete a user account and all their crawled jobs."""
     _require_admin(user)
     db = get_database()
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
 
     target = await db.users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    jobs_result = await db.jobs.delete_many({"crawled_by": user_id})
-    await db.users.delete_one({"_id": ObjectId(user_id)})
-
-    print(
-        f"[admin] Deleted user={target.get('_id')} and {jobs_result.deleted_count} jobs"
-    )
-    return {
-        "deleted_user": target.get("email"),
-        "deleted_jobs": jobs_result.deleted_count,
-    }
+    if str(user["_id"]) == user_id or _is_admin_email(target.get("email")):
+        raise HTTPException(
+            status_code=400, detail="The admin account cannot be deleted here."
+        )
+    gone = await erase_user_data(db, user_id)
+    await _audit(user, "delete_user", f"{target.get('email')}: {gone}")
+    print(f"[admin] Deleted user={user_id}: {gone}")
+    return {"deleted_user": target.get("email"), "deleted_jobs": gone["jobs"]}
 
 
 @router.get("/usage/{user_id}")
@@ -633,6 +664,11 @@ async def cleanup_user_jobs(payload: JobCleanupRequest, user=Depends(get_current
         return {"dry_run": False, "deleted": 0, "filter_type": payload.filter_type}
 
     result = await db.jobs.delete_many(query)
+    await _audit(
+        user,
+        "jobs_cleanup",
+        f"{target.get('email')}: {payload.filter_type}, {result.deleted_count} jobs",
+    )
     print(
         f"[admin] Job cleanup: deleted {result.deleted_count} jobs "
         f"for user={target.get('_id')} filter={payload.filter_type}"
@@ -1395,6 +1431,7 @@ async def admin_announcement_delete(
         await get_database().announcements.delete_one(
             {"_id": ObjectId(announcement_id)}
         )
+    await _audit(user, "announcement_delete", announcement_id)
     return {"message": "Deleted."}
 
 

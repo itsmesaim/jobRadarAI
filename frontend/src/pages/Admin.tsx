@@ -22,6 +22,7 @@ import { Overlay } from "../components/Modal";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useAuthStore } from "../hooks/useStores";
 import { adminApi, jobsApi } from "../api";
+import { getErrorDetail } from "../api/client";
 import { toast } from "react-hot-toast";
 import type { AiModelCatalogEntry, AiProviderStatus, ModelPurpose } from "../types";
 
@@ -859,8 +860,8 @@ function UserDetailModal({
         await adminApi.suspendUser(basePath, user.id, { suspended: true, reason });
         toast.success(`Paused ${user.email}`);
         onChanged();
-      } catch {
-        toast.error("Failed to pause user");
+      } catch (err) {
+        toast.error(getErrorDetail(err) || "Failed to pause user");
       } finally {
         setBusy(false);
       }
@@ -933,8 +934,8 @@ function UserDetailModal({
       toast.success(`Deleted ${res.deleted_user} (${res.deleted_jobs} jobs)`);
       onChanged();
       onClose();
-    } catch {
-      toast.error("Failed to delete user");
+    } catch (err) {
+      toast.error(getErrorDetail(err) || "Failed to delete user");
     } finally {
       setBusy(false);
     }

@@ -838,7 +838,11 @@ async def rate_all(
     try:
         pending_count = len(
             await rateable_jobs(
-                db, user, queue_filter, projection={"posted_at": 1, "crawled_at": 1}
+                db,
+                user,
+                queue_filter,
+                projection={"posted_at": 1, "crawled_at": 1},
+                include_old=scope == "all",
             )
         )
         print(
@@ -883,7 +887,11 @@ async def rate_all(
     await db.users.update_one({"_id": user["_id"]}, {"$set": update_fields})
     top_n = settings.auto_score_top_n if (auto and scope == "unrated") else None
     background_tasks.add_task(
-        rate_all_jobs_for_user, user, queue_filter=queue_filter, top_n=top_n
+        rate_all_jobs_for_user,
+        user,
+        queue_filter=queue_filter,
+        top_n=top_n,
+        include_old=scope == "all",  # "all" means every job, old untouched ones too
     )
     will_try = min(pending_count, top_n) if top_n else pending_count
     return {
@@ -1913,6 +1921,8 @@ def _build_user_cleanup_query(user_id: str, req: UserCleanupRequest) -> dict:
     if req.filter_type == "old":
         days = max(1, req.older_than_days or 30)
         query["crawled_at"] = {"$lt": datetime.now(timezone.utc) - timedelta(days=days)}
+        # Never delete a job you have worked on: saved or applied, a chat, or a pack.
+        query["$nor"] = engaged_clause(user_id)["$or"]
     elif req.filter_type == "by_status":
         statuses = req.statuses or ["REJECTED", "APPLIED", "OFFER"]
         query[f"status_{user_id}"] = {"$in": statuses}

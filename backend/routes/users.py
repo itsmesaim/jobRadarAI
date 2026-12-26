@@ -42,6 +42,7 @@ from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_o
 from services.text_cleanup import clean_candidate_text
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
 from services.job_age import age_prefs
+from services.erasure import erase_user_data
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/users", tags=["users"])
@@ -1185,10 +1186,8 @@ async def delete_account(payload: DeleteAccountRequest, user=Depends(get_current
     db = get_database()
     user_id = str(user["_id"])
 
-    result = await db.jobs.delete_many({"crawled_by": user_id})
-    deleted = await db.users.delete_one({"_id": ObjectId(user["_id"])})
-
-    if deleted.deleted_count == 0:
+    gone = await erase_user_data(db, user_id)
+    if gone["user"] == 0:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    print(f"[privacy] Deleted account {user_id} and {result.deleted_count} jobs")
+    print(f"[privacy] Deleted account {user_id}: {gone}")

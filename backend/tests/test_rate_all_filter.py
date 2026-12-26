@@ -179,7 +179,7 @@ async def test_route_auto_flag_decides_top_n(mongo_db, monkeypatch, auto, expect
         await mongo_db.jobs.insert_one({"title": f"j{i}", "crawled_by": str(me["_id"])})
     seen = {}
 
-    async def spy(user, queue_filter=None, top_n=None):
+    async def spy(user, queue_filter=None, top_n=None, include_old=False):
         seen["top_n"] = top_n
 
     async def ok(user):

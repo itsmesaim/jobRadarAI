@@ -16,6 +16,7 @@ from database import get_database
 from deps import get_current_user
 from services.markets import MAX_MARKETS, Market, markets_of, split_location
 from services.cv_parser import process_cv, search_skills_from_cv
+from services.erasure import erase_cv
 from services.limits import (
     check_ai_token_quota,
     check_and_increment_cv_upload,
@@ -201,8 +202,4 @@ async def get_my_cv(user=Depends(get_current_user)):
 
 @router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_my_cv(user=Depends(get_current_user)):
-    db = get_database()
-    await db.users.update_one(
-        {"_id": ObjectId(user["_id"])},
-        {"$unset": {"cv": "", "cv_embedding": ""}},
-    )
+    await erase_cv(get_database(), str(user["_id"]))

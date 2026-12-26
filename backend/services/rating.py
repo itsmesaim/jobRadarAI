@@ -1437,10 +1437,12 @@ async def rateable_jobs(
     queue_filter: dict | None = None,
     limit: int = RATE_ALL_MAX_JOBS,
     projection: dict | None = None,
+    include_old: bool = False,
 ) -> list[dict]:
     """The one answer to "which jobs would Score the rest rate": the queue filter, minus
     hidden jobs, minus untouched jobs that are old (Old jobs view). The count shown, the
-    credit price and the queue itself all come from here, so they cannot disagree."""
+    credit price and the queue itself all come from here, so they cannot disagree.
+    include_old: the admin's "re-rate everything" also takes untouched old jobs."""
     user_id = str(user["_id"])
     prefs = age_prefs(user)
     query = {
@@ -1455,13 +1457,20 @@ async def rateable_jobs(
     untouched = await db.jobs.find(
         {"$and": [query, {"$nor": engaged["$or"]}]}, projection
     ).to_list(length=limit)
-    kept += [j for j in untouched if age_bucket(j, user_id, prefs=prefs) != "old"]
+    kept += [
+        j
+        for j in untouched
+        if include_old or age_bucket(j, user_id, prefs=prefs) != "old"
+    ]
     return kept[:limit]
 
 
 @traceable(name="rate_all_jobs", run_type="chain")
 async def rate_all_jobs_for_user(
-    user: dict, queue_filter: dict | None = None, top_n: int | None = None
+    user: dict,
+    queue_filter: dict | None = None,
+    top_n: int | None = None,
+    include_old: bool = False,
 ) -> dict:
     """top_n: score only the best n by embedding similarity and leave the rest for the
     user's "Score the rest" button (None scores every queued job).
@@ -1498,7 +1507,7 @@ async def rate_all_jobs_for_user(
         return {"rated": 0, "error": msg}
 
     # Jobs matching queue_filter; per-job quota still enforced inside rate_and_store.
-    jobs = await rateable_jobs(db, user, queue_filter)
+    jobs = await rateable_jobs(db, user, queue_filter, include_old=include_old)
     print(
         f"[rating] [queue] jobs found in queue for user: {len(jobs)} (capped by remaining quota)"
     )

@@ -423,7 +423,9 @@ export function SettingsPage() {
   const deleteCvMutation = useMutation({
     mutationFn: cvApi.delete,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["cv"] });
+      for (const key of [["cv"], PREFERENCES_KEY, ["jobs"], ["kanban"], ["crawl-status"]]) {
+        queryClient.invalidateQueries({ queryKey: key });
+      }
       refetchDataSummary();
       toast.success("CV deleted from our servers");
     },
@@ -2533,6 +2535,7 @@ const USER_CLEANUP_OPTIONS: {
 const TERMINAL_STATUSES = ["REJECTED", "OFFER", "APPLIED"] as const;
 
 function JobCleanupSection() {
+  const queryClient = useQueryClient();
   const [filterType, setFilterType] = useState<UserFilterType>("old");
   const [olderThanDays, setOlderThanDays] = useState<number | "">(30);
   const [selectedStatuses, setSelectedStatuses] = useState<string[]>(["REJECTED"]);
@@ -2576,6 +2579,10 @@ function JobCleanupSection() {
     try {
       const res = await jobsApi.executeCleanup(buildReq());
       toast.success(`Removed ${res.deleted} job${res.deleted !== 1 ? "s" : ""}`);
+      // The job list, the board and the counts must not keep showing what was just deleted.
+      for (const key of ["jobs", "kanban", "crawl-status"]) {
+        queryClient.invalidateQueries({ queryKey: [key] });
+      }
       resetPreview();
     } catch {
       toast.error("Deletion failed");
