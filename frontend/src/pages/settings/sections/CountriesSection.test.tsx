@@ -17,7 +17,7 @@ vi.mock("react-hot-toast", () => ({
   default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 
-import { SettingsPreviewPage } from "../../SettingsPreview";
+import { SettingsPage } from "../../Settings";
 import { CountriesSection, marketSummary } from "./CountriesSection";
 
 const card = (country: string, over: Partial<Market> = {}): Market => ({
@@ -199,7 +199,7 @@ describe("Ready chip on the preview", () => {
     h.userApi.getPreferences.mockResolvedValue(
       server([card("Ireland", { sponsorship: "needed" }), card("Germany")]),
     );
-    mount(<SettingsPreviewPage />, "/settings-preview?section=countries");
+    mount(<SettingsPage />, "/settings?section=countries");
     expect(await screen.findByRole("button", { name: "1 left" })).toBeTruthy();
     expect(screen.getByText("Say if you can work in Germany")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "1 left" })); // the chip opens the setup wizard
@@ -211,7 +211,7 @@ describe("Ready chip on the preview", () => {
         card("Germany", { sponsorship: "needed" }),
       ]),
     );
-    mount(<SettingsPreviewPage />, "/settings-preview?section=countries");
+    mount(<SettingsPage />, "/settings?section=countries");
     expect(await screen.findByText("Ready")).toBeTruthy();
   });
 });

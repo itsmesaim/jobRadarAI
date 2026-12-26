@@ -38,7 +38,7 @@ export function LoginPage() {
     return Object.keys(e).length === 0;
   };
 
-  const finishLogin = async (accessToken: string) => {
+  const finishLogin = async (accessToken: string, firstTime = false) => {
     clearUserScopedCache();
     setToken(accessToken);
     try {
@@ -46,7 +46,7 @@ export function LoginPage() {
       useAuthStore.getState().setUser(me);
     } catch {}
     // Back to the page that sent them here (e.g. a job link in an email).
-    navigate(safeNextPath(searchParams.get("next")), { replace: true });
+    navigate(firstTime ? "/welcome" : safeNextPath(searchParams.get("next")), { replace: true });
   };
 
   const submitCode = async () => {
@@ -78,7 +78,7 @@ export function LoginPage() {
         setMfaToken(data.mfa_token); // password was right: now ask for the code
         return;
       }
-      await finishLogin(data.access_token);
+      await finishLogin(data.access_token, mode === "register");
     } catch (err: any) {
       toast.error(err.response?.data?.detail || "Something went wrong");
     } finally {

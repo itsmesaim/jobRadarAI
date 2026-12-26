@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CVData, Market } from "../types";
 import { DEFAULT_PREFS } from "./defaultPrefs";
-import {
-  getMissingProfileFields,
-  getReadyGaps,
-  newlyNotReady,
-  needsAnswer,
-} from "./profileCompleteness";
+import { getReadyGaps, needsAnswer } from "./profileCompleteness";
 
 const cv = { filename: "cv.pdf" } as unknown as CVData;
 const card = (country: string, over: Partial<Market> = {}): Market => ({
@@ -30,15 +25,14 @@ const prefs = (over = {}) => ({
   ...over,
 });
 
-describe("new Ready rule", () => {
+describe("Ready rule", () => {
   it("is ready when everything is answered", () => {
     expect(getReadyGaps(cv, prefs())).toEqual([]);
   });
 
   it("no longer asks for the free-text visa status", () => {
     const p = prefs({ visa_status: "" });
-    expect(getMissingProfileFields(cv, p).map((f) => f.key)).toContain("visa_status"); // old rule
-    expect(getReadyGaps(cv, p)).toEqual([]); // new rule
+    expect(getReadyGaps(cv, p)).toEqual([]);
   });
 
   it("asks once per switched-on country, naming the country", () => {
@@ -78,28 +72,5 @@ describe("new Ready rule", () => {
       "nationality",
     ]);
     expect(gaps.every((g) => g.label.length > 8)).toBe(true);
-  });
-});
-
-describe("who the change would affect", () => {
-  it("someone ready today with an unanswered country becomes not ready, with the reason", () => {
-    const p = prefs({ markets: [card("Ireland", { sponsorship: "needed" }), card("Germany")] });
-    expect(getMissingProfileFields(cv, p)).toEqual([]);
-    expect(newlyNotReady(cv, p).map((g) => g.label)).toEqual(["Say if you can work in Germany"]);
-  });
-
-  it("is empty for someone ready under both rules", () => {
-    expect(newlyNotReady(cv, prefs())).toEqual([]);
-  });
-
-  it("is empty for someone who was not ready already", () => {
-    expect(newlyNotReady(null, prefs({ markets: [card("Germany")] }))).toEqual([]);
-  });
-
-  it("someone with no visa text but all countries answered was not ready before and is now", () => {
-    const p = prefs({ visa_status: "" });
-    expect(getMissingProfileFields(cv, p)).not.toEqual([]);
-    expect(getReadyGaps(cv, p)).toEqual([]);
-    expect(newlyNotReady(cv, p)).toEqual([]);
   });
 });

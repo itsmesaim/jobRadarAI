@@ -21,7 +21,7 @@ export function MfaNudge() {
       <ShieldCheck size={16} aria-hidden />
       <span>
         Add a second step to your sign-in. It takes a minute with an authenticator app.{" "}
-        <Link to="/settings?group=account" onClick={dismiss}>
+        <Link to="/settings?section=account" onClick={dismiss}>
           Turn it on
         </Link>
       </span>

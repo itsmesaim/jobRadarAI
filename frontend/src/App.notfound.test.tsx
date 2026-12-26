@@ -20,3 +20,16 @@ describe("unknown addresses", () => {
     },
   );
 });
+
+describe("known addresses exist", () => {
+  it.each(["/welcome", "/settings", "/settings-preview"])(
+    "%s is a real route (signed out goes to login, not Page not found)",
+    (path) => {
+      localStorage.clear();
+      window.history.pushState({}, "", path);
+      render(<App />);
+      expect(screen.queryByRole("heading", { name: "Page not found" })).toBeNull();
+      expect(window.location.pathname).toBe("/login");
+    },
+  );
+});

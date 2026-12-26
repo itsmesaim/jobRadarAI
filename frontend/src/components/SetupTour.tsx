@@ -38,7 +38,7 @@ function Tour({ userId }: { userId: string }) {
   };
   const start = () => {
     go(0);
-    navigate("/settings?group=you");
+    navigate("/settings?section=profile");
   };
 
   useEffect(() => {
@@ -76,7 +76,7 @@ function Tour({ userId }: { userId: string }) {
             className="btn btn-primary"
             onClick={() => {
               go("sent");
-              navigate("/settings?group=you");
+              navigate("/settings?section=profile");
             }}
           >
             OK
@@ -113,7 +113,7 @@ function Tour({ userId }: { userId: string }) {
   const last = index === TOUR_STEPS.length - 1;
   const move = (to: number) => {
     go(to);
-    navigate(`/settings?group=${TOUR_STEPS[to].group}`);
+    navigate(`/settings?section=${TOUR_STEPS[to].group}`);
   };
   return (
     <div className="card tour-card" role="dialog" aria-labelledby="tour-step-title">

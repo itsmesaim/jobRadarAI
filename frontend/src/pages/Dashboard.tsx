@@ -27,7 +27,7 @@ import {
 } from "../components/LimitContactModal";
 import { jobsApi, crawlerApi, cvApi, userApi } from "../api/index";
 import { useAuthStore } from "../hooks/useStores";
-import { getMissingProfileFields } from "../utils/profileCompleteness";
+import { getReadyGaps } from "../utils/profileCompleteness";
 import { PREFERENCES_KEY } from "../utils/queryKeys";
 
 type ScoreFilterId = "6plus" | "7plus" | "8plus" | "below6" | "unrated" | "all";
@@ -518,7 +518,7 @@ export function Dashboard() {
   const prefsQ = useQuery({ queryKey: PREFERENCES_KEY, queryFn: userApi.getPreferences });
   const prefs = prefsQ.data;
 
-  const missingProfileFields = getMissingProfileFields(cvQ.data, prefs);
+  const missingProfileFields = getReadyGaps(cvQ.data, prefs);
   // Preferences + CV queries haven't resolved yet, don't block the button on a false "missing" read.
   const profileCheckReady = prefsQ.isSuccess && (cvQ.isSuccess || cvQ.isError);
   const hasRequiredProfile = !profileCheckReady || missingProfileFields.length === 0;
@@ -526,10 +526,10 @@ export function Dashboard() {
   const requireCompleteProfile = () => {
     if (hasRequiredProfile) return true;
     toast.error(
-      `Complete your profile before searching: ${missingProfileFields.map((f) => f.label).join(", ")}.`,
+      `Finish setup before searching: ${missingProfileFields.map((f) => f.label.toLowerCase()).join(", ")}.`,
       { duration: 6000 },
     );
-    navigate("/settings");
+    navigate("/welcome");
     return false;
   };
 

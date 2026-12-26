@@ -16,7 +16,6 @@ import { SettingsPage } from "./pages/Settings";
 import { NotFound } from "./components/NotFound";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { WelcomePage } from "./pages/Welcome";
-import { SettingsPreviewPage } from "./pages/SettingsPreview";
 import { MfaRequiredPage } from "./components/MfaSetup";
 import { Navbar } from "./components/Navbar";
 import { AnnouncementBar } from "./components/AnnouncementBar";
@@ -145,13 +144,14 @@ export default function App() {
               }
             />
             <Route
-              path="/settings-preview"
+              path="/welcome"
               element={
-                <Protected>
-                  <SettingsPreviewPage />
+                <Protected bare>
+                  <WelcomePage />
                 </Protected>
               }
             />
+            <Route path="/settings-preview" element={<Navigate to="/settings" replace />} />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </ErrorBoundary>
