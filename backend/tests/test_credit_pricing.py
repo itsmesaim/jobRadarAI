@@ -718,7 +718,9 @@ async def test_the_default_models_pack_lands_between_10_and_20_credits(mongo_db)
         "openai", "gpt-5.4-nano", input_per_m=0.20, output_per_m=1.25
     )
     est = await ai_credits.estimate_credits("pack", "openai", "gpt-5.4-nano")
-    assert 20 <= est["credits"] <= 40  # the shown figure is the cap, 2x the seed estimate
+    assert (
+        20 <= est["credits"] <= 40
+    )  # the shown figure is the cap, 2x the seed estimate
     assert est["credits"] == est["cap"]
     # and the same from the stored measurement file when it is there
     f = (

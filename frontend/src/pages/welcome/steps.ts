@@ -1,6 +1,6 @@
 import type { Market, UserPreferences } from "../../types";
 import type { ReadyGap } from "../../utils/profileCompleteness";
-import { needsAnswer } from "../../utils/profileCompleteness";
+import { isUnknownCountry, needsAnswer } from "../../utils/profileCompleteness";
 
 /** The four questions of the first-time setup, in order. Step 5 is the done screen. */
 export const WIZARD_STEPS = [
@@ -45,7 +45,8 @@ export function stepProblem(step: StepId, form: WizardForm, hasCv: boolean): str
       if (!form.primary_role.trim()) return "Add the role you are looking for.";
       return form.experience_level ? null : "Pick your experience level.";
     case "countries": {
-      if (!form.markets.some((m) => m.active)) return "Add a country to search.";
+      if (!form.markets.some((m) => m.active && !isUnknownCountry(m)))
+        return "Add a country to search.";
       const open = form.markets.find(needsAnswer);
       return open ? `Say if you can work in ${open.country}.` : null;
     }

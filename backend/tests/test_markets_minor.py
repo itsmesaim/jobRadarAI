@@ -22,6 +22,20 @@ def test_the_level_word_is_not_doubled(module):
     assert terms[0] == "Graduate Engineer"
 
 
+COUNTRY_NAMES = [
+    "Spain",
+    "France",
+    "Italy",
+    "Poland",
+    "Norway",
+    "Sweden",
+    "Japan",
+    "Brazil",
+    "Chile",
+    "Egypt",
+]
+
+
 def test_a_long_visa_text_is_not_cut():
     text = (
         "EU citizen by marriage, no restrictions, spouse of an EU national in Ireland"
@@ -31,9 +45,9 @@ def test_a_long_visa_text_is_not_cut():
 
 
 def test_trimmed_old_locations_are_named():
-    places = [f"Town{i}" for i in range(10)]
+    places = COUNTRY_NAMES[:10]
     cities = [f"{c} Ireland" for c in "ABCDEFG"]
-    assert m.dropped_from_legacy({"preferred_locations": places}) == ["Town8", "Town9"]
+    assert m.dropped_from_legacy({"preferred_locations": places}) == COUNTRY_NAMES[8:10]
     assert m.dropped_from_legacy({"preferred_locations": cities}) == [
         "F Ireland",
         "G Ireland",
@@ -44,10 +58,10 @@ def test_trimmed_old_locations_are_named():
 @pytest.mark.anyio
 async def test_preferences_report_what_was_trimmed(api):  # noqa: F811
     c, db, uid, _ = api
-    places = [f"Town{i}" for i in range(9)]
+    places = COUNTRY_NAMES[:9]
     await db.users.update_one({"_id": uid}, {"$set": {"preferred_locations": places}})
     got = (await c.get("/users/preferences")).json()
-    assert got["locations_left_out"] == ["Town8"]
+    assert got["locations_left_out"] == COUNTRY_NAMES[8:9]
 
 
 def test_percent_is_not_allowed_in_a_board_name():
@@ -110,3 +124,9 @@ async def test_all_countries_off_still_searches_career_boards(mongo_db, monkeypa
         r = await c.post("/crawler/search")
     assert r.status_code == 200, r.text
     assert ran
+
+
+def test_old_text_that_is_no_country_is_named_not_made_a_card():
+    user = {"preferred_locations": ["Panvel", "Spain"]}
+    assert [c["country"] for c in m.markets_of(user)] == ["Spain"]
+    assert m.dropped_from_legacy(user) == ["Panvel"]

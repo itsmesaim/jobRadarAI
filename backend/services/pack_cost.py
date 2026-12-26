@@ -81,7 +81,8 @@ def summarize(packs: list[dict], estimate: int | None = None) -> dict:
 
 def by_step(rows: list[dict]) -> list[dict]:
     """Calls and tokens per pack step, biggest prompt share first. Rows written before the
-    step was logged count under "(not logged)". `share` is the step's part of all prompt tokens."""
+    step was logged count under "(not logged)". `share` is the step's part of all prompt tokens.
+    """
     steps: dict[str, dict] = {}
     for r in rows:
         s = steps.setdefault(

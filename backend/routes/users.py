@@ -38,6 +38,7 @@ from services.calibration import (
     regenerate_calibration_notes,
 )
 from services.cv_latex_boilerplate import LINK_KEYS, clean_link, cv_links, links_of
+from services.countries import canonical_country
 from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_of
 from services.text_cleanup import clean_candidate_text
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
@@ -186,6 +187,19 @@ async def update_preferences(
             raise HTTPException(
                 status_code=422, detail="Notes must be 5000 characters or fewer."
             )
+
+    if prefs["markets"] is not None:
+        # A country already saved may be sent back unchanged; a new one must be on the list.
+        kept = {m.get("country") for m in markets_of(user)}
+        for card in prefs["markets"]:
+            real = canonical_country(card["country"])
+            if real:
+                card["country"] = real
+            elif card["country"] not in kept:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f'"{card["country"]}" is not a country we know. Pick one from the list.',
+                )
 
     async def _validate_model_choice(provider_key: str, model_key: str, purpose: str):
         if prefs[provider_key]:

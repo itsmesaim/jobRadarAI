@@ -5,13 +5,15 @@ import type { Market, UserPreferences } from "../../../types";
 import {
   addMarket,
   COUNTRIES,
+  knownCountry,
   MAX_CITIES,
   MAX_MARKETS,
   marketsError,
   parseCities,
   parseSalary,
+  suggestCountry,
 } from "../../../utils/markets";
-import { needsAnswer } from "../../../utils/profileCompleteness";
+import { isUnknownCountry, needsAnswer } from "../../../utils/profileCompleteness";
 import { EditableRow } from "../EditableRow";
 import { usePrefs } from "../usePrefs";
 
@@ -57,7 +59,51 @@ export function marketSummary(m: Market): string {
   return parts.filter(Boolean).join(" · ");
 }
 
-export const marketProblem = (m: Market) => marketsError([m]);
+export const marketProblem = (m: Market) =>
+  knownCountry(m.country) ? marketsError([m]) : "Pick a country from the list.";
+
+/** Fix a saved card whose country is not on the list: pick the real one, or remove the card. */
+function FixCountry({
+  draft,
+  update,
+  taken,
+  onRemove,
+}: {
+  draft: Market;
+  update: (p: Partial<Market>) => void;
+  taken: string[];
+  onRemove: () => void;
+}) {
+  const suggestion = suggestCountry(draft.country);
+  return (
+    <div className="s2-stack" style={{ maxWidth: "none" }}>
+      {suggestion && !taken.includes(suggestion) && (
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => update({ country: suggestion })}
+        >
+          Did you mean {suggestion}?
+        </button>
+      )}
+      <select
+        className="input"
+        aria-label="Correct country"
+        value={knownCountry(draft.country) ?? ""}
+        onChange={(e) => update({ country: e.target.value })}
+        style={{ maxWidth: 260 }}
+      >
+        <option value="">Choose a country</option>
+        {COUNTRIES.filter((c) => !taken.includes(c)).map((c) => (
+          <option key={c}>{c}</option>
+        ))}
+      </select>
+      <button type="button" className="btn btn-ghost btn-sm s2-remove" onClick={onRemove}>
+        <Trash2 size={13} /> Remove {draft.country}
+      </button>
+    </div>
+  );
+}
 
 function MarketEditor({
   draft,
@@ -195,27 +241,27 @@ export function CountriesSection() {
             No country yet. Add one below.
           </p>
         )}
-        {markets.map((m) => (
+        {markets.filter(isUnknownCountry).map((m) => (
           <EditableRow
             key={m.country}
             id={`country-${m.country}`}
-            tourId={m === markets[0] ? "markets" : undefined}
             label={m.country}
-            hint={needsAnswer(m) ? "Please answer: can you work here?" : undefined}
-            summary={marketSummary(m)}
-            editLabel={needsAnswer(m) ? "Answer" : "Edit"}
+            hint="Not a country we recognise. It is ignored until you fix it"
+            summary="Pick the right country, or remove this card"
+            editLabel="Fix"
             source={m}
             validate={marketProblem}
             onSave={(d) => saveRowWith(replace(m.country, d))}
           >
             {({ draft, update }) => (
-              <MarketEditor
+              <FixCountry
                 draft={draft}
                 update={update}
+                taken={markets.filter((x) => x !== m).map((x) => x.country)}
                 onRemove={async () => {
                   const yes = await askConfirm({
                     title: `Remove ${m.country}?`,
-                    body: "Its work-rights answer, salary and cities are deleted. Switch it off instead to keep them.",
+                    body: "This card is deleted.",
                     yes: "Remove",
                   });
                   if (yes) await saveRowWith(replace(m.country, null));
@@ -224,6 +270,37 @@ export function CountriesSection() {
             )}
           </EditableRow>
         ))}
+        {markets
+          .filter((m) => !isUnknownCountry(m))
+          .map((m) => (
+            <EditableRow
+              key={m.country}
+              id={`country-${m.country}`}
+              tourId={m === markets.find((x) => !isUnknownCountry(x)) ? "markets" : undefined}
+              label={m.country}
+              hint={needsAnswer(m) ? "Please answer: can you work here?" : undefined}
+              summary={marketSummary(m)}
+              editLabel={needsAnswer(m) ? "Answer" : "Edit"}
+              source={m}
+              validate={marketProblem}
+              onSave={(d) => saveRowWith(replace(m.country, d))}
+            >
+              {({ draft, update }) => (
+                <MarketEditor
+                  draft={draft}
+                  update={update}
+                  onRemove={async () => {
+                    const yes = await askConfirm({
+                      title: `Remove ${m.country}?`,
+                      body: "Its work-rights answer, salary and cities are deleted. Switch it off instead to keep them.",
+                      yes: "Remove",
+                    });
+                    if (yes) await saveRowWith(replace(m.country, null));
+                  }}
+                />
+              )}
+            </EditableRow>
+          ))}
         <EditableRow
           id="add-country"
           label="Add a country"

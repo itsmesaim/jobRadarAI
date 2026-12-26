@@ -64,6 +64,18 @@ describe("what each step needs", () => {
       ),
     ).toBeNull();
   });
+  it("a saved card that is not a country is ignored", () => {
+    expect(stepProblem("countries", form({ markets: [card("Panvel")] }), true)).toMatch(
+      /Add a country/,
+    );
+    expect(
+      stepProblem(
+        "countries",
+        form({ markets: [card("Panvel"), card("Ireland", { sponsorship: "needed" })] }),
+        true,
+      ),
+    ).toBeNull();
+  });
   it("nationality", () => {
     expect(stepProblem("nationality", form({ nationality: "" }), true)).toMatch(/nationality/);
     expect(stepProblem("nationality", form(), true)).toBeNull();

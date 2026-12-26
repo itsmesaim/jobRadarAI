@@ -8,7 +8,13 @@ Used by `scripts/ready_rule_report.py` to say who the change would affect before
 
 from __future__ import annotations
 
+from services.countries import canonical_country
 from services.markets import markets_of
+
+
+def _real(user: dict) -> list[dict]:
+    """Cards about a real country. A saved "Panvel" is ignored, never a reason to block."""
+    return [m for m in markets_of(user) if canonical_country(m.get("country", ""))]
 
 
 def _common(user: dict) -> list[str]:
@@ -17,7 +23,7 @@ def _common(user: dict) -> list[str]:
         gaps.append("cv")
     if not str(user.get("primary_role") or "").strip():
         gaps.append("primary_role")
-    if not any(m.get("active") for m in markets_of(user)):
+    if not any(m.get("active") for m in _real(user)):
         gaps.append("markets")
     if not user.get("experience_level", "mid"):
         gaps.append("experience_level")
@@ -36,7 +42,7 @@ def gaps_old(user: dict) -> list[str]:
 def unanswered_countries(user: dict) -> list[str]:
     return [
         m["country"]
-        for m in markets_of(user)
+        for m in _real(user)
         if m.get("active") and m["country"] != "Remote" and not m.get("sponsorship")
     ]
 

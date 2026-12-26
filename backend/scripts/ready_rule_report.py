@@ -17,6 +17,8 @@ from collections import Counter
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from database import connect_to_mongo, get_database  # noqa: E402
+from services.countries import canonical_country  # noqa: E402
+from services.markets import markets_of  # noqa: E402
 from services.readiness import gaps_new, gaps_old, newly_not_ready  # noqa: E402
 
 FIELDS = {
@@ -40,7 +42,14 @@ def summarize(users: list[dict]) -> dict:
     hit = [(u, newly_not_ready(u)) for u in ready_old]
     hit = [(u, why) for u, why in hit if why]
     reasons = Counter(r.split(":")[0] for _, why in hit for r in why)
+    bad = [
+        (str(u["_id"]), m["country"])
+        for u in users
+        for m in markets_of(u)
+        if not canonical_country(m.get("country", ""))
+    ]
     return {
+        "invalid_countries": sorted(set(bad)),
         "users": total,
         "ready_now": len(ready_old),
         "ready_after": len(ready_new),
@@ -67,6 +76,9 @@ async def main() -> None:
     print(f"  countries they have not answered: {out['countries_unanswered']}")
     for uid in out["ids"][:50]:
         print(f"  user {uid}")
+    print(f"Saved countries that are not on the list: {len(out['invalid_countries'])}")
+    for uid, name in out["invalid_countries"]:
+        print(f"  user {uid}: {name!r}")
 
 
 if __name__ == "__main__":

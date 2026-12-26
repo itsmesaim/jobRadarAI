@@ -47,9 +47,9 @@ def test_legacy_fields_become_cards():
     assert [(c["country"], c["cities"], c["sponsorship"]) for c in cards] == [
         ("Ireland", ["Dublin"], "needed"),
         ("India", ["Bangalore"], ""),
-        ("Europe", [], ""),
         ("Remote", [], ""),
     ]
+    assert "Europe" in m.dropped_from_legacy(LEGACY)  # a region is not a country card
     assert cards[0]["visa_type"] == "Stamp 1G" and cards[1]["visa_type"] == ""
     assert all(c["salary_amount"] is None and c["active"] for c in cards)
 

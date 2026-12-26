@@ -74,3 +74,20 @@ describe("Ready rule", () => {
     expect(gaps.every((g) => g.label.length > 8)).toBe(true);
   });
 });
+
+describe("a saved country that is not a country", () => {
+  const prefs = (markets: Market[]) => ({
+    ...DEFAULT_PREFS,
+    primary_role: "Dev",
+    experience_level: "mid" as const,
+    nationality: "Irish",
+    markets,
+  });
+  it("is ignored: no question about it, and the rest decides", () => {
+    const ok = card("Ireland", { sponsorship: "needed" });
+    expect(getReadyGaps(cv, prefs([card("Panvel"), ok]))).toEqual([]);
+  });
+  it("on its own it is not a searchable country", () => {
+    expect(getReadyGaps(cv, prefs([card("Panvel")])).map((g) => g.key)).toEqual(["markets"]);
+  });
+});

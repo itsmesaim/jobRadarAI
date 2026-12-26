@@ -194,6 +194,46 @@ describe("country rows", () => {
   });
 });
 
+describe("a saved country that is not on the list", () => {
+  it("is flagged, never asks a work-rights question, and is fixed with one click", async () => {
+    h.userApi.getPreferences.mockResolvedValue(
+      server([card("Saudi Arab"), card("Ireland", { sponsorship: "needed" })]),
+    );
+    mount(<CountriesSection />);
+    await screen.findByText("Saudi Arab", { selector: ".s2-k" });
+    expect(screen.getByText(/Not a country we recognise/)).toBeTruthy();
+    expect(screen.queryByText(/Can you work in Saudi Arab/)).toBeNull();
+    fireEvent.click(within(row("Saudi Arab")).getByRole("button", { name: "Fix" }));
+    fireEvent.click(screen.getByRole("button", { name: "Did you mean Saudi Arabia?" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(h.userApi.updatePreferences).toHaveBeenCalledTimes(1));
+    const sent = h.userApi.updatePreferences.mock.calls[0][0].markets as Market[];
+    expect(sent.map((m) => m.country)).toEqual(["Saudi Arabia", "Ireland"]);
+  });
+
+  it("with no suggestion (Panvel) it can only be changed to a real country or removed", async () => {
+    h.userApi.getPreferences.mockResolvedValue(server([card("Panvel")]));
+    mount(<CountriesSection />);
+    await screen.findByText("Panvel", { selector: ".s2-k" });
+    fireEvent.click(within(row("Panvel")).getByRole("button", { name: "Fix" }));
+    expect(screen.queryByText(/Did you mean/)).toBeNull();
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Correct country"), { target: { value: "India" } });
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it("the Add a country list is the full world list", async () => {
+    h.userApi.getPreferences.mockResolvedValue(server([]));
+    mount(<CountriesSection />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+    const options = [...screen.getByLabelText("Country to add").querySelectorAll("option")];
+    expect(options.length).toBeGreaterThan(200);
+    expect(options.map((o) => o.textContent)).toContain("New Zealand");
+  });
+});
+
 describe("Ready chip on the preview", () => {
   it("says how many are left and names the country, then Ready once answered", async () => {
     h.userApi.getPreferences.mockResolvedValue(

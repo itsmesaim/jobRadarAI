@@ -6,8 +6,8 @@ import { cvApi, userApi } from "../../api/index";
 import { APP_NAME } from "../../config";
 import type { Market } from "../../types";
 import { fromServer } from "../../utils/defaultPrefs";
-import { addMarket, COUNTRIES, MAX_MARKETS } from "../../utils/markets";
-import { getReadyGaps, needsAnswer } from "../../utils/profileCompleteness";
+import { addMarket, COUNTRIES, MAX_MARKETS, suggestCountry } from "../../utils/markets";
+import { getReadyGaps, isUnknownCountry } from "../../utils/profileCompleteness";
 import { PREFERENCES_KEY } from "../../utils/queryKeys";
 import { EXPERIENCE_LEVELS } from "../settings/constants";
 import { saveRowPrefs, saveRowPrefsWith } from "../settings/savePrefs";
@@ -159,45 +159,68 @@ export function Wizard() {
 
       {step === "countries" && (
         <div className="s2-stack" style={{ maxWidth: "none" }}>
-          {form.markets.map((m, i) => (
-            <fieldset key={m.country} className="mkt">
-              <legend>{m.country}</legend>
-              <label className="s2-check">
-                <input
-                  type="checkbox"
-                  checked={m.active}
-                  onChange={(e) => setMarket(i, { active: e.target.checked })}
-                />
-                Searching here
-              </label>
-              {m.country !== "Remote" && (
-                <div role="radiogroup" aria-label={`Can you work in ${m.country}?`}>
-                  <span className="s2-label">Can you work in {m.country}?</span>
-                  {ANSWERS.map(([value, label, hint]) => (
-                    <label key={value} className="mkt-choice">
-                      <input
-                        type="radio"
-                        name={`w-${m.country}`}
-                        checked={m.sponsorship === value}
-                        onChange={() => setMarket(i, { sponsorship: value })}
-                      />
-                      <span>
-                        <strong>{label}</strong>
-                        <small>{hint}</small>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              )}
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm s2-remove"
-                onClick={() => set({ markets: form.markets.filter((_, j) => j !== i) })}
-              >
-                Remove {m.country}
-              </button>
-            </fieldset>
-          ))}
+          {form.markets.map((m, i) =>
+            isUnknownCountry(m) ? (
+              <fieldset key={m.country} className="mkt">
+                <legend>{m.country}</legend>
+                <p className="s2-note">Not a country we recognise, so it is ignored.</p>
+                {suggestCountry(m.country) && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setMarket(i, { country: suggestCountry(m.country)! })}
+                  >
+                    Did you mean {suggestCountry(m.country)}?
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm s2-remove"
+                  onClick={() => set({ markets: form.markets.filter((_, j) => j !== i) })}
+                >
+                  Remove {m.country}
+                </button>
+              </fieldset>
+            ) : (
+              <fieldset key={m.country} className="mkt">
+                <legend>{m.country}</legend>
+                <label className="s2-check">
+                  <input
+                    type="checkbox"
+                    checked={m.active}
+                    onChange={(e) => setMarket(i, { active: e.target.checked })}
+                  />
+                  Searching here
+                </label>
+                {m.country !== "Remote" && (
+                  <div role="radiogroup" aria-label={`Can you work in ${m.country}?`}>
+                    <span className="s2-label">Can you work in {m.country}?</span>
+                    {ANSWERS.map(([value, label, hint]) => (
+                      <label key={value} className="mkt-choice">
+                        <input
+                          type="radio"
+                          name={`w-${m.country}`}
+                          checked={m.sponsorship === value}
+                          onChange={() => setMarket(i, { sponsorship: value })}
+                        />
+                        <span>
+                          <strong>{label}</strong>
+                          <small>{hint}</small>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm s2-remove"
+                  onClick={() => set({ markets: form.markets.filter((_, j) => j !== i) })}
+                >
+                  Remove {m.country}
+                </button>
+              </fieldset>
+            ),
+          )}
           <div className="s2-actions">
             <select
               className="input"

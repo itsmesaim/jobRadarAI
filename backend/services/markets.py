@@ -10,6 +10,7 @@ import re
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from services.countries import canonical_country
 from services.work_rights import _ALIAS, _COUNTRY_WORDS, _canon
 from services.work_rights import has_word as _has
 
@@ -105,6 +106,12 @@ def _from_legacy(user: dict) -> list[dict]:
         if not any(_canon(country) == visa_country for country in cards):
             rows.insert(0, (visa_country.title(), [], False))
 
+    # Text that is not a country ("Panvel") never becomes a card. dropped_from_legacy lists it.
+    rows = [
+        (canonical_country(c), cities, a)
+        for c, cities, a in rows
+        if canonical_country(c)
+    ]
     out = []
     for country, cities, active in rows[:MAX_MARKETS]:
         # Work rights belong to a place, never to "Remote".

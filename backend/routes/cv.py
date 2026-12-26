@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from database import get_database
 from deps import get_current_user
+from services.countries import canonical_country
 from services.markets import MAX_MARKETS, Market, markets_of, split_location
 from services.cv_parser import process_cv, search_skills_from_cv
 from services.erasure import erase_cv
@@ -164,8 +165,13 @@ def _autofill_preferences_from_cv(structured: dict, user: dict | None = None) ->
         saved is None
         and not any(str(x).strip() for x in user.get("preferred_locations") or [])
     )
-    if location and nothing_chosen:
-        country, city = split_location(location)
+    country, city = (
+        split_location(location) if location and nothing_chosen else ("", "")
+    )
+    country = (
+        canonical_country(country) or ""
+    )  # a CV address that is not a country adds nothing
+    if country:
         cards = markets_of(user)  # may hold a switched-off card with the visa answer
         card = next((c for c in cards if c["country"] == country), None)
         if not card:

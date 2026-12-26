@@ -1,3 +1,4 @@
+import { knownCountry } from "./markets";
 import type { CVData, UserPreferences } from "../types";
 
 export interface ReadyGap {
@@ -7,9 +8,12 @@ export interface ReadyGap {
   section: "profile" | "job-search" | "countries";
 }
 
+/** A saved card about something that is not a country ("Panvel"). It never blocks the user. */
+export const isUnknownCountry = (m: { country: string }) => !knownCountry(m.country);
+
 /** Work rights are asked for a real country that is switched on. Remote has none. */
 export const needsAnswer = (m: { country: string; active: boolean; sponsorship: string }) =>
-  m.active && m.country !== "Remote" && !m.sponsorship;
+  m.active && m.country !== "Remote" && !isUnknownCountry(m) && !m.sponsorship;
 
 /** The Ready rule, used by Search gating, the setup wizard and the Ready chip. A CV, a role, a
  *  level, a nationality, a switched-on country, and for every switched-on country (not Remote)
@@ -23,7 +27,7 @@ export function getReadyGaps(
   if (!cv) gaps.push({ key: "cv", label: "Upload your CV", section: "profile" });
   if (!prefs?.primary_role?.trim())
     gaps.push({ key: "primary_role", label: "Add your primary role", section: "job-search" });
-  if (!prefs?.markets?.some((m) => m.active))
+  if (!prefs?.markets?.some((m) => m.active && !isUnknownCountry(m)))
     gaps.push({ key: "markets", label: "Add a country to search", section: "countries" });
   if (!prefs?.experience_level)
     gaps.push({
