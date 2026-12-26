@@ -1,0 +1,254 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PREFS } from "../../../utils/defaultPrefs";
+
+const h = vi.hoisted(() => ({
+  userApi: {
+    getPreferences: vi.fn(),
+    updatePreferences: vi.fn(),
+    tidyNotes: vi.fn(),
+    checkBoard: vi.fn(),
+    getSkillOverrides: vi.fn(),
+    addSkillOverride: vi.fn(),
+    deleteSkillOverride: vi.fn(),
+    getAiModels: vi.fn(),
+    requestModel: vi.fn(),
+    regenerateCalibrationNotes: vi.fn(),
+  },
+  cvApi: { get: vi.fn(), upload: vi.fn() },
+  crawlerApi: { status: vi.fn() },
+  ask: vi.fn(),
+}));
+vi.mock("../../../api/index", () => h);
+vi.mock("../../../components/askConfirm", () => ({ askConfirm: h.ask }));
+vi.mock("react-hot-toast", () => {
+  const t = Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() });
+  return { default: t };
+});
+
+import { AiSection, pickValue, providerChanged } from "./AiSection";
+import { DocumentsSection, toggleFlagship } from "./DocumentsSection";
+import { JobSearchSection, modeSummary } from "./JobSearchSection";
+import { ProfileSection, uploadProblem } from "./ProfileSection";
+
+const server = {
+  ...DEFAULT_PREFS,
+  primary_role: "Engineer",
+  secondary_roles: ["Developer"],
+  about_me: "keep me",
+  about_me_from_cv: "from cv",
+  link_github: "github.com/me",
+  nationality: "Irish",
+  showcase_projects: ["Alpha"],
+  rating_provider: "",
+  rating_model: "",
+  key_skills: ["Python"],
+  ats_boards: [],
+};
+
+function mount(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+const row = (label: string) =>
+  screen.getByText(label, { selector: ".s2-k" }).closest(".s2-row") as HTMLElement;
+const edit = (label: string) =>
+  fireEvent.click(within(row(label)).getByRole("button", { name: /Edit|Answer/ }));
+const save = () => fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  h.userApi.getPreferences.mockResolvedValue(server);
+  h.userApi.updatePreferences.mockResolvedValue({});
+  h.userApi.getSkillOverrides.mockResolvedValue({ overrides: [] });
+  h.userApi.getAiModels.mockResolvedValue({
+    models: [
+      { id: "a", provider: "deepseek", model: "flash", label: "DeepSeek Flash", is_default: true },
+      { id: "b", provider: "openai", model: "nano", label: "GPT Nano" },
+    ],
+  });
+  h.cvApi.get.mockResolvedValue({
+    filename: "cv.pdf",
+    structured: {
+      skills: ["a"],
+      projects: [{ name: "Alpha" }, { name: "Beta" }],
+      experience: [{ title: "Dev", company: "Acme" }],
+    },
+  });
+  h.crawlerApi.status.mockResolvedValue({
+    daily_token_limit: 100,
+    daily_tokens_used: 40,
+    monthly_token_limit: 1000,
+    monthly_tokens_used: 100,
+  });
+});
+afterEach(cleanup);
+
+describe("Profile", () => {
+  it("checks a CV file before upload", () => {
+    expect(uploadProblem({ name: "cv.pdf", size: 1000 })).toBeNull();
+    expect(uploadProblem({ name: "cv.exe", size: 1000 })).toMatch(/Only PDF/);
+    expect(uploadProblem({ name: "cv.pdf", size: 6 * 1024 * 1024 })).toBe("Max 5MB");
+  });
+
+  it("links save only the link fields, on top of the newest server copy", async () => {
+    mount(<ProfileSection />);
+    await screen.findByText("Links on your CV");
+    edit("Links on your CV");
+    fireEvent.change(screen.getByPlaceholderText("linkedin.com/in/your-name"), {
+      target: { value: "linkedin.com/in/me" },
+    });
+    save();
+    await waitFor(() => expect(h.userApi.updatePreferences).toHaveBeenCalledTimes(1));
+    expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
+      ...server,
+      link_linkedin: "linkedin.com/in/me",
+    });
+  });
+
+  it("Tidy up only suggests: the notes change after Accept and Save, not before", async () => {
+    h.userApi.tidyNotes.mockResolvedValue("Tidy notes");
+    mount(<ProfileSection />);
+    await screen.findByText("Your notes");
+    edit("Your notes");
+    fireEvent.click(screen.getByRole("button", { name: "Tidy up" }));
+    expect(await screen.findByText("Tidy notes")).toBeTruthy();
+    expect((screen.getByLabelText("Your notes") as HTMLTextAreaElement).value).toBe("keep me");
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect((screen.getByLabelText("Your notes") as HTMLTextAreaElement).value).toBe("Tidy notes");
+    expect(h.userApi.updatePreferences).not.toHaveBeenCalled();
+    save();
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
+        ...server,
+        about_me: "Tidy notes",
+      }),
+    );
+  });
+
+  it("an upload runs only when a file is chosen", async () => {
+    h.cvApi.upload.mockResolvedValue({ structured: {} });
+    mount(<ProfileSection />);
+    await screen.findByText("cv.pdf");
+    expect(h.cvApi.upload).not.toHaveBeenCalled();
+    const file = new File(["x"], "new.pdf", { type: "application/pdf" });
+    fireEvent.change(screen.getByLabelText("CV file"), { target: { files: [file] } });
+    await waitFor(() => expect(h.cvApi.upload).toHaveBeenCalledWith(file));
+  });
+});
+
+describe("Job search", () => {
+  it("summarises work mode", () => {
+    expect(modeSummary({ remote: true, hybrid: true, onsite: false })).toBe("remote, hybrid");
+    expect(modeSummary({ remote: false, hybrid: false, onsite: false })).toBe("No preference");
+  });
+
+  it("role row saves role and also-search together, nothing else", async () => {
+    mount(<JobSearchSection />);
+    await screen.findByText("Key skills");
+    edit("Role");
+    fireEvent.change(screen.getByDisplayValue("Engineer"), { target: { value: "Data Engineer" } });
+    save();
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
+        ...server,
+        primary_role: "Data Engineer",
+      }),
+    );
+  });
+
+  it("the rare options sit under Advanced and a bad board link is refused", async () => {
+    h.userApi.checkBoard.mockResolvedValue({ ok: false, message: "Not a careers board" });
+    mount(<JobSearchSection />);
+    await screen.findByText("Key skills");
+    expect(screen.queryByText("Company career pages")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Advanced/ }));
+    edit("Company career pages");
+    fireEvent.change(screen.getByPlaceholderText(/greenhouse/), {
+      target: { value: "https://nope.example" },
+    });
+    fireEvent.keyDown(screen.getByPlaceholderText(/greenhouse/), { key: "Enter" });
+    expect((await screen.findByRole("alert")).textContent).toBe("Not a careers board");
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("CV and documents", () => {
+  it("flagship picks keep their order and toggle off", () => {
+    expect(toggleFlagship(["A"], "B")).toEqual(["A", "B"]);
+    expect(toggleFlagship(["A", "B"], "A")).toEqual(["B"]);
+    expect(toggleFlagship(["A"], "  ")).toEqual(["A"]);
+    const full = Array.from({ length: 12 }, (_, i) => `p${i}`);
+    expect(toggleFlagship(full, "extra")).toEqual(full);
+  });
+
+  it("flagship save sends the picked order only", async () => {
+    mount(<DocumentsSection />);
+    await screen.findByText("Flagship work");
+    edit("Flagship work");
+    fireEvent.click(await screen.findByRole("button", { name: /Beta/ }));
+    save();
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
+        ...server,
+        showcase_projects: ["Alpha", "Beta"],
+      }),
+    );
+  });
+});
+
+describe("AI and credits", () => {
+  it("a provider change is detected, and the default is the empty pick", () => {
+    expect(
+      providerChanged({ provider: "", model: "" }, { provider: "openai", model: "nano" }),
+    ).toBe(true);
+    expect(
+      providerChanged({ provider: "openai", model: "a" }, { provider: "openai", model: "b" }),
+    ).toBe(false);
+    expect(pickValue({ provider: "", model: "" })).toBe("__default__");
+  });
+
+  it("shows credits left and keeps the models under Advanced", async () => {
+    mount(<AiSection />);
+    expect(await screen.findByText("AI credits today")).toBeTruthy();
+    expect(screen.getAllByText(/ left$/).length).toBeGreaterThan(0);
+    expect(screen.queryByText("Rating model")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Advanced/ }));
+    expect(screen.getByText("Rating model")).toBeTruthy();
+  });
+
+  it("switching provider asks first; No saves nothing", async () => {
+    h.ask.mockResolvedValue(false);
+    mount(<AiSection />);
+    fireEvent.click(await screen.findByRole("button", { name: /Advanced/ }));
+    edit("Rating model");
+    fireEvent.click(await screen.findByRole("button", { name: /GPT Nano/ }));
+    save();
+    await waitFor(() => expect(h.ask).toHaveBeenCalledTimes(1));
+    expect(h.userApi.updatePreferences).not.toHaveBeenCalled();
+    expect((await screen.findByRole("alert")).textContent).toBe("Not switched.");
+  });
+
+  it("switching provider saves after Yes, changing only that model's fields", async () => {
+    h.ask.mockResolvedValue(true);
+    mount(<AiSection />);
+    fireEvent.click(await screen.findByRole("button", { name: /Advanced/ }));
+    edit("Rating model");
+    fireEvent.click(await screen.findByRole("button", { name: /GPT Nano/ }));
+    save();
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
+        ...server,
+        rating_provider: "openai",
+        rating_model: "nano",
+      }),
+    );
+  });
+});

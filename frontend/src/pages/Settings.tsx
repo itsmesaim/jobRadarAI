@@ -59,51 +59,23 @@ import {
   TIMEZONE_OPTIONS,
 } from "./settings/constants";
 import { Section } from "./settings/Section";
+import { ModelPill, ShowcaseRow, Tag, TagInput } from "./settings/widgets";
+import { TemplatePicker } from "./settings/TemplatePicker";
+import { LatexTemplateSection } from "./settings/LatexTemplatePanel";
+import { UsageTile } from "./settings/UsageTile";
+import {
+  AUTOFILL_LABELS,
+  CV_SECTION_KEYS,
+  CV_UPLOAD_MESSAGES,
+  DEFAULT_MODEL_VALUE,
+  EXPERIENCE_LEVELS,
+} from "./settings/constants";
 import { JobCleanupSection } from "./settings/JobCleanupPanel";
 import { DataPrivacySection } from "./settings/DataPrivacyPanel";
 import { getMissingProfileFields } from "../utils/profileCompleteness";
 import type { AiModelCatalogEntry, DataSummary, ModelPurpose, UserPreferences } from "../types";
 import { APP_NAME } from "../config";
 import { PREFERENCES_KEY } from "../utils/queryKeys";
-
-const CV_UPLOAD_MESSAGES = [
-  "Uploading your CV...",
-  "Reading your CV...",
-  "Picking out your skills, projects and experience...",
-  "Still working. Longer CVs take more time.",
-];
-
-const CV_TEMPLATE_PRESETS: { id: string; label: string; hint: string }[] = [
-  { id: "slate", label: "Slate", hint: "Clean sans-serif, slate accent (default)" },
-  { id: "classic", label: "Classic", hint: "Serif, balanced spacing" },
-  { id: "compact", label: "Compact", hint: "Tighter margins, 1-page bias" },
-  { id: "technical", label: "Technical", hint: "Skills-forward section order" },
-];
-
-const CV_SECTION_KEYS: {
-  id: "summary" | "skills" | "experience" | "projects" | "education";
-  label: string;
-}[] = [
-  { id: "summary", label: "Summary" },
-  { id: "skills", label: "Skills" },
-  { id: "experience", label: "Experience" },
-  { id: "projects", label: "Projects" },
-  { id: "education", label: "Education" },
-];
-
-const DEFAULT_MODEL_VALUE = "__default__";
-
-const EXPERIENCE_LEVELS: {
-  value: UserPreferences["experience_level"];
-  label: string;
-  hint: string;
-}[] = [
-  { value: "intern", label: "Intern", hint: "Placements" },
-  { value: "graduate", label: "Graduate", hint: "Just finished" },
-  { value: "junior", label: "Junior", hint: "0-2 years" },
-  { value: "mid", label: "Mid-level", hint: "2-5 years" },
-  { value: "senior", label: "Senior", hint: "5+ years" },
-];
 
 const SETTINGS_GROUPS: {
   id: string;
@@ -136,45 +108,6 @@ const SETTINGS_GROUPS: {
     blurb: "Theme, password, and your data",
   },
 ];
-
-const AUTOFILL_LABELS: Record<string, string> = {
-  primary_role: "your role",
-  markets: "countries",
-  key_skills: "key skills",
-  about_me_from_cv: "CV summary",
-};
-
-function UsageTile(props: {
-  icon: React.ReactNode;
-  label: string;
-  unlimited?: boolean;
-  uncapped?: boolean;
-  used: number;
-  limit: number;
-  left: string;
-}) {
-  const open = props.unlimited || props.uncapped || props.limit <= 0;
-  const pct = open ? 0 : Math.min(100, Math.round((props.used / props.limit) * 100));
-  return (
-    <div className="settings-usage-card">
-      <span className="settings-usage-label">
-        {props.icon} {props.label}
-      </span>
-      <strong>{props.unlimited ? "Unlimited" : props.uncapped ? "Not capped" : props.left}</strong>
-      {!open && (
-        <div
-          className="settings-usage-bar"
-          role="progressbar"
-          aria-valuenow={pct}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          <span className={pct >= 90 ? "is-high" : ""} style={{ width: `${pct}%` }} />
-        </div>
-      )}
-    </div>
-  );
-}
 
 function SettingsSidebar({
   activeGroup,
@@ -2442,221 +2375,12 @@ function CalibrationNotesSection({
   );
 }
 
-function TemplatePicker({
-  selected,
-  onSelect,
-}: {
-  selected: string;
-  onSelect: (id: string) => void;
-}) {
-  const { data } = useQuery({ queryKey: ["cv-templates"], queryFn: userApi.getCvTemplates });
-  const [shown, setShown] = useState(selected);
-  const {
-    data: prev,
-    isFetching,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ["cv-preview", shown],
-    retry: false,
-    queryFn: () => userApi.getCvPreview(shown),
-    staleTime: 5 * 60_000,
-  });
-  const templates = data?.templates ?? [];
-  return (
-    <div style={{ marginBottom: 14 }}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-        {templates.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`btn ${shown === t.id ? "btn-primary" : "btn-secondary"}`}
-            title={t.blurb}
-            onClick={() => setShown(t.id)}
-          >
-            <FileText size={14} /> {t.label}
-            {selected === t.id ? " (in use)" : ""}
-          </button>
-        ))}
-      </div>
-      <p style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginBottom: 8 }}>
-        {templates.find((t) => t.id === shown)?.blurb} Single column, real text, standard headings:
-        readable by applicant tracking systems.
-        {prev?.sample ? " Preview uses sample data until you upload a CV." : ""}
-      </p>
-      <div
-        style={{
-          border: "1px solid var(--border)",
-          borderRadius: "var(--radius-md)",
-          background: "#fff",
-          minHeight: 160,
-          opacity: isFetching ? 0.5 : 1,
-        }}
-      >
-        {!prev && (
-          <div style={{ padding: 16, color: "#444", fontSize: "var(--text-sm)" }}>
-            {error && !isFetching ? (
-              <>
-                <p style={{ marginBottom: 8 }}>{(error as Error).message}</p>
-                <button type="button" className="btn btn-secondary" onClick={() => refetch()}>
-                  Try again
-                </button>
-              </>
-            ) : (
-              "Drawing your preview..."
-            )}
-          </div>
-        )}
-        {prev && (
-          <img
-            src={prev.url}
-            alt={`${shown} CV preview`}
-            style={{ width: "100%", display: "block" }}
-          />
-        )}
-      </div>
-      <button
-        type="button"
-        className="btn btn-primary"
-        style={{ marginTop: 10 }}
-        disabled={selected === shown}
-        onClick={() => onSelect(shown)}
-      >
-        {selected === shown ? "Using this template" : "Use this template"}
-      </button>
-      {data?.has_custom && (
-        <p style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: 8 }}>
-          Your own template ({data.custom_name || "custom"}) is saved and overrides these.
-        </p>
-      )}
-    </div>
-  );
-}
-
 function MoreOptions({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <details className="settings-more">
       <summary>More options: {label}</summary>
       <div className="settings-more-body">{children}</div>
     </details>
-  );
-}
-
-function LatexTemplateSection() {
-  const queryClient = useQueryClient();
-  const fileRef = useRef<HTMLInputElement>(null);
-  const { data, isLoading } = useQuery({
-    queryKey: ["cv-latex-template"],
-    queryFn: userApi.getCvLatexTemplate,
-  });
-  const uploadMut = useMutation({
-    mutationFn: (file: File) => userApi.uploadCvLatexTemplate(file),
-    onSuccess: (res) => {
-      toast.success(`Saved ${res.name}`);
-      queryClient.invalidateQueries({ queryKey: ["cv-latex-template"] });
-    },
-    onError: (err: unknown) => {
-      toast.error(getErrorDetail(err) || "Could not save template");
-    },
-  });
-  const deleteMut = useMutation({
-    mutationFn: () => userApi.deleteCvLatexTemplate(),
-    onSuccess: () => {
-      toast.success("Custom template removed - using built-in presets again");
-      queryClient.invalidateQueries({ queryKey: ["cv-latex-template"] });
-    },
-    onError: () => toast.error("Could not delete template"),
-  });
-
-  return (
-    <Section
-      title="Your LaTeX template"
-      subtitle="Bring your own .tex. We fill the placeholders from your CV. Download the sample first."
-    >
-      <p
-        style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 12, lineHeight: 1.5 }}
-      >
-        Required placeholders include <code>NAME_PLACEHOLDER</code>,{" "}
-        <code>{"{{{SUMMARY_PLACEHOLDER}}}"}</code>, and{" "}
-        <code>{"{{{EXPERIENCE_PLACEHOLDER}}}"}</code>. Shell-escape commands are blocked.
-      </p>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => void userApi.downloadCvLatexSample()}
-        >
-          <Download size={14} /> Download sample .tex
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={uploadMut.isPending}
-          onClick={() => fileRef.current?.click()}
-        >
-          {uploadMut.isPending ? (
-            <Loader size={14} className="animate-spin" />
-          ) : (
-            <Upload size={14} />
-          )}
-          Upload .tex
-        </button>
-        {data?.has_custom && (
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={deleteMut.isPending}
-            onClick={() => {
-              if (window.confirm("Remove your custom LaTeX template?")) deleteMut.mutate();
-            }}
-          >
-            <Trash2 size={14} /> Delete custom template
-          </button>
-        )}
-      </div>
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".tex,text/x-tex,application/x-tex,text/plain"
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (f) uploadMut.mutate(f);
-        }}
-      />
-      {isLoading ? (
-        <p style={{ color: "var(--text-muted)", fontSize: 13 }}>Loading…</p>
-      ) : data?.has_custom ? (
-        <div
-          style={{
-            padding: 12,
-            borderRadius: "var(--radius)",
-            border: "1px solid var(--border)",
-            background: "var(--bg-secondary)",
-            fontSize: 13,
-          }}
-        >
-          <strong>{data.name || "custom.tex"}</strong>
-          <pre
-            style={{
-              margin: "8px 0 0",
-              fontSize: 11,
-              whiteSpace: "pre-wrap",
-              color: "var(--text-muted)",
-              maxHeight: 120,
-              overflow: "auto",
-            }}
-          >
-            {data.preview}
-          </pre>
-        </div>
-      ) : (
-        <p style={{ fontSize: 13, color: "var(--text-muted)", margin: 0 }}>
-          No custom template yet - built-in Slate / Classic / Compact / Technical are used.
-        </p>
-      )}
-    </Section>
   );
 }
 
@@ -2680,150 +2404,6 @@ function SectionGroup({
         <span className="settings-group-label">{label}</span>
       </div>
       <div className="settings-group-body">{children}</div>
-    </div>
-  );
-}
-
-function ModelPill({
-  active,
-  label,
-  hint,
-  onClick,
-}: {
-  active: boolean;
-  label: string;
-  hint: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="model-pill"
-      onClick={onClick}
-      disabled={active}
-      style={{
-        padding: "10px 14px",
-        borderRadius: "var(--radius-sm)",
-        cursor: active ? "default" : "pointer",
-        border: active ? "1.5px solid var(--accent)" : "1px solid var(--border)",
-        background: active ? "var(--accent-light)" : "var(--bg-secondary)",
-        textAlign: "left",
-        transition: "all 0.15s",
-      }}
-    >
-      <div
-        style={{
-          fontSize: "var(--text-sm)",
-          fontWeight: 600,
-          color: active ? "var(--accent)" : "var(--text)",
-        }}
-      >
-        {label}
-      </div>
-      <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: 2 }}>
-        {hint}
-      </div>
-    </button>
-  );
-}
-
-function ShowcaseRow({
-  name,
-  meta,
-  order,
-  onToggle,
-}: {
-  name: string;
-  meta: string;
-  order: number;
-  onToggle: () => void;
-}) {
-  const on = order >= 0;
-  return (
-    <button
-      type="button"
-      className={`settings-pick-row${on ? " is-on" : ""}`}
-      onClick={onToggle}
-      aria-pressed={on}
-    >
-      <span className="settings-pick-num" aria-hidden>
-        {on ? order + 1 : ""}
-      </span>
-      <span>
-        <span className="settings-pick-name">{name}</span>
-        {meta ? <span className="settings-pick-meta">{meta}</span> : null}
-      </span>
-    </button>
-  );
-}
-
-function Tag({
-  label,
-  onRemove,
-  color = "var(--bg-secondary)",
-  textColor = "var(--text)",
-}: {
-  label: string;
-  onRemove: () => void;
-  color?: string;
-  textColor?: string;
-}) {
-  return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "var(--space-1)",
-        background: color,
-        color: textColor,
-        padding: "3px 8px 3px 10px",
-        borderRadius: "var(--radius-pill)",
-        fontSize: "var(--text-xs)",
-        fontWeight: 500,
-        border: "1px solid var(--border)",
-      }}
-    >
-      {label}
-      <button
-        onClick={onRemove}
-        style={{
-          background: "none",
-          border: "none",
-          cursor: "pointer",
-          color: "var(--text-muted)",
-          display: "flex",
-          padding: 0,
-        }}
-      >
-        <X size={11} />
-      </button>
-    </span>
-  );
-}
-
-function TagInput({
-  value,
-  onChange,
-  onAdd,
-  placeholder,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  onAdd: () => void;
-  placeholder: string;
-}) {
-  return (
-    <div className="settings-tag-input">
-      <input
-        className="input"
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && onAdd()}
-      />
-      <button onClick={onAdd} className="btn btn-secondary" style={{ flexShrink: 0 }}>
-        <Plus size={13} />
-      </button>
     </div>
   );
 }

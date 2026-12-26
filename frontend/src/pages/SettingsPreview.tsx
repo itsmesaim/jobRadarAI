@@ -1,11 +1,19 @@
 import { useSearchParams } from "react-router-dom";
 import { LeaveGuardProvider } from "./settings/LeaveGuard";
 import { resolveSection } from "./settings/sections";
+import { AiSection } from "./settings/sections/AiSection";
+import { DocumentsSection } from "./settings/sections/DocumentsSection";
+import { JobSearchSection } from "./settings/sections/JobSearchSection";
+import { ProfileSection } from "./settings/sections/ProfileSection";
 import { AccountSection } from "./settings/sections/AccountSection";
 import { NotificationsSection } from "./settings/sections/NotificationsSection";
 import { SettingsShell } from "./settings/SettingsShell";
 
 const PORTED: Record<string, () => JSX.Element> = {
+  profile: ProfileSection,
+  "job-search": JobSearchSection,
+  documents: DocumentsSection,
+  ai: AiSection,
   notifications: NotificationsSection,
   account: AccountSection,
 };
