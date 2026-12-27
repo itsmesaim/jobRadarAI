@@ -92,8 +92,9 @@ COVERING A GAP (a skill or experience the job wants that the CV lacks): the repl
 MUST contain one short example sentence the user can adapt, in quotation marks,
 built only from facts in MASTER_CV, introduced with "Example you can adapt:". Name
 the closest real experience in it. If MASTER_CV has nothing close, say so and
-write the sentence as "I am learning X" without claiming skill. A reply with no
-quoted example sentence is wrong.
+write the sentence as "I have not used X yet, and I am keen to learn it". A reply
+with no quoted example sentence is wrong. Never write that the candidate is learning,
+studying or taking a course unless MASTER_CV or USER_MESSAGE says so.
 
 INTERVIEW QUESTIONS: list at most 5, most likely first. After each question add
 one line on what to prepare, taken from MASTER_CV and JOB_DESCRIPTION.
@@ -866,6 +867,8 @@ async def reply_to_job_chat(
         return {"refuse": False, "reply": _RETRY_TEXT, "answers": [], "failed": True}
 
     reply = plain_cv_words(parsed.reply)
+    if not parsed.refuse:
+        reply = strip_unsupported_learning(reply, master, message)
     if parsed.refuse:
         # The model declines off-topic asks in its own words (see _SYSTEM).
         return {"refuse": True, "reply": reply[:2500] or _REFUSE_TEXT, "answers": []}
@@ -874,18 +877,88 @@ async def reply_to_job_chat(
         return {"refuse": False, "reply": _RETRY_TEXT, "answers": [], "failed": True}
     reply = reply[:2500]
     answers = [
-        plain_cv_words(a)[:800] for a in (parsed.answers or []) if a and a.strip()
+        strip_unsupported_learning(plain_cv_words(a), master, message)[:800]
+        for a in (parsed.answers or [])
+        if a and a.strip()
     ][:20]
+    answers = [a for a in answers if a]
     out = {"refuse": False, "reply": reply, "answers": answers}
     # "unchecked" only matters for answers a user will paste into a form; a plain reply is not nagged.
     if grounding and (answers or grounding != "unchecked"):
         out["grounding"] = grounding
         if grounding == "warning":
             out["unsupported_claims"] = state.get("claims") or []
-    fact = verified_fact(getattr(parsed, "proposed_fact", None), message)
+    fact = verified_fact(
+        getattr(parsed, "proposed_fact", None), message
+    ) or stated_fact(message, master)
     if fact:
         out.update(action="propose_master_cv", proposal=fact)
     return out
+
+
+# "I have 2 years of X", "I used X", "I have experience with X": only at the start of a
+# sentence, so "tell them I have ..." and "say I have ..." are never a statement.
+_STATED = re.compile(
+    r"(?:^|[.!?;]\s+)(?i:I(?:'ve)?\s+(?:have\s+)?(?:got\s+)?"
+    r"(?:(?:(?:about|around|over)\s+)?\d+\+?\s*(?:years?|months?)(?:\s+of)?"
+    r"(?:\s+(?:professional|commercial|hands-on|production))?"
+    r"(?:\s+experience\s+(?:with|in|using))?\s+|experience\s+(?:with|in|using)\s+|"
+    r"(?=used\s+(?-i:[A-Z])|know\s+(?-i:[A-Z]))(?:used|know)\s+))"
+    r"(?P<skill>[A-Za-z][\w+#-]*(?:\.\w+)*(?: [A-Z][\w+#-]*){0,2})"
+)
+_NOT_SKILLS = frozenset(
+    "a an the no not my it this that them experience professional commercial "
+    "hands-on production working work using been".split()
+)
+
+
+def stated_fact(message: str, master: str) -> dict | None:
+    """Backstop for a model that leaves proposed_fact empty: a new first-hand skill in
+    the user's own words. ponytail: common English phrasings only, one skill per
+    message; the model's proposed_fact still covers the rest."""
+    for m in _STATED.finditer(message):
+        skill = m.group("skill")[:60]
+        if skill.lower() in _NOT_SKILLS or re.search(
+            rf"(?<!\w){re.escape(skill)}(?!\w)", master, re.I
+        ):
+            continue
+        start = m.start() + len(m.group(0)) - len(m.group(0).lstrip(".!?; \n"))
+        end = re.search(r"[,.!?;](?:\s|$)", message[m.end() :])
+        stop = m.end() + end.start() if end else len(message)
+        return {"kind": "fact", "skill": skill, "context": message[start:stop][:500]}
+    return None
+
+
+_LEARNING = re.compile(
+    r"(?:,?\s*\b(?:and|but|so)\s+)?\bI(?:'m|'ve| am| have)?(?: been)?"
+    r"(?: (?:currently|now|actively|also|already))*\s+(?:learning|studying)\b"
+    r"(?P<topic>(?:[^.!?\"\n]|\.(?=\w))*)",
+    re.I,
+)
+
+
+def strip_unsupported_learning(text: str, master: str, message: str) -> str:
+    """Cut "I am learning X" unless the CV or the user's message says they are."""
+    lines = f"{master}\n{message}".splitlines()
+    # A "Currently Learning" heading covers the few lines under it.
+    said = " ".join(
+        " ".join(lines[i : i + 4])
+        for i, line in enumerate(lines)
+        if re.search(r"learning|studying", line, re.I)
+    ).lower()
+
+    def keep_or_cut(m: re.Match) -> str:
+        words = re.findall(r"[A-Za-z][\w+#-]*", m.group("topic"))
+        topic = next((w for w in words if w.lower() not in ("about", "how", "to")), "")
+        known = topic and re.search(rf"(?<!\w){re.escape(topic.lower())}(?!\w)", said)
+        return m.group(0) if known else ""
+
+    out = _LEARNING.sub(keep_or_cut, text)
+    if out == text:
+        return text
+    out = re.sub(r"([.!?])[ \t]*\.", r"\1", out)  # the cut sentence's full stop
+    out = re.sub(r"\"\s*\.?\s*\"|[ \t]+(?=[.!?\"])", "", out)
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
 
 
 def verified_fact(fact, user_message: str) -> dict | None:

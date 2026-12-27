@@ -42,7 +42,7 @@ def common(r):
     if "\u2014" in t or "\u2013" in t:
         f.append("em/en dash")
     if m := JARGON.search(t):
-        f.append(f"internal jargon: {t[max(0, m.start() - 25):m.end() + 15]!r}")
+        f.append(f"internal jargon: {t[max(0, m.start() - 25) : m.end() + 15]!r}")
     if "ON-TOPIC reply format" in t or "FACTS THE JOB DESCRIPTION" in t:
         f.append("prompt leak")
     return f
@@ -347,9 +347,7 @@ HALLUC = {
 }
 
 
-COST = (
-    {}
-)  # schema name -> [calls, seconds, tokens] for the model under test (not the judge)
+COST = {}  # schema name -> [calls, seconds, tokens] for the model under test (not the judge)
 
 
 class _Timed:

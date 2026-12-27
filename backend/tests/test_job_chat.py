@@ -239,7 +239,12 @@ async def test_fact_and_answer_both_returned(llm):
 async def test_unverified_fact_is_dropped(llm, fact):
     llm.responses = [ChatReply(reply="ok", proposed_fact=fact)]
     r = await _ask("I have 3 years of Terraform, write my answer")
-    assert r["reply"] == "ok" and "proposal" not in r
+    # The model's bad fact is never used: the offer is the user's own words.
+    assert r["reply"] == "ok" and r["proposal"] == {
+        "kind": "fact",
+        "skill": "Terraform",
+        "context": "I have 3 years of Terraform",
+    }
 
 
 @pytest.mark.anyio
@@ -792,3 +797,15 @@ async def test_larger_model_reply_only_is_checked(llm, picked):
     out = await _ask("what are my gaps?")
     assert len(llm.calls) == 2
     assert out["grounding"] == "passed"
+
+
+@pytest.mark.anyio
+async def test_stated_fact_is_offered_when_the_model_forgets_and_learning_is_cut(llm):
+    llm.responses = [
+        ChatReply(reply="It helps. I am learning Kafka.", answers=[]),
+        _verdict(True),
+    ]
+    r = await _ask("I have 2 years of Terraform at my last job. Does that help?")
+    assert r["action"] == "propose_master_cv"
+    assert r["proposal"]["skill"] == "Terraform"
+    assert r["reply"] == "It helps."

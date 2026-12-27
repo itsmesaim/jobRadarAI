@@ -41,7 +41,13 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.8.0",
 ]
+# paid evals only, never production: uv sync --extra evals
+evals = [
+    "deepeval>=4.3.7",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+# deepeval ships a plugin that loads .env into every test run
+addopts = "-p no:deepeval"

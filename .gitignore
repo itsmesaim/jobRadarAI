@@ -257,3 +257,9 @@ frontend/*.tsbuildinfo
 backend/real_inputs/
 backend/eval_results/
 eval_results
+
+# private eval data (real CV), never commit
+backend/evals/private/
+
+# local labelling notes
+job_labels.md

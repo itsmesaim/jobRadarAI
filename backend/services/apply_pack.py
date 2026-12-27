@@ -1002,7 +1002,9 @@ def build_one_shot_instructions(user: dict, job: dict, rating: dict) -> str:
         f"FIT SCORE is {score}/10, below 7, so lead Key Projects with the single most directly "
         "relevant Production-tier project rather than spreading emphasis evenly across several."
         if isinstance(score, (int, float)) and score < 7
-        else f"FIT SCORE is {score}/10." if score is not None else ""
+        else f"FIT SCORE is {score}/10."
+        if score is not None
+        else ""
     )
     return f"""
 ══════════════════════════════════════════════════════════════

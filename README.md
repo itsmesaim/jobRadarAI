@@ -20,7 +20,7 @@ This is a working product for job seekers in any country. Defaults are empty (no
 - **JSearch runs on OpenWeb Ninja** (`OPENWEBNINJA_API_KEY`). Every search covers all of a user's active locations with the main role first; extra roles only use what the day's budget leaves. Free requests are capped at 200 a month, paid requests are off unless the admin allows them, and every request is logged. The admin app has a "Job search usage" page with usage, the request log and the limits.
 - **45 built-in company boards** (Greenhouse, Lever, Ashby) are searched for everyone, filtered by the user's countries, with a shared cache and per-search caps.
 - **Country picker** with search and Europe, GCC and Americas shortcuts; a nicer first-time setup at `/welcome`; removing a country now works with old saved settings and shows the reason when it fails.
-- Tested: 1750 backend tests, 197 frontend tests, type check and build pass. See `docs/TEST_REPORT_2026-12-26.md`.
+- Tested: 1771 backend tests, 197 frontend tests, type check and build pass.
 
 ---
 

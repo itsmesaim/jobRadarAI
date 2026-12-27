@@ -19,8 +19,11 @@ import pytest
 from langchain_core.embeddings import Embeddings
 from langchain_core.messages import AIMessage
 
-import database
-from config import settings
+# Tests never send traces, whatever backend/.env says. Set before config is imported.
+os.environ["LANGSMITH_TRACING"] = os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+import database  # noqa: E402
+from config import settings  # noqa: E402
 
 DIM = 64
 # Set once per process via the environment: pytest imports this file as

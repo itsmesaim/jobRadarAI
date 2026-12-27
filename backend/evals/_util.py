@@ -1,6 +1,7 @@
 """Shared bits for the RAG evals: path setup, result log, pretty percent."""
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -8,6 +9,8 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND))
+# Evals never send traces, whatever backend/.env says.
+os.environ["LANGSMITH_TRACING"] = os.environ["LANGCHAIN_TRACING_V2"] = "false"
 LOG = BACKEND.parent / "eval_results" / "history.jsonl"
 
 

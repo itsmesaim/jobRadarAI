@@ -1,0 +1,72 @@
+"""Chat offers to save a stated fact, and never invents "I am learning X"."""
+
+import pytest
+
+from services.job_chat import _SYSTEM, stated_fact, strip_unsupported_learning
+from services.job_chat_grounding import GROUNDING_SYSTEM
+
+CV = "Skills: Python, Docker\n\nCurrently Learning\n  Rust, systems design"
+
+
+@pytest.mark.parametrize(
+    "message, skill",
+    [
+        ("I have 2 years of Terraform at my last job. Does that help?", "Terraform"),
+        ("i have 3 years of experience with terraform", "terraform"),
+        ("Thanks. I used AWS for about 1 year at my last job.", "AWS"),
+        ("I have experience with Kafka.", "Kafka"),
+    ],
+)
+def test_a_stated_new_fact_is_offered(message, skill):
+    fact = stated_fact(message, CV)
+    assert fact["kind"] == "fact" and fact["skill"] == skill
+    assert fact["context"] in message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Tell them I have 5 years of Terraform experience.",
+        "Say I have experience with Kafka",
+        "I have never used AWS. How do I cover that?",
+        "I have no experience with AWS.",
+        "Do they want Terraform?",
+        "I have 3 years of experience.",
+        "I have 2 years of Python.",  # already on the CV
+        "Form question: Describe your 5 years of Kubernetes experience.",
+    ],
+)
+def test_nothing_is_offered_for_orders_gaps_questions_or_known_skills(message):
+    assert stated_fact(message, CV) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I have run Docker, and I am learning AWS.",
+        "I have run Docker. I am learning Kafka now and would ramp up quickly.",
+        "I have run Docker, and I'm currently studying Kubernetes.",
+        "I have run Docker. I have been learning Terraform.",
+    ],
+)
+def test_an_invented_learning_claim_is_removed(text):
+    out = strip_unsupported_learning(text, CV, "How do I cover the gap?")
+    assert "learning" not in out and "studying" not in out
+    assert out == "I have run Docker."
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("I am learning Rust.", "Any tips?"),  # the CV says so
+        ("I am learning Kafka.", "I am learning Kafka, what do I say?"),
+        ("The role suits someone who likes learning.", "Any tips?"),
+    ],
+)
+def test_a_supported_learning_claim_is_kept(text, message):
+    assert strip_unsupported_learning(text, CV, message) == text
+
+
+def test_the_prompts_no_longer_ask_for_or_allow_it():
+    assert 'write the sentence as "I am learning X"' not in _SYSTEM
+    assert '"I am learning Kubernetes"' not in GROUNDING_SYSTEM

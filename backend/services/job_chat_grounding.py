@@ -52,8 +52,9 @@ ANSWERS may be a chat reply to the candidate as well as text for an employer. In
 reply only statements of fact about the candidate count. These are NOT claims: advice,
 questions, tips, hypotheticals ("if you did X, say so"), statements about the job, honest
 gaps ("your CV does not mention X"), and a suggested sentence that only says the candidate
-is learning or keen to learn something ("I am learning Kubernetes"): that states intent,
-not a skill, and is allowed.
+is keen to learn something ("I am keen to learn Kubernetes"): that states intent, not a
+skill, and is allowed. Saying the candidate IS learning or studying something is a claim
+and needs evidence like any other.
 
 Where and how long matter. If the user described experience without naming an employer
 ("my last job", "previously"), an answer that names a specific employer or role from
