@@ -55,6 +55,11 @@ _FORBIDDEN = [
         # \begin{x} runs \x: only a plain literal name, and never a file command.
         r"\\(begin|end)(?![a-z@])(?!\s*\{\s*[a-z0-9]+\*?\s*\})",
         r"\\(begin|end)\s*\{\s*([a-z]*input|include[a-z]*|openin|openout|read|readline|write)\*?\s*\}",
+        # Endless loops: plain TeX's \loop, and a command that calls itself. Not every loop
+        # can be seen here; pdf_compile's time limit and custom-template slots cover those.
+        r"\\(loop|repeat)(?![a-z@])",
+        r"\\[egx]?def\s*(\\[a-z@]+)(?![a-z@])[^{}]*\{[^{}]*\1(?![a-z@])",
+        r"\\(re)?newcommand\*?\s*\{?\s*(\\[a-z@]+)(?![a-z@])\s*\}?\s*(\[[^\]]*\]\s*)*\{[^{}]*\2(?![a-z@])",
         r"\\lowercase",
         r"\\uppercase",
     )

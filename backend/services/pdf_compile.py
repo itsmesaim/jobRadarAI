@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import resource
 import shutil
 import subprocess
@@ -64,6 +65,23 @@ class PdfBusyError(PdfCompileError):
 # At most this many LaTeX compiles at once, across apply packs, CV preview and PDF export.
 # The rest wait up to latex_queue_wait_s, then get PdfBusyError (HTTP 503, no charge).
 _SLOTS = threading.BoundedSemaphore(max(1, settings.latex_max_concurrent))
+
+# A user's own template can loop in ways the upload check cannot see, so those never take
+# every slot: one stays free for the built-in templates. _boilerplate_for_user puts the
+# marker on them.
+CUSTOM_MARKER = "%jobradar-custom-template\n"
+_CUSTOM_SLOTS = threading.BoundedSemaphore(max(1, settings.latex_max_concurrent - 1))
+_CUSTOM_WAIT_S = 5  # short: the wait occupies a pool thread built-in exports also use
+
+# A warm compile takes about 3s and 340 MB of address space; a loop is cut off here.
+COMPILE_TIMEOUT_S = 30
+_MEMORY_BYTES = 1024 * 1024 * 1024
+
+# Characters XeTeX stops on ("invalid character") or cannot be written as UTF-8. They come
+# from pasted job posts, PDF-extracted CVs and model output, and mean nothing on a page.
+_CONTROL_CHARS = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]"
+)
 
 
 # Compiles started by the PDF routes run on their own threads, as many as there are slots.
@@ -184,9 +202,13 @@ def _sandbox_command(work: Path) -> list[str]:
 def _limits() -> None:  # runs in the child before exec
     resource.setrlimit(resource.RLIMIT_CPU, (90, 90))
     resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
+    # Inherited by bwrap and tectonic: a memory bomb fails instead of taking the server's RAM.
+    resource.setrlimit(resource.RLIMIT_AS, (_MEMORY_BYTES, _MEMORY_BYTES))
 
 
-def compile_tex_to_pdf(tex: str, timeout_s: int = 60) -> tuple[bytes, int]:
+def compile_tex_to_pdf(
+    tex: str, timeout_s: int = COMPILE_TIMEOUT_S
+) -> tuple[bytes, int]:
     """Compiles a LaTeX document to PDF, returns (pdf_bytes, page_count).
 
     Runs in a throwaway temp directory inside a bubblewrap jail (see _sandbox_command),
@@ -194,12 +216,21 @@ def compile_tex_to_pdf(tex: str, timeout_s: int = 60) -> tuple[bytes, int]:
     latex_max_concurrent at once. page_count is read back via PyMuPDF so callers can
     check for page overflow immediately, not as an afterthought.
     """
-    if not _SLOTS.acquire(timeout=settings.latex_queue_wait_s):
+    custom = tex.startswith(CUSTOM_MARKER)
+    if custom and not _CUSTOM_SLOTS.acquire(
+        timeout=min(_CUSTOM_WAIT_S, settings.latex_queue_wait_s)
+    ):
         raise PdfBusyError()
     try:
-        return _compile(tex, timeout_s)
+        if not _SLOTS.acquire(timeout=settings.latex_queue_wait_s):
+            raise PdfBusyError()
+        try:
+            return _compile(tex, timeout_s)
+        finally:
+            _SLOTS.release()
     finally:
-        _SLOTS.release()
+        if custom:
+            _CUSTOM_SLOTS.release()
 
 
 def _compile(tex: str, timeout_s: int) -> tuple[bytes, int]:
@@ -207,7 +238,7 @@ def _compile(tex: str, timeout_s: int) -> tuple[bytes, int]:
     with tempfile.TemporaryDirectory(prefix="jobradar_tex_") as tmp:
         tmp_path = Path(tmp)
         tex_path = tmp_path / "doc.tex"
-        tex_path.write_text(tex, encoding="utf-8")
+        tex_path.write_text(_CONTROL_CHARS.sub(" ", tex), encoding="utf-8")
         cmd = _sandbox_command(tmp_path)
         # Never os.environ: it holds every secret from .env, and the jail's first process
         # keeps what it was started with (readable from TeX at /proc/1/environ).

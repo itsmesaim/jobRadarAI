@@ -194,7 +194,9 @@ def _boilerplate_for_user(user: dict) -> str:
         from services.latex_template_safe import sanitize_and_validate_latex
 
         try:
-            return sanitize_and_validate_latex(custom)
+            from services.pdf_compile import CUSTOM_MARKER
+
+            return CUSTOM_MARKER + sanitize_and_validate_latex(custom)
         except ValueError:
             pass  # fall through to the built-in template
 
