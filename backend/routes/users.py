@@ -31,8 +31,14 @@ from models.user import DeleteAccountRequest
 from services.ats_boards_crawler import check_board
 from services.cv_parser import flatten_skills
 from services.email import send_model_request_admin_email, smtp_configured
-from services.limits import check_ai_token_quota, get_user_usage
-from services.ai_models import PURPOSE_USER_FIELDS, PURPOSES, get_model, list_models
+from services.limits import credit_hold, get_user_usage
+from services.ai_models import (
+    ASSIGNED_FIELD,
+    PURPOSE_USER_FIELDS,
+    PURPOSES,
+    get_model,
+    list_models,
+)
 from services.calibration import (
     MIN_FEEDBACK_FOR_CALIBRATION,
     regenerate_calibration_notes,
@@ -304,6 +310,11 @@ async def update_preferences(
     if prefs["cv_parsing_provider"] != user.get("cv_parsing_provider", ""):
         updates["cv_parsing_provider_consent_at"] = datetime.now(timezone.utc)
 
+    for purpose in ("rating", "apply_pack", "cv_parsing"):
+        pair = (f"{purpose}_provider", f"{purpose}_model")
+        if any(prefs[k] != (user.get(k) or "") for k in pair):
+            updates[ASSIGNED_FIELD[purpose]] = False  # now the user's own pick
+
     await db.users.update_one({"_id": ObjectId(user["_id"])}, {"$set": updates})
     return {"message": "Preferences updated.", "preferences": prefs}
 
@@ -318,12 +329,12 @@ async def tidy_notes(
 ):
     """A rewrite to preview. Nothing is saved until the user accepts and saves."""
     enforce_rate_limit(request, "prefs_save", ident=str(user["_id"]))
-    allowed, message = await check_ai_token_quota(user)
-    if not allowed:
-        raise HTTPException(status_code=429, detail=message)
-    text = await clean_candidate_text(
-        payload.text, "candidate career summary", user_id=str(user["_id"])
-    )
+    async with credit_hold(user, "tidy") as hold:
+        if not hold.ok:
+            raise HTTPException(status_code=429, detail=hold.message)
+        text = await clean_candidate_text(
+            payload.text, "candidate career summary", user_id=str(user["_id"])
+        )
     return {"text": text}
 
 

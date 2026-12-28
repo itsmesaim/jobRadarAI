@@ -2,7 +2,6 @@
 
 import pytest
 
-from routes import users as users_routes
 from tests.test_abuse_limits import api  # noqa: F401  (fixture)
 
 CARD = {
@@ -94,10 +93,10 @@ async def test_tidy_returns_cleaned_text_and_saves_nothing(api):  # noqa: F811
 async def test_tidy_out_of_credits_is_429(api, monkeypatch):  # noqa: F811
     c, _, _, cleaned = api
 
-    async def no_credits(user):
-        return False, "No AI credits left today."
+    async def no_credits(user, operation):
+        return False, "No AI credits left today.", ""
 
-    monkeypatch.setattr(users_routes, "check_ai_token_quota", no_credits)
+    monkeypatch.setattr("services.limits.reserve_credits", no_credits)
     r = await c.post("/users/notes/tidy", json={"text": "hello"})
     assert r.status_code == 429 and cleaned == []
 

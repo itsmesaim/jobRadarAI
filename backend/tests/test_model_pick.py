@@ -86,6 +86,7 @@ async def _add(db, provider, model, purpose, default=False, active=True):
 async def test_chain_user_then_admin_default_and_env_is_ignored_when_a_default_exists(
     mongo_db, env
 ):
+    await _add(mongo_db, "deepseek", "ds-1", "cv_parsing")  # the user's pick
     await _add(mongo_db, "openai", "gpt-a", "cv_parsing", default=True)
     user = {"cv_parsing_provider": "deepseek", "cv_parsing_model": "ds-1"}
     assert await resolve_model_chain(user, "cv_parsing") == [
@@ -125,6 +126,7 @@ async def test_rating_env_fallback_uses_rating_settings(mongo_db, env):
 
 @pytest.mark.anyio
 async def test_invalid_model_retries_once_same_provider(mongo_db, env):
+    await _add(mongo_db, "mistral", "magistral-medium-2509", "cv_parsing")  # the user's pick
     await _add(mongo_db, "mistral", "mistral-small-latest", "cv_parsing", default=True)
     user = {
         "cv_parsing_provider": "mistral",
@@ -143,6 +145,7 @@ async def test_invalid_model_retries_once_same_provider(mongo_db, env):
 
 @pytest.mark.anyio
 async def test_invalid_model_never_moves_to_another_provider(mongo_db, env):
+    await _add(mongo_db, "deepseek", "gone", "cv_parsing")  # the user's pick
     await _add(mongo_db, "openai", "gpt-a", "cv_parsing", default=True)
     user = {"cv_parsing_provider": "deepseek", "cv_parsing_model": "gone"}
     make, log = factory(bad={"gone"})
@@ -154,6 +157,7 @@ async def test_invalid_model_never_moves_to_another_provider(mongo_db, env):
 
 @pytest.mark.anyio
 async def test_backup_also_invalid_gives_plain_error(mongo_db, env):
+    await _add(mongo_db, "mistral", "gone", "cv_parsing")  # the user's pick
     await _add(mongo_db, "mistral", "also-gone", "cv_parsing", default=True)
     user = {"cv_parsing_provider": "mistral", "cv_parsing_model": "gone"}
     make, log = factory(bad={"gone", "also-gone"})
@@ -166,6 +170,7 @@ async def test_backup_also_invalid_gives_plain_error(mongo_db, env):
 
 @pytest.mark.anyio
 async def test_other_errors_are_not_retried(mongo_db, env):
+    await _add(mongo_db, "mistral", "m1", "cv_parsing")  # the user's pick
     await _add(mongo_db, "mistral", "mistral-small-latest", "cv_parsing", default=True)
     user = {"cv_parsing_provider": "mistral", "cv_parsing_model": "m1"}
     log: list = []
@@ -223,6 +228,7 @@ def test_other_errors_not_flagged(msg):
 
 @pytest.mark.anyio
 async def test_cv_parse_invalid_model_message_is_plain(mongo_db, env, monkeypatch):
+    await _add(mongo_db, "mistral", "mistral-env", "cv_parsing")  # the user's pick
     make, _ = factory(bad={"mistral-env"})
     monkeypatch.setattr(cv_parser, "get_llm", make)
     with pytest.raises(ValueError) as ei:

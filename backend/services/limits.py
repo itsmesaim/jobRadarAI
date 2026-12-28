@@ -8,7 +8,11 @@ Freemium limits + usage tracking.
   usage.ai_daily, usage.ai_month
 """
 
+import asyncio
 import re
+import time
+import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from bson import ObjectId
 from pymongo import ReturnDocument
@@ -285,6 +289,139 @@ async def check_ai_token_quota(user: dict) -> tuple[bool, str]:
     if monthly_limit > 0 and monthly_used >= monthly_limit:
         return False, ai_token_limit_message("monthly", monthly_limit)
     return True, ""
+
+
+# ── credit holds ─────────────────────────────────────────────
+# A request holds its estimated cost on the user document before it calls a model, so
+# parallel requests cannot all spend the same credit. Each call still charges its real
+# cost (record_ai_usage); releasing the hold settles it. A hold left behind by a killed
+# process stops counting after HOLD_SECONDS.
+HOLD_SECONDS = 900
+_BUSY = (
+    "Your remaining credits are in use by another request. Try again when it finishes."
+)
+
+
+async def _hold_size(user: dict, operation: str) -> tuple[int, int]:
+    """(tokens to hold, tokens that must be free to start)."""
+    one = max(1, settings.credit_tokens)
+    if operation.startswith("pack"):
+        est = await _pack_estimate_credits(user)
+        full = est * one if est else settings.apply_pack_typical_tokens
+        if operation == "pack_part":  # rebuilding one half
+            return max(one, full // 2), 1
+        return full, est * one if est else max(settings.apply_pack_min_tokens, 1)
+    if operation in ("rating", "chat"):
+        try:
+            from services import ai_credits
+            from services.ai_models import chosen_model
+
+            est = await ai_credits.estimate_credits(
+                operation, *(await chosen_model(user, "rating"))
+            )
+            if est:
+                return est["credits"] * one, 1
+        except Exception:
+            pass
+    return one, 1
+
+
+async def reserve_credits(user: dict, operation: str) -> tuple[bool, str, str]:
+    """Atomically hold credits. Returns (ok, message, hold_id). Release with release_credits."""
+    if _has_unlimited_access(user) or not user.get("_id"):
+        return True, "", ""
+    size, need = await _hold_size(user, operation)
+    free_units = await _free_units()
+    oid = ObjectId(str(user["_id"]))
+    users = get_database().users
+    hold_id = uuid.uuid4().hex
+    # Compare-and-swap on credit_hold_rev: a parallel reserve or release makes us re-read.
+    for _ in range(50):
+        fresh = await _get_fresh_user(str(oid))
+        if not fresh:
+            return True, "", ""
+        fresh = await _reset_if_new_day(fresh)
+        usage = fresh.get("usage", {})
+        daily_limit, monthly_limit = _get_token_limits(fresh, free_units)
+        left = []
+        if daily_limit > 0:
+            used = int(usage.get("ai_daily", {}).get("total_tokens", 0) or 0)
+            left.append(("daily", daily_limit, max(0, daily_limit - used)))
+        if monthly_limit > 0:
+            used = _effective_monthly_tokens(usage)
+            left.append(("monthly", monthly_limit, max(0, monthly_limit - used)))
+        if not left:
+            return True, "", ""  # no cap at all
+        kind, limit, free = min(left, key=lambda x: x[2])
+        have = free + topup_remaining(fresh)
+        now = time.time()
+        live = [h for h in fresh.get("credit_holds") or [] if h["until"] > now]
+        available = have - sum(h["tokens"] for h in live)
+        if available < need:
+            if have >= need:
+                return False, _BUSY, ""
+            if operation == "pack":
+                return (
+                    False,
+                    (
+                        f"A tailored CV and cover letter needs about "
+                        f"{to_credits(need)} credits and you have "
+                        f"{to_credits(have)} left. Credits reset at midnight, or contact us for more."
+                    ),
+                    "",
+                )
+            return False, ai_token_limit_message(kind, limit), ""
+        hold = {"id": hold_id, "tokens": size, "until": now + HOLD_SECONDS}
+        res = await users.update_one(
+            {"_id": oid, "credit_hold_rev": fresh.get("credit_hold_rev")},
+            {"$set": {"credit_holds": live + [hold]}, "$inc": {"credit_hold_rev": 1}},
+        )
+        if res.modified_count:
+            return True, "", hold_id
+        await asyncio.sleep(0.01)
+    return False, _BUSY, ""
+
+
+async def release_credits(user_id: str, hold_id: str) -> None:
+    if not hold_id:
+        return
+    await get_database().users.update_one(
+        {"_id": ObjectId(user_id)},
+        {"$pull": {"credit_holds": {"id": hold_id}}, "$inc": {"credit_hold_rev": 1}},
+    )
+
+
+class CreditHold:
+    def __init__(self, ok: bool, message: str):
+        self.ok, self.message = ok, message
+        self.failed = False  # set it to refund a failure that does not raise
+
+
+@asynccontextmanager
+async def credit_hold(user: dict, operation: str):
+    """Hold credits around model calls. Refunds what was charged if the block raises or
+    sets `failed`. Check `.ok` before calling a model."""
+    from services.ai_usage import refund_ai_usage, start_ledger
+
+    ok, message, hold_id = await reserve_credits(user, operation)
+    hold = CreditHold(ok, message)
+    ledger = start_ledger()
+    user_id = str(user.get("_id", ""))
+
+    async def settle() -> None:
+        try:
+            if hold.failed:
+                await refund_ai_usage(user_id, ledger)
+        finally:
+            await release_credits(user_id, hold_id)
+
+    try:
+        yield hold
+    except BaseException:
+        hold.failed = True
+        raise
+    finally:
+        await asyncio.shield(settle())  # a closed browser must not skip the release
 
 
 async def get_ai_token_quota(user: dict) -> dict:

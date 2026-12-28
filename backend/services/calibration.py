@@ -19,8 +19,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from config import settings
 from database import get_database
+from services.ai_models import ModelUnavailableError, env_llm
 from services.ai_usage import record_from_llm_response
-from services.limits import check_ai_token_quota
+from services.limits import credit_hold
 from services.llm import get_llm
 from services.prompt_safety import fence
 
@@ -101,27 +102,30 @@ async def regenerate_calibration_notes(user_id: str) -> str | None:
     user = await db.users.find_one({"_id": ObjectId(user_id)})
     if not user:
         return None
-    token_ok, _ = await check_ai_token_quota(user)
-    if not token_ok:
-        return (
-            None  # background/quiet-fail path, matches this function's existing style
+    async with credit_hold(user, "calibration") as hold:
+        if not hold.ok:
+            return None  # background/quiet-fail path, matches this function's existing style
+
+        messages = [
+            SystemMessage(content=CALIBRATION_SYSTEM_PROMPT),
+            HumanMessage(
+                content=fence("FEEDBACK HISTORY", _build_feedback_block(entries))
+            ),
+        ]
+        try:
+            llm = await env_llm(get_llm)
+        except ModelUnavailableError:
+            return None
+        response = await llm.ainvoke(messages)
+
+        model = getattr(llm, "model", getattr(llm, "model_name", settings.openai_model))
+        await record_from_llm_response(
+            user_id,
+            response,
+            operation="calibration",
+            provider=settings.llm_provider,
+            model=str(model or "unknown"),
         )
-
-    messages = [
-        SystemMessage(content=CALIBRATION_SYSTEM_PROMPT),
-        HumanMessage(content=fence("FEEDBACK HISTORY", _build_feedback_block(entries))),
-    ]
-    llm = get_llm()
-    response = await llm.ainvoke(messages)
-
-    model = getattr(llm, "model", getattr(llm, "model_name", settings.openai_model))
-    await record_from_llm_response(
-        user_id,
-        response,
-        operation="calibration",
-        provider=settings.llm_provider,
-        model=str(model or "unknown"),
-    )
 
     notes = (response.content or "").strip()
 

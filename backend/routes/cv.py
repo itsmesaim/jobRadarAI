@@ -19,7 +19,7 @@ from services.markets import MAX_MARKETS, Market, markets_of, split_location
 from services.cv_parser import process_cv, search_skills_from_cv
 from services.erasure import erase_cv
 from services.limits import (
-    check_ai_token_quota,
+    credit_hold,
     check_and_increment_cv_upload,
     claim_task,
     refund_cv_upload,
@@ -67,48 +67,50 @@ async def upload_cv(
             detail="Your CV is already being read. Wait for it to finish.",
         )
     try:
-        # Token check first: a refusal here must not use up an upload.
-        token_ok, token_msg = await check_ai_token_quota(user)
-        if not token_ok:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=token_msg,
-            )
+        # Credits first: a refusal here must not use up an upload.
+        async with credit_hold(user, "cv_parse") as hold:
+            if not hold.ok:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=hold.message,
+                )
 
-        upload_ok, upload_msg = await check_and_increment_cv_upload(user)
-        if not upload_ok:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=upload_msg,
-            )
+            upload_ok, upload_msg = await check_and_increment_cv_upload(user)
+            if not upload_ok:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=upload_msg,
+                )
 
-        # ── parse ─────────────────────────────────────────────
-        try:
-            raw_text, structured = await process_cv(file_bytes, extension, user=user)
-        except ValueError as e:
-            await refund_cv_upload(str(user["_id"]))
-            await ai_events.log_event(
-                "ai_failure",
-                operation="cv_upload",
-                user=user,
-                detail=ai_events.brief(e),
-            )
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=str(e),
-            )
-        except Exception as e:
-            await refund_cv_upload(str(user["_id"]))
-            await ai_events.log_event(
-                "ai_failure",
-                operation="cv_upload",
-                user=user,
-                detail=ai_events.brief(e),
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="We could not read your CV just now. This did not use an upload. Try again in a minute.",
-            )
+            # ── parse ─────────────────────────────────────────────
+            try:
+                raw_text, structured = await process_cv(
+                    file_bytes, extension, user=user
+                )
+            except ValueError as e:
+                await refund_cv_upload(str(user["_id"]))
+                await ai_events.log_event(
+                    "ai_failure",
+                    operation="cv_upload",
+                    user=user,
+                    detail=ai_events.brief(e),
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(e),
+                )
+            except Exception as e:
+                await refund_cv_upload(str(user["_id"]))
+                await ai_events.log_event(
+                    "ai_failure",
+                    operation="cv_upload",
+                    user=user,
+                    detail=ai_events.brief(e),
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="We could not read your CV just now. This did not use an upload. Try again in a minute.",
+                )
 
         # ── store in MongoDB ──────────────────────────────────
         db = get_database()

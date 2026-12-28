@@ -322,6 +322,10 @@ async def record_from_llm_response(
     if not user_id or message is None:
         return
     usage = parse_token_usage(message)
+    # The fallback wrapper records who really answered; it wins over the caller's pick.
+    meta = getattr(message, "response_metadata", None)
+    if isinstance(meta, dict):
+        model = meta.get("jr_model") or model
     if usage["prompt_tokens"] == 0 and prompt_chars > 0:
         usage["prompt_tokens"] = max(prompt_chars // 4, 1)
     if usage["completion_tokens"] == 0 and completion_chars > 0:

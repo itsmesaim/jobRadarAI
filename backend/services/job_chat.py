@@ -23,6 +23,7 @@ from services.ai_models import (
     ModelFallbackLLM,
     ModelUnavailableError,
     PickedModel,
+    is_assigned,
     pick_llm,
 )
 from services.limits import pack_cost_note
@@ -703,7 +704,9 @@ async def reply_to_job_chat(
         return {"refuse": False, "reply": str(e), "answers": [], "failed": True}
     provider, model = picked.provider, picked.model
     on_strong = False
-    routing = await chat_routing.get_config()
+    routing = await chat_routing.usable_config()
+    if is_assigned(user, "job_chat", provider, model):
+        routing = {**routing, "enabled": False}  # Admin chose this model: keep it
 
     async def _escalate(why: list[str]) -> bool:
         """Switch to the stronger model of the SAME provider, and tell the admin."""

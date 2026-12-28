@@ -59,7 +59,10 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         print(f"[startup] WARNING: job index setup failed: {exc}")
 
-    from services.ai_models import seed_default_rating_models
+    from services.ai_models import (
+        backfill_admin_assigned,
+        seed_default_rating_models,
+    )
 
     try:
         # Old index predates the "purpose" field (rating vs cv_parsing),
@@ -71,6 +74,12 @@ async def lifespan(app: FastAPI):
         [("provider", 1), ("model", 1), ("purpose", 1)], unique=True
     )
     await seed_default_rating_models(db)
+    try:
+        marked = await backfill_admin_assigned(db)
+        if marked:
+            print(f"[startup] Marked {marked} model pick(s) as Admin assigned")
+    except Exception as exc:
+        print(f"[startup] WARNING: model assignment backfill failed: {exc}")
 
     from services.ai_billing import migrate_low_line_to_two
 

@@ -44,6 +44,12 @@ PURPOSE_USER_FIELDS = {
 }
 # Job chat has no picker of its own: a user's apply-pack pick covers it, as before.
 PURPOSE_USER_FIELDS["job_chat"] = PURPOSE_USER_FIELDS["apply_pack"]
+# Set by the Admin override, cleared when the user changes that pick. An assigned model keeps
+# working while inactive and is never swapped for the chat "strong" model.
+ASSIGNED_FIELD = {
+    purpose: fields[0].replace("_provider", "_model_assigned")
+    for purpose, fields in PURPOSE_USER_FIELDS.items()
+}
 PROVIDERS = ("ollama", "openai", "xai", "anthropic", "mistral", "deepseek")
 
 
@@ -226,6 +232,83 @@ async def get_default_model_for_provider(provider: str, purpose: Purpose) -> str
         {"provider": p, "purpose": purpose, "active": True}
     )
     return doc["model"] if doc else None
+
+
+async def is_inactive(provider: str, model: str, purpose: Purpose | None = None) -> bool:
+    """The catalog has this model switched off, for `purpose` or (None) for any purpose."""
+    query: dict = {
+        "provider": {"$in": [provider, normalize_provider(provider)]},
+        "model": model,
+        "active": False,
+    }
+    if purpose:
+        query["purpose"] = purpose
+    return await get_database().rating_models.count_documents(query) > 0
+
+
+async def is_gone(provider: str, model: str, purpose: Purpose) -> bool:
+    """Switched off or deleted: no longer something a user can pick."""
+    row = await get_model(provider, model, purpose)
+    return not (row and row["active"])
+
+
+def is_assigned(user: dict, purpose: Purpose, provider: str, model: str) -> bool:
+    """True when (provider, model) is what Admin assigned to this user."""
+    provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
+    u = user or {}
+    return bool(u.get(ASSIGNED_FIELD[purpose])) and (
+        normalize_provider(u.get(provider_field) or ""),
+        u.get(model_field),
+    ) == (normalize_provider(provider), model)
+
+
+async def backfill_admin_assigned(db) -> int:
+    """Picks saved before ASSIGNED_FIELD existed: a pick that matches an Admin override in the
+    audit log is marked assigned. A field already present (True or False) is left alone."""
+    done = 0
+    for purpose in ("rating", "apply_pack", "cv_parsing"):
+        provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
+        flag = ASSIGNED_FIELD[purpose]
+        query = {provider_field: {"$nin": [None, ""]}, flag: {"$exists": False}}
+        async for u in db.users.find(
+            query, {"email": 1, provider_field: 1, model_field: 1}
+        ):
+            detail = f"{u.get('email')}: {purpose} {u[provider_field]}/{u.get(model_field)}"
+            if await db.admin_log.count_documents(
+                {"action": "user_model", "detail": detail}, limit=1
+            ):
+                await db.users.update_one({"_id": u["_id"]}, {"$set": {flag: True}})
+                done += 1
+    return done
+
+
+def _env_name(provider: str, purpose: Purpose) -> str:
+    """The model .env would run for this provider when no name is given."""
+    home = normalize_provider(settings.rating_provider or settings.llm_provider)
+    rating = purpose != "cv_parsing" and provider == home
+    return (settings.rating_model if rating else "") or env_model(provider)
+
+
+async def _usable_env(provider: str, model: str, purpose: Purpose) -> str | None:
+    """The .env choice, unless the catalog has it switched off: then an active model of the
+    same provider, or None. "" stays "" (= the provider's .env model)."""
+    name = model or _env_name(provider, purpose)
+    if not name or not await _catalog_or_none(is_inactive(provider, name)):
+        return model
+    for p in (purpose, "apply_pack") if purpose == "job_chat" else (purpose,):
+        alt = await _catalog_or_none(get_default_model_for_provider(provider, p))
+        if alt:
+            return alt
+    return None
+
+
+async def env_llm(make: Callable[..., Any]) -> Any:
+    """For calls with no user pick (they run the .env model): `make` is get_llm."""
+    provider = normalize_provider(settings.llm_provider)
+    model = await _usable_env(provider, "", "cv_parsing")
+    if model is None:
+        raise ModelUnavailableError("cv_parsing", False)
+    return make(provider=provider, model=model) if model else make()
 
 
 async def create_model(
@@ -413,10 +496,19 @@ async def resolve_model_chain(user: dict, purpose: Purpose) -> list[tuple[str, s
     chain: list[tuple[str, str]] = []
     user_provider = (user or {}).get(provider_field)
     if user_provider and normalize_provider(user_provider) not in off:
+        provider = normalize_provider(user_provider)
         user_model = (user or {}).get(model_field) or await _catalog_or_none(
             get_default_model_for_provider(user_provider, purpose)
         )
-        chain.append((normalize_provider(user_provider), user_model or ""))
+        if not user_model:
+            user_model = await _usable_env(provider, "", purpose)
+        elif not is_assigned(user, purpose, provider, user_model):
+            # A user's own pick stops working once it is switched off or deleted.
+            pick_purpose = "apply_pack" if purpose == "job_chat" else purpose
+            if await _catalog_or_none(is_gone(provider, user_model, pick_purpose)):
+                user_model = None
+        if user_model is not None:
+            chain.append((provider, user_model))
     default = await _catalog_or_none(catalog_default(purpose))
     if default:
         chain.append((normalize_provider(default["provider"]), default["model"]))
@@ -448,7 +540,9 @@ async def resolve_model_chain(user: dict, purpose: Purpose) -> list[tuple[str, s
                 settings.rating_model or "",
             )
         if env[0] not in off:
-            chain.append(env)
+            model = await _usable_env(*env, purpose)
+            if model is not None:
+                chain.append((env[0], model))
     seen: set = set()
     return [c for c in chain if not (c in seen or seen.add(c))]
 
@@ -471,14 +565,7 @@ async def chosen_model(user: dict, purpose: Purpose) -> tuple[str, str]:
     if not chain:
         return "", ""
     provider, model = chain[0]
-    if not model:
-        home = normalize_provider(settings.rating_provider or settings.llm_provider)
-        model = (
-            settings.rating_model
-            if purpose != "cv_parsing" and provider == home
-            else ""
-        ) or env_model(provider)
-    return provider, model
+    return provider, model or _env_name(provider, purpose)
 
 
 def _model_name(llm: Any, fallback: str = "") -> str:
@@ -488,6 +575,15 @@ def _model_name(llm: Any, fallback: str = "") -> str:
         or fallback
         or "unknown"
     )
+
+
+def _tag_model(result: Any, name: str) -> Any:
+    """Write the answering model on the reply, so billing uses it (ai_usage)."""
+    msg = result.get("raw") if isinstance(result, dict) else result
+    meta = getattr(msg, "response_metadata", None)
+    if isinstance(meta, dict) and name != "unknown":
+        meta["jr_model"] = name
+    return result
 
 
 class ModelFallbackLLM:
@@ -510,7 +606,18 @@ class ModelFallbackLLM:
         self._primary = primary
         self._backup = backup
         self._purpose = purpose
-        self._state = state if state is not None else {"backup": False}
+        # names are kept here: a structured-output wrapper has no model attribute
+        self._state = (
+            state
+            if state is not None
+            else {
+                "backup": False,
+                "names": (
+                    _model_name(primary),
+                    _model_name(backup) if backup is not None else "",
+                ),
+            }
+        )
         self._user_picked = user_picked
         self._user = user
 
@@ -544,6 +651,28 @@ class ModelFallbackLLM:
             self._backup
             if self._state["backup"] and self._backup is not None
             else self._primary
+        )
+
+    @property
+    def used_model(self) -> str:
+        """The model that answers now: the backup once it has taken over."""
+        return self._state["names"][1 if self._state["backup"] else 0]
+
+    def model_copy(self, **kwargs: Any) -> "ModelFallbackLLM":
+        """apply_pack.cold() copies the model; keep the fallback around the copy."""
+
+        def copy(llm: Any) -> Any:
+            fn = getattr(llm, "model_copy", None)
+            return fn(**kwargs) if fn else llm
+
+        return ModelFallbackLLM(
+            copy(self._primary),
+            copy(self._backup),
+            self._purpose,
+            self._state,
+            self._user_picked,
+            self._user,
+            self._provider,
         )
 
     def __getattr__(self, name: str) -> Any:  # model, model_name, ...
@@ -586,7 +715,8 @@ class ModelFallbackLLM:
     async def ainvoke(self, *args: Any, **kwargs: Any) -> Any:
         use_backup = self._state["backup"] and self._backup is not None
         try:
-            return await self._call(self._active, *args, **kwargs)
+            name = self._state["names"][1 if use_backup else 0]
+            return _tag_model(await self._call(self._active, *args, **kwargs), name)
         except Exception as e:
             kind = _failure_kind(e)
             if kind is None:
@@ -608,7 +738,8 @@ class ModelFallbackLLM:
             _model_name(self._backup),
         )
         try:
-            return await self._call(self._backup, *args, **kwargs)
+            result = await self._call(self._backup, *args, **kwargs)
+            return _tag_model(result, self._state["names"][1])
         except Exception as e:
             kind = _failure_kind(e)
             if kind is not None:
@@ -644,7 +775,12 @@ async def pick_llm(
     if not chain:  # every provider switched off
         raise ModelUnavailableError(purpose, False)
     provider, model = chain[0]
-    user_picked = bool((user or {}).get(PURPOSE_USER_FIELDS[purpose][0]))
+    provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
+    # False when the pick was dropped (switched off) and the default runs instead.
+    user_picked = bool((user or {}).get(provider_field)) and chain[0] == (
+        normalize_provider(user[provider_field]),
+        user.get(model_field) or model,
+    )
     who = {"_id": (user or {}).get("_id"), "email": (user or {}).get("email", "")}
     try:
         primary = make(provider=provider, model=model or None)

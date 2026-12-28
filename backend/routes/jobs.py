@@ -67,6 +67,9 @@ from services.jd_extract import extract_fields, llm_title_company
 from services.limits import (
     check_ai_token_quota,
     check_and_increment_apply_pack,
+    credit_hold,
+    release_credits,
+    reserve_credits,
     claim_task,
     release_task,
     check_and_increment_rating,
@@ -928,13 +931,13 @@ async def parse_pasted_job(
     text = payload.text[:20000]
     fields = extract_fields(text)
     if (not fields["title"] or not fields["company"]) and len(text) > 200:
-        ok, _ = await check_ai_token_quota(user)
-        if ok:
-            found = await llm_title_company(text, str(user["_id"]))
-            for k in ("title", "company", "location"):
-                if not fields[k] and found.get(k):
-                    fields[k] = found[k]
-                    fields["source"] = "llm"
+        async with credit_hold(user, "parse") as hold:
+            if hold.ok:
+                found = await llm_title_company(text, str(user["_id"]))
+                for k in ("title", "company", "location"):
+                    if not fields[k] and found.get(k):
+                        fields[k] = found[k]
+                        fields["source"] = "llm"
     return fields
 
 
@@ -1015,25 +1018,27 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
     result = await db.jobs.insert_one(doc)
     job_doc = await db.jobs.find_one({"_id": result.inserted_id})
 
-    token_ok, token_msg = await check_ai_token_quota(user)
-    if not token_ok:
-        return {
-            "message": "Job added but AI token limit reached.",
-            "id": str(result.inserted_id),
-            "detail": token_msg,
-        }
+    async with credit_hold(user, "rating") as hold:
+        if not hold.ok:
+            return {
+                "message": "Job added but AI token limit reached.",
+                "id": str(result.inserted_id),
+                "detail": hold.message,
+            }
 
-    allowed, quota_msg, _ = await check_and_increment_rating(user, jobs_to_rate=1)
-    if not allowed:
-        usage = await get_user_usage(user_id)
-        return {
-            "message": "Job added but rating limit reached.",
-            "id": str(result.inserted_id),
-            "detail": quota_msg or rating_limit_message(usage.get("rating_limit", 0)),
-        }
+        allowed, quota_msg, _ = await check_and_increment_rating(user, jobs_to_rate=1)
+        if not allowed:
+            usage = await get_user_usage(user_id)
+            return {
+                "message": "Job added but rating limit reached.",
+                "id": str(result.inserted_id),
+                "detail": quota_msg
+                or rating_limit_message(usage.get("rating_limit", 0)),
+            }
 
-    rating = await rate_job_for_user(job_doc, user)
-    rating["rated_at"] = datetime.now(timezone.utc)
+        rating = await rate_job_for_user(job_doc, user)
+        rating["rated_at"] = datetime.now(timezone.utc)
+        hold.failed = not is_billable_rating(rating)
 
     await db.jobs.update_one(
         {"_id": result.inserted_id}, {"$set": {f"ratings.{user_id}": rating}}
@@ -1071,12 +1076,6 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
     if not job_doc:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    token_ok, token_msg = await check_ai_token_quota(user)
-    if not token_ok:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=token_msg
-        )
-
     # One score at a time per job: a double click or refresh + click must not pay twice.
     task = f"rate_{job_id}"
     if not await claim_task(user_id, task, 180):
@@ -1085,29 +1084,40 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
             detail="This job is already being scored. Wait a moment.",
         )
     try:
-        allowed, quota_msg, _ = await check_and_increment_rating(user, jobs_to_rate=1)
-        if not allowed:
-            usage = await get_user_usage(user_id)
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=quota_msg or rating_limit_message(usage.get("rating_limit", 0)),
+        async with credit_hold(user, "rating") as hold:
+            if not hold.ok:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=hold.message
+                )
+            allowed, quota_msg, _ = await check_and_increment_rating(
+                user, jobs_to_rate=1
             )
+            if not allowed:
+                usage = await get_user_usage(user_id)
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=quota_msg
+                    or rating_limit_message(usage.get("rating_limit", 0)),
+                )
 
-        try:
-            rating = await rate_job_for_user(job_doc, user)
-        except Exception as e:
-            import traceback
+            try:
+                rating = await rate_job_for_user(job_doc, user)
+            except Exception as e:
+                import traceback
 
-            traceback.print_exc()
-            await refund_rating(user_id, 1)
-            await ai_events.log_event(
-                "ai_failure",
-                operation="rating",
-                user=user,
-                detail=ai_events.brief(e),
-                job_id=job_id,
-            )
-            raise HTTPException(status_code=500, detail="Re-rating failed. Try again.")
+                traceback.print_exc()
+                await refund_rating(user_id, 1)
+                await ai_events.log_event(
+                    "ai_failure",
+                    operation="rating",
+                    user=user,
+                    detail=ai_events.brief(e),
+                    job_id=job_id,
+                )
+                raise HTTPException(
+                    status_code=500, detail="Re-rating failed. Try again."
+                )
+            hold.failed = not is_billable_rating(rating)
     finally:
         await release_task(user_id, task)
 
@@ -1173,12 +1183,12 @@ async def submit_rating_feedback(
         raise HTTPException(status_code=404, detail="Job not found")
 
     if comment:
-        token_ok, token_msg = await check_ai_token_quota(user)
-        if not token_ok:
-            raise HTTPException(status_code=429, detail=token_msg)
-        comment = await clean_candidate_text(
-            comment, "feedback on an AI job rating", user_id=user_id
-        )
+        async with credit_hold(user, "tidy") as hold:
+            if not hold.ok:
+                raise HTTPException(status_code=429, detail=hold.message)
+            comment = await clean_candidate_text(
+                comment, "feedback on an AI job rating", user_id=user_id
+            )
 
     await db.jobs.update_one(
         {"_id": ObjectId(job_id)},
@@ -1366,11 +1376,20 @@ async def get_job_apply_pack(
                     _user_pack_slots.pop(user_id, None)
 
             try:
+                held, hold_msg, hold_id = await reserve_credits(
+                    user, "pack" if part == "all" else "pack_part"
+                )
+                if not held:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=hold_msg,
+                    )
                 if part == "all":
                     allowed, message, remaining = await check_and_increment_apply_pack(
                         user
                     )
                     if not allowed:
+                        await release_credits(user_id, hold_id)
                         raise HTTPException(
                             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                             detail=message,
@@ -1481,6 +1500,7 @@ async def get_job_apply_pack(
                 finally:
                     _free_slot()
                     _apply_pack_tasks.pop(task_key, None)
+                    await release_credits(user_id, hold_id)
                     await _release_apply_pack_generation(db, job_id, user_id)
 
             task = asyncio.create_task(_produce())
@@ -1795,28 +1815,31 @@ async def post_job_chat(
         pack_note=await pack_cost_note(user) if looks_build_pack(msg) else "",
     )
     if not result:
-        ok, limit_msg = await check_and_increment_chat(user)
-        if not ok:
-            raise HTTPException(status_code=429, detail=limit_msg)
-        chat_ledger = (
-            start_ledger()
-        )  # what this answer charges, to show it and to refund a failure
-        try:
-            result = await reply_to_job_chat(
-                job=job, user=user, rating=rating, message=msg
-            )
-        except Exception as e:
-            await refund_chat(user_id)
-            await refund_ai_usage(user_id, chat_ledger)
-            await ai_events.log_event(
-                "ai_failure", operation="chat", user=user, detail=ai_events.brief(e)
-            )
-            raise
-        if result.get("failed"):
-            await refund_chat(user_id)
-            await refund_ai_usage(user_id, chat_ledger)
-        else:
-            result["credits_used"] = sum(e.get("credits", 0) for e in chat_ledger)
+        async with credit_hold(user, "chat") as hold:
+            if not hold.ok:
+                raise HTTPException(status_code=429, detail=hold.message)
+            ok, limit_msg = await check_and_increment_chat(user)
+            if not ok:
+                raise HTTPException(status_code=429, detail=limit_msg)
+            chat_ledger = (
+                start_ledger()
+            )  # what this answer charges, to show it and to refund a failure
+            try:
+                result = await reply_to_job_chat(
+                    job=job, user=user, rating=rating, message=msg
+                )
+            except Exception as e:
+                await refund_chat(user_id)
+                await refund_ai_usage(user_id, chat_ledger)
+                await ai_events.log_event(
+                    "ai_failure", operation="chat", user=user, detail=ai_events.brief(e)
+                )
+                raise
+            if result.get("failed"):
+                await refund_chat(user_id)
+                await refund_ai_usage(user_id, chat_ledger)
+            else:
+                result["credits_used"] = sum(e.get("credits", 0) for e in chat_ledger)
     thread = append_thread_messages(
         job,
         user_id,

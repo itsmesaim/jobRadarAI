@@ -11,6 +11,7 @@ Still uses the full structured LLM rating (gpt-4o-mini or your model) for promis
 """
 
 import asyncio
+from contextlib import AsyncExitStack
 import hashlib
 import json
 import math
@@ -39,7 +40,7 @@ from services.llm import (
     structured_output_kwargs,
 )
 from services import ai_events, work_rights
-from services.ai_models import ModelBusyError, ModelUnavailableError, pick_llm
+from services.ai_models import ModelBusyError, ModelUnavailableError, env_llm, pick_llm
 from services.cv_latex_boilerplate import format_boilerplate_section
 from services.cv_parser import flatten_skills
 from services.prompt_safety import fence
@@ -47,6 +48,7 @@ from services.limits import (
     _get_fresh_user,
     check_ai_token_quota,
     check_and_increment_rating,
+    credit_hold,
     get_remaining_ratings,
     refund_rating,
 )
@@ -973,7 +975,7 @@ Education: {json.dumps(structured.get("education", []))}
         llm, provider, model = picked.llm, picked.provider, picked.model
         print(f"[rating] [job] LLM invoke provider={provider} model={model}")
         result = await _try_structured(llm, provider, str(model), max_attempts=5)
-        used_by = f"{provider}:{model}"
+        used_by = f"{provider}:{picked.llm.used_model}"
         # No fallback to another provider: user data only goes to the
         # provider picked for rating (user choice, Admin default or .env).
 
@@ -1524,30 +1526,35 @@ async def rate_all_jobs_for_user(
     )
     print(f"[rating] Starting bulk rating for {len(jobs)} jobs (prefilter active)...")
 
-    # One embedding for the CV (cheap), fall back gracefully if it fails
-    cv_embedding = await _get_cv_embedding(user)
-    embeddings = None
-    if cv_embedding is not None:
-        try:
-            embeddings = get_embeddings()
-        except Exception:
-            embeddings = None
-    if embeddings:
-        print(
-            "[rating] Embeddings ready, low-similarity jobs will be pre-filtered (no LLM)"
-        )
-        print(
-            f"[rating] EMBEDDING_SIMILARITY_CUTOFF={EMBEDDING_SIMILARITY_CUTOFF} (jobs below this get cheap pre-filter, no LLM call)"
-        )
+    async with credit_hold(user, "embedding") as hold:
+        if not hold.ok:
+            print(f"[rating] Skipped for {user_id}: {hold.message}")
+            return {"rated": 0, "error": hold.message}
 
-    if top_n and len(jobs) > top_n:
-        before = len(jobs)
-        jobs = await pick_top_by_similarity(
-            jobs, cv_embedding, embeddings, user_id, top_n
-        )
-        print(
-            f"[rating] auto-score: top {len(jobs)} of {before} by similarity, the rest wait"
-        )
+        # One embedding for the CV (cheap), fall back gracefully if it fails
+        cv_embedding = await _get_cv_embedding(user)
+        embeddings = None
+        if cv_embedding is not None:
+            try:
+                embeddings = get_embeddings()
+            except Exception:
+                embeddings = None
+        if embeddings:
+            print(
+                "[rating] Embeddings ready, low-similarity jobs will be pre-filtered (no LLM)"
+            )
+            print(
+                f"[rating] EMBEDDING_SIMILARITY_CUTOFF={EMBEDDING_SIMILARITY_CUTOFF} (jobs below this get cheap pre-filter, no LLM call)"
+            )
+
+        if top_n and len(jobs) > top_n:
+            before = len(jobs)
+            jobs = await pick_top_by_similarity(
+                jobs, cv_embedding, embeddings, user_id, top_n
+            )
+            print(
+                f"[rating] auto-score: top {len(jobs)} of {before} by similarity, the rest wait"
+            )
 
     provider = (
         user.get("rating_provider") or settings.rating_provider or settings.llm_provider
@@ -1565,7 +1572,7 @@ async def rate_all_jobs_for_user(
 
     async def rate_and_store(job):
         nonlocal prefilter_count, llm_count, skipped_count, error_count
-        async with sem:
+        async with sem, AsyncExitStack() as stack:
             job_id = str(job["_id"])
             job_title = str(job.get("title", "Unknown"))[:50]
 
@@ -1612,9 +1619,9 @@ async def rate_all_jobs_for_user(
                 )
                 return 0
 
-            token_ok, token_msg = await check_ai_token_quota(fresh_user)
-            if not token_ok:
-                print(f"[rating] Token cap hit mid-batch for {user_id}: {token_msg}")
+            hold = await stack.enter_async_context(credit_hold(fresh_user, "rating"))
+            if not hold.ok:
+                print(f"[rating] Token cap hit mid-batch for {user_id}: {hold.message}")
                 await db.jobs.update_one(
                     {"_id": ObjectId(job["_id"])},
                     {"$unset": {f"ratings.{user_id}": ""}},
@@ -1669,6 +1676,7 @@ async def rate_all_jobs_for_user(
                     {"$set": {f"ratings.{user_id}": rating}},
                 )
                 if not is_billable_rating(rating):
+                    hold.failed = True
                     await refund_rating(user_id, 1)
                     error_count += 1
                     print(f"[rating] [{job_id}] NOT-BILLABLE: {rating.get('verdict')}")
@@ -1678,6 +1686,7 @@ async def rate_all_jobs_for_user(
                     )
                 return 1 if is_billable_rating(rating) else 0
             except Exception as e:
+                hold.failed = True
                 await refund_rating(user_id, 1)
                 await db.jobs.update_one(
                     {"_id": ObjectId(job["_id"])},
@@ -1738,7 +1747,10 @@ Experience: {json.dumps(structured.get("experience", []))}
     )
 
     user_id = str(user.get("_id", ""))
-    llm = get_llm()
+    try:
+        llm = await env_llm(get_llm)
+    except ModelUnavailableError as e:
+        return {"roast": f"Roast failed: {e}", "savage_score": 0}
     provider = settings.llm_provider
     model = getattr(llm, "model", getattr(llm, "model_name", settings.openai_model))
     structured_llm = llm.with_structured_output(

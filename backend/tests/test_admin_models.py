@@ -414,9 +414,10 @@ async def test_enabling_a_model_in_any_way_needs_a_price(admin, field):
     )
 
     await flat_price("openai", "gpt-free")
-    assert (
-        await c.patch(f"/adm/ai-models/{cid}", json={field: True})
-    ).status_code == 200
+    body = {field: True}
+    if field == "is_default":  # a switched-off model cannot become the default
+        body["active"] = True
+    assert (await c.patch(f"/adm/ai-models/{cid}", json=body)).status_code == 200
 
 
 @pytest.mark.anyio

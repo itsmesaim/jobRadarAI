@@ -102,10 +102,10 @@ async def test_crawl_insert_without_date_has_no_closes_at(mongo_db):
 async def api(mongo_db, monkeypatch):
     me = {"_id": ObjectId(), "email": "tester@example.com"}
 
-    async def no_quota(user):
-        return False, "limit"
+    async def no_quota(user, operation):
+        return False, "limit", ""
 
-    monkeypatch.setattr(jobs_routes, "check_ai_token_quota", no_quota)
+    monkeypatch.setattr("services.limits.reserve_credits", no_quota)
     app = FastAPI()
     app.include_router(jobs_routes.router)
     app.dependency_overrides[get_current_user] = lambda: me

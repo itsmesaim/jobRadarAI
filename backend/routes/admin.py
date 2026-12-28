@@ -37,6 +37,7 @@ from services.email import (
 from services.limits import admin_list_users, admin_update_user_limits, get_user_usage
 from services.ai_models import (
     probe_model,
+    ASSIGNED_FIELD,
     PURPOSE_USER_FIELDS,
     create_model,
     delete_model,
@@ -273,6 +274,13 @@ async def edit_ai_model(
         or renamed_while_on
     ):
         await _require_price(new_provider, new_model)
+    if fields.get("is_default") and not fields.get(
+        "active", current.get("active", True)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="This model is switched off. Switch it on before making it the default.",
+        )
     if fields.get("is_default") and not provider_api_key(new_provider):
         raise HTTPException(
             status_code=422,
@@ -529,7 +537,11 @@ async def override_user_model(
     await db.users.update_one(
         {"_id": ObjectId(user_id)},
         {
-            "$set": {provider_field: payload.provider, model_field: payload.model},
+            "$set": {
+                provider_field: payload.provider,
+                model_field: payload.model,
+                ASSIGNED_FIELD[payload.purpose]: True,
+            },
             "$unset": {request_field: ""},
         },
     )

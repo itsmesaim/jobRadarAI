@@ -14,6 +14,7 @@ import re
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from config import settings
+from services.ai_models import env_llm
 from services.ai_usage import record_from_llm_response
 from services.llm import get_llm
 from services.prompt_safety import fence
@@ -220,8 +221,8 @@ _LLM_PROMPT = (
 
 async def llm_title_company(text: str, user_id: str) -> dict:
     """One small LLM call for what the rules missed. Any failure returns {}."""
-    llm = get_llm()
     try:
+        llm = await env_llm(get_llm)
         response = await llm.ainvoke(
             [
                 SystemMessage(content=_LLM_PROMPT),
