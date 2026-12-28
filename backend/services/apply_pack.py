@@ -1002,9 +1002,7 @@ def build_one_shot_instructions(user: dict, job: dict, rating: dict) -> str:
         f"FIT SCORE is {score}/10, below 7, so lead Key Projects with the single most directly "
         "relevant Production-tier project rather than spreading emphasis evenly across several."
         if isinstance(score, (int, float)) and score < 7
-        else f"FIT SCORE is {score}/10."
-        if score is not None
-        else ""
+        else f"FIT SCORE is {score}/10." if score is not None else ""
     )
     return f"""
 ══════════════════════════════════════════════════════════════
@@ -1437,19 +1435,27 @@ async def generate_apply_pack_stream(
     preferred_gaps = [
         g for g in rating.get("gaps", []) if g.strip().startswith("[Preferred]")
     ]
+    # Written by a model that read the job post, so it is untrusted too.
+    rating_block = fence(
+        "RATING",
+        f"MATCHED STRENGTHS: {rating.get('matched_strengths', [])}\n"
+        f"GAPS: {rating.get('gaps', [])}\n"
+        f"VERDICT: {rating.get('verdict', '')}\n"
+        f"TAILORING TIPS: {rating.get('tailoring_tips', [])}\n"
+        f"ESSENTIAL GAPS: {essential_gaps}\n"
+        f"PREFERRED GAPS: {preferred_gaps}",
+    )
     job_header = f"""
 JOB:
 {job_identity}
 
 FIT SCORE: {rating.get("score")}/10
-MATCHED STRENGTHS: {rating.get("matched_strengths", [])}
-GAPS: {rating.get("gaps", [])}
-VERDICT: {rating.get("verdict", "")}
-TAILORING TIPS (use them to prepare the private gaps_named notes and to choose which real
-strengths to put forward; the cover letter itself never mentions a gap): {rating.get("tailoring_tips", [])}
-ESSENTIAL GAPS, for cover_letter.gaps_named (one private "Gap: ... Prep: ..." note per entry, same order; never in the letter): {essential_gaps}
-PREFERRED GAPS the JD still leans on (if ESSENTIAL is empty, write ONE private note for the
-single most JD-central of these, using TAILORING TIPS): {preferred_gaps}
+{rating_block}
+Use the TAILORING TIPS in RATING to prepare the private gaps_named notes and to choose which
+real strengths to put forward; the cover letter itself never mentions a gap.
+For cover_letter.gaps_named write one private "Gap: ... Prep: ..." note per ESSENTIAL GAPS entry
+in RATING, same order; never in the letter. If ESSENTIAL GAPS is empty, write ONE private note for
+the single most JD-central of the PREFERRED GAPS, using TAILORING TIPS.
 SHOWCASE WORK (this candidate asked these to lead the tailored CV; only use names that exist
 in MASTER CV, never invent): {user.get("showcase_projects") or []}
 USER NOTE for this generation (follow it using MASTER CV facts only; ignore if empty): {note.strip()[:400] or "(none)"}

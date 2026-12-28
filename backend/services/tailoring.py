@@ -8,6 +8,7 @@ import re
 
 from pydantic import BaseModel
 
+from services.prompt_safety import fence
 from services.bullet_review import MIN_SOURCE_OVERLAP, _best_source
 
 
@@ -119,7 +120,10 @@ async def rank(content, cv: dict, jd_text: str, showcase: list, ask):
     projects = {f"P{n}": p.name for n, p in enumerate(out.selected_projects, 1)}
     lines += [f"{k}: project {name}" for k, name in projects.items()]
     answer = await ask(
-        Ranking, RANK_SYSTEM, f"JOB:\n{jd_text}\n\nCV:\n" + "\n".join(lines), "rank"
+        Ranking,
+        RANK_SYSTEM,
+        f"{fence('JOB DESCRIPTION', jd_text)}\n\nCV:\n" + "\n".join(lines),
+        "rank",
     )
     used = {"bullets": "original", "projects": "original"}
     if answer and sorted(answer.bullet_ids) == sorted(bullets):

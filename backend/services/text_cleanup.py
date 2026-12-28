@@ -8,6 +8,7 @@ never fail because cleanup did.
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from config import settings
+from services.prompt_safety import fence
 from services.ai_models import env_llm
 from services.ai_usage import record_from_llm_response
 from services.llm import get_llm
@@ -31,7 +32,7 @@ async def clean_candidate_text(
 
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=f"Purpose: {purpose}\n\nText:\n{raw}"),
+        HumanMessage(content=f"Purpose: {purpose}\n\n{fence('TEXT', raw)}"),
     ]
     try:
         llm = await env_llm(get_llm)

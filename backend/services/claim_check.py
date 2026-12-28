@@ -13,6 +13,7 @@ import time
 
 from pydantic import BaseModel
 
+from services.prompt_safety import fence
 from services import keyword_coverage
 
 LETTER_FIELDS = ("strongest_match", "concrete_example", "why_this_job", "close")
@@ -325,7 +326,7 @@ def _listing(claims: list[dict], facts: dict, texts: dict, why: dict | None = No
         out.append(
             f"CLAIM {c['id']}: {texts[c['id']]}{reason}\nSOURCES:\n{sources or '  (none)'}"
         )
-    return "\n\n".join(out)
+    return fence("CLAIMS AND SOURCES", "\n\n".join(out))
 
 
 async def ground(content, *, user: dict, job: dict, ask):
@@ -387,7 +388,7 @@ async def ground(content, *, user: dict, job: dict, ask):
         found = await call(
             Attribution,
             ATTRIBUTE_SYSTEM,
-            f"FACTS:\n{listing}\n\nCLAIMS:\n{asked}",
+            f"{fence('FACTS', listing)}\n\nCLAIMS:\n{asked}",
             f"{step}attribute",
         )
         if found is None:
@@ -536,7 +537,7 @@ async def ground(content, *, user: dict, job: dict, ask):
         new = await call(
             LetterRewrite,
             LETTER_SYSTEM,
-            f"FACTS:\n{listing}\n\nAlready rejected, do not repeat:\n{avoid or '(none)'}",
+            f"{fence('FACTS', listing)}\n\nAlready rejected, do not repeat:\n{avoid or '(none)'}",
             "letter_rewrite",
         )
         if new:

@@ -9,6 +9,8 @@ from pydantic import BaseModel
 
 from database import get_database
 
+from services.prompt_safety import fence
+
 PROMPT_VERSION = "1"
 SYSTEM = (
     "List the tools, skills, named methods and certifications the job posting asks for, "
@@ -31,7 +33,7 @@ async def keywords(job_text: str, model: str, ask) -> list[str]:
         cache, hit = None, None
     if hit:
         return hit["terms"]
-    out = await ask(JobKeywords, SYSTEM, job_text, "keywords")
+    out = await ask(JobKeywords, SYSTEM, fence("JOB DESCRIPTION", job_text), "keywords")
     terms = list(out.terms) if out else []
     if terms and cache is not None:
         await cache.update_one({"_id": key}, {"$set": {"terms": terms}}, upsert=True)
