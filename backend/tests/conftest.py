@@ -13,6 +13,7 @@
 import os
 import re
 import secrets
+import smtplib
 import zlib
 
 import pytest
@@ -50,6 +51,27 @@ def _no_builtin_boards(monkeypatch):
 def _no_real_job_api_keys(monkeypatch):
     """backend/.env may hold a real JSearch key. A test must never spend its quota."""
     monkeypatch.setattr(settings, "openwebninja_api_key", "")
+
+
+class _NoSMTP:
+    """backend/.env holds real mail settings, so tests sent real mail to the admin."""
+
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+@pytest.fixture(autouse=True)
+def _no_real_mail(monkeypatch):
+    monkeypatch.setattr(smtplib, "SMTP", _NoSMTP)
 
 
 @pytest.fixture

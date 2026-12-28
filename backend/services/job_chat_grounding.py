@@ -56,6 +56,10 @@ is keen to learn something ("I am keen to learn Kubernetes"): that states intent
 skill, and is allowed. Saying the candidate IS learning or studying something is a claim
 and needs evidence like any other.
 
+The evidence must be the same kind of skill. MongoDB, Firestore, DynamoDB and Redis are
+NoSQL and are never proof of SQL: offering work on them as SQL experience is unsupported,
+even when the work itself is true.
+
 Where and how long matter. If the user described experience without naming an employer
 ("my last job", "previously"), an answer that names a specific employer or role from
 MASTER_CV for that experience is unsupported, because the user never said which. A

@@ -2,7 +2,11 @@
 
 import pytest
 
-from services.job_chat import _SYSTEM, stated_fact, strip_unsupported_learning
+from services.job_chat import (
+    _SYSTEM,
+    stated_fact,
+    strip_unsupported_learning,
+)
 from services.job_chat_grounding import GROUNDING_SYSTEM
 
 CV = "Skills: Python, Docker\n\nCurrently Learning\n  Rust, systems design"
@@ -70,3 +74,11 @@ def test_a_supported_learning_claim_is_kept(text, message):
 def test_the_prompts_no_longer_ask_for_or_allow_it():
     assert 'write the sentence as "I am learning X"' not in _SYSTEM
     assert '"I am learning Kubernetes"' not in GROUNDING_SYSTEM
+
+
+def test_the_prompts_say_nosql_is_not_sql():
+    assert "never proof of SQL" in _SYSTEM and "never proof of SQL" in GROUNDING_SYSTEM
+
+
+def test_the_chat_prompt_forbids_nosql_as_a_stand_in():
+    assert "never\nsuggest NoSQL work as a stand-in or comparison" in _SYSTEM
