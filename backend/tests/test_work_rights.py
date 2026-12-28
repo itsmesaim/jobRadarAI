@@ -117,7 +117,9 @@ async def test_irish_stamp_1g_user_is_not_rejected_by_a_no_sponsorship_job(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("answer", ["complicated", ""])
-async def test_complicated_or_unanswered_is_a_note_not_a_rejection(llm, answer):  # noqa: F811
+async def test_complicated_or_unanswered_is_a_note_not_a_rejection(
+    llm, answer
+):  # noqa: F811
     r = await _rate(llm, answer, job_extra=IRISH_JOB)
     assert r["auto_reject"] is False and r["score"] == 8
     assert "sponsorship" in r["work_rights_note"].lower()

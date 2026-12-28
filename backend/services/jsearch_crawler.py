@@ -80,7 +80,8 @@ def _looks_american(location: str) -> bool:
 
 def country_code(location: str) -> str:
     """The ISO country JSearch should search. Only services.countries.ISO_CODES is used (through
-    code_in_text), never Indeed's list. A US place stays "us"; a place with no country is "us"."""
+    code_in_text), never Indeed's list. A US place stays "us"; a place with no country is "us".
+    """
     return ("us" if _looks_american(location) else code_in_text(location)) or "us"
 
 

@@ -52,9 +52,9 @@ def _best_source(text: str, pool: list[str]) -> tuple[str | None, float]:
 
 def review(roles, structured: dict, master_text: str, jd_terms: list[str]) -> dict:
     by_company = {
-        (e.get("company") or "").strip().lower(): [
-            b for b in e.get("bullets") or [] if b
-        ]
+        (e.get("company") or "")
+        .strip()
+        .lower(): [b for b in e.get("bullets") or [] if b]
         for e in structured.get("experience", [])
     }
     everything = [b for pool in by_company.values() for b in pool]
@@ -126,18 +126,18 @@ def enforce(roles, structured: dict):
     )  # late: apply_pack imports this module
 
     by_company = {
-        (e.get("company") or "").strip().lower(): [
-            b for b in e.get("bullets") or [] if b
-        ]
+        (e.get("company") or "")
+        .strip()
+        .lower(): [b for b in e.get("bullets") or [] if b]
         for e in structured.get("experience", [])
     }
     everything = [b for pool in by_company.values() for b in pool]
     out, dropped = [], []
     for role in roles:
         pool = by_company.get(role.company.strip().lower()) or everything
-        best: dict[
-            str, tuple[float, int]
-        ] = {}  # source -> (score, index) of its best bullet
+        best: dict[str, tuple[float, int]] = (
+            {}
+        )  # source -> (score, index) of its best bullet
         scored = []
         for i, b in enumerate(role.bullets):
             src, score = _best_source(b.text, pool)

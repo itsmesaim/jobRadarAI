@@ -126,7 +126,9 @@ async def test_rating_env_fallback_uses_rating_settings(mongo_db, env):
 
 @pytest.mark.anyio
 async def test_invalid_model_retries_once_same_provider(mongo_db, env):
-    await _add(mongo_db, "mistral", "magistral-medium-2509", "cv_parsing")  # the user's pick
+    await _add(
+        mongo_db, "mistral", "magistral-medium-2509", "cv_parsing"
+    )  # the user's pick
     await _add(mongo_db, "mistral", "mistral-small-latest", "cv_parsing", default=True)
     user = {
         "cv_parsing_provider": "mistral",

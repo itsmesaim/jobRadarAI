@@ -347,7 +347,9 @@ HALLUC = {
 }
 
 
-COST = {}  # schema name -> [calls, seconds, tokens] for the model under test (not the judge)
+COST = (
+    {}
+)  # schema name -> [calls, seconds, tokens] for the model under test (not the judge)
 
 
 class _Timed:

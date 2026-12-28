@@ -89,13 +89,13 @@ class UserPreferences(BaseModel):
     # Capped: both go into every rating prompt.
     about_me: str = ""  # user's notes, CV parse never writes it
     about_me_from_cv: str = ""  # CV summary, set on upload
-    showcase_projects: list[
-        str
-    ] = []  # flagship work to lead tailored CVs, any user's list
+    showcase_projects: list[str] = (
+        []
+    )  # flagship work to lead tailored CVs, any user's list
     email_reminders_enabled: bool = True  # daily high-score apply nudges via SMTP
-    reminder_hours: list[
-        int
-    ] = []  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
+    reminder_hours: list[int] = (
+        []
+    )  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
     timezone: str = ""  # IANA tz; empty = UTC until they pick one in Settings
     # "" = app default. Otherwise must match an active entry in the
     # admin-managed AI model catalog (services/ai_models.py), validated in
@@ -406,7 +406,8 @@ def _items(user: dict, key: str) -> list:
 @router.get("/preferences")
 async def get_preferences(user=Depends(get_current_user)):
     """Everything here goes straight back to PATCH when one row is saved, so an old saved value
-    the PATCH model would refuse (a retired level, null, out of range) is cleaned on the way out."""
+    the PATCH model would refuse (a retired level, null, out of range) is cleaned on the way out.
+    """
     return {
         "markets": markets_of(user),
         "locations_left_out": dropped_from_legacy(user),
@@ -485,7 +486,11 @@ async def get_available_ai_models(
         m["data_note"] = notes.get(m["provider"], "")
 
     op = {"apply_pack": "pack", "rating": "rating"}.get(purpose)
-    for m in models:  # what one use costs on this model, from its real price (no price is shown, only credits)
+    for (
+        m
+    ) in (
+        models
+    ):  # what one use costs on this model, from its real price (no price is shown, only credits)
         est = (
             await ai_credits.estimate_credits(op, m["provider"], m["model"])
             if op
@@ -493,7 +498,9 @@ async def get_available_ai_models(
         )
         m["est_credits"] = est["credits"] if est else None
     chosen = None
-    if op:  # what this user's next call would really use, so the page can say "about N credits" first
+    if (
+        op
+    ):  # what this user's next call would really use, so the page can say "about N credits" first
         from services.ai_models import chosen_model
 
         p, mdl = await chosen_model(user, purpose)

@@ -81,7 +81,8 @@ async def reserve(
     """Take one request before calling. Returns "free" or "paid".
 
     The daily limit applies only to extra roles (a main-role search is never skipped), and counts
-    extra and manual requests. Raises DailyLimit, or search_plan.MonthlyCapReached at a hard stop."""
+    extra and manual requests. Raises DailyLimit, or search_plan.MonthlyCapReached at a hard stop.
+    """
     now = now or datetime.now(timezone.utc)
     cfg = await get_settings()
     counted = extra or manual
@@ -187,9 +188,9 @@ async def log_request(
                 "jobs_returned": jobs_returned,
                 "jobs_new": jobs_new,
                 "tier": tier,
-                "cost_usd": settings.jsearch_price_per_request
-                if tier == "paid"
-                else 0.0,
+                "cost_usd": (
+                    settings.jsearch_price_per_request if tier == "paid" else 0.0
+                ),
             }
         )
     except Exception:  # a log problem must never break a search

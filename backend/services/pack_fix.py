@@ -93,9 +93,9 @@ def autofix(content, fails: list[str], *, master_cv: str, structured: dict):
     c = content.model_copy(deep=True)
     applied: list[str] = []
     by_company = {
-        (e.get("company") or "").strip().lower(): [
-            b for b in e.get("bullets") or [] if b
-        ]
+        (e.get("company") or "")
+        .strip()
+        .lower(): [b for b in e.get("bullets") or [] if b]
         for e in structured.get("experience", [])
     }
     all_master = [b for pool in by_company.values() for b in pool]

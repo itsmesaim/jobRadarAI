@@ -195,9 +195,9 @@ async def test_one_call_of_credit_lets_one_parallel_request_through(api, action)
     rt.Fake.delay = 0.3  # calls overlap, as with a real provider
     out = await asyncio.gather(*(ACTIONS[action](c, j, n) for n, j in enumerate(jobs)))
     await asyncio.sleep(1)
-    assert len(started()) == 1, (
-        f"{len(started())} requests reached the model; statuses {[r.status_code for r in out]}"
-    )
+    assert (
+        len(started()) == 1
+    ), f"{len(started())} requests reached the model; statuses {[r.status_code for r in out]}"
 
 
 @pytest.mark.anyio

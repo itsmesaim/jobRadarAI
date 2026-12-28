@@ -169,7 +169,9 @@ async def test_pick_llm_marks_whether_the_user_picked(monkeypatch):
         return [("mistral", "default-model")]
 
     monkeypatch.setattr(ai_models, "resolve_model_chain", chain)
-    make = lambda provider, model=None: Fake(InvalidModel(), name=model or "x")  # noqa: E731
+    make = lambda provider, model=None: Fake(
+        InvalidModel(), name=model or "x"
+    )  # noqa: E731
     new = await ai_models.pick_llm({"_id": "n"}, "apply_pack", make)
     picked = await ai_models.pick_llm(
         {"_id": "p", "apply_pack_provider": "mistral"}, "apply_pack", make

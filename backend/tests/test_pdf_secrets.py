@@ -20,7 +20,9 @@ SECRET = "zzfakesecretzz"
 @pytest.fixture
 def server_env(monkeypatch):
     """The API's environment holds secrets. Replaced whole, so nothing real is in play."""
-    monkeypatch.setattr(os, "environ", {"PATH": "/usr/bin:/bin", "OPENAI_API_KEY": SECRET})
+    monkeypatch.setattr(
+        os, "environ", {"PATH": "/usr/bin:/bin", "OPENAI_API_KEY": SECRET}
+    )
     monkeypatch.setattr(settings, "latex_sandbox", "require")
 
 

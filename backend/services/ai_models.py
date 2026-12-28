@@ -234,7 +234,9 @@ async def get_default_model_for_provider(provider: str, purpose: Purpose) -> str
     return doc["model"] if doc else None
 
 
-async def is_inactive(provider: str, model: str, purpose: Purpose | None = None) -> bool:
+async def is_inactive(
+    provider: str, model: str, purpose: Purpose | None = None
+) -> bool:
     """The catalog has this model switched off, for `purpose` or (None) for any purpose."""
     query: dict = {
         "provider": {"$in": [provider, normalize_provider(provider)]},
@@ -264,7 +266,8 @@ def is_assigned(user: dict, purpose: Purpose, provider: str, model: str) -> bool
 
 async def backfill_admin_assigned(db) -> int:
     """Picks saved before ASSIGNED_FIELD existed: a pick that matches an Admin override in the
-    audit log is marked assigned. A field already present (True or False) is left alone."""
+    audit log is marked assigned. A field already present (True or False) is left alone.
+    """
     done = 0
     for purpose in ("rating", "apply_pack", "cv_parsing"):
         provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
@@ -273,7 +276,9 @@ async def backfill_admin_assigned(db) -> int:
         async for u in db.users.find(
             query, {"email": 1, provider_field: 1, model_field: 1}
         ):
-            detail = f"{u.get('email')}: {purpose} {u[provider_field]}/{u.get(model_field)}"
+            detail = (
+                f"{u.get('email')}: {purpose} {u[provider_field]}/{u.get(model_field)}"
+            )
             if await db.admin_log.count_documents(
                 {"action": "user_model", "detail": detail}, limit=1
             ):

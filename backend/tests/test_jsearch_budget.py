@@ -216,7 +216,9 @@ async def test_every_request_is_logged_and_cache_hits_cost_nothing(
 
 
 @pytest.mark.anyio
-async def test_a_failed_request_is_logged_and_still_counts(mongo_db, monkeypatch, key):  # noqa: F811
+async def test_a_failed_request_is_logged_and_still_counts(
+    mongo_db, monkeypatch, key
+):  # noqa: F811
     monkeypatch.setattr(settings, "jsearch_monthly_cap", 50)
     monkeypatch.setattr(settings, "extra_calls_per_source", 0)
     FakeJSearch(monkeypatch, status=500, body="boom")
@@ -229,7 +231,9 @@ async def test_a_failed_request_is_logged_and_still_counts(mongo_db, monkeypatch
 
 
 @pytest.mark.anyio
-async def test_a_paid_request_is_logged_with_its_cost(mongo_db, monkeypatch, key):  # noqa: F811
+async def test_a_paid_request_is_logged_with_its_cost(
+    mongo_db, monkeypatch, key
+):  # noqa: F811
     monkeypatch.setattr(settings, "jsearch_monthly_cap", 0)
     await jb.save_settings({"allow_paid": True})
     monkeypatch.setattr(settings, "extra_calls_per_source", 0)
