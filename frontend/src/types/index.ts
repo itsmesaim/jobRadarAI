@@ -381,3 +381,20 @@ export interface SearchRequestRow {
   tier: "free" | "paid" | "cache";
   cost_usd: number;
 }
+
+export interface CalibrationFeedback {
+  job_id: string;
+  title: string;
+  company: string;
+  direction: "" | "agreed" | "high" | "low" | "disputed";
+  comment: string;
+  stars: number | null;
+  created_at: string | null;
+}
+
+export interface Calibration {
+  feedback: CalibrationFeedback[];
+  rules: string[];
+  min_feedback: number;
+  updated_at: string | null;
+}

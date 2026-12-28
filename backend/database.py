@@ -41,6 +41,7 @@ async def connect_to_mongo() -> None:
 async def close_mongo_connection() -> None:
     if _db.client:
         _db.client.close()
+        _db.client = None
         print("✓ MongoDB connection closed")
 
 

@@ -13,6 +13,7 @@ import type {
   MasterCvProposal,
   PackReviewAction,
   PackReviewData,
+  Calibration,
 } from "../types";
 
 export const authApi = {
@@ -621,6 +622,19 @@ export const userApi = {
       models: AiModelCatalogEntry[];
       chosen?: { provider: string; model: string; est_credits: number | null } | null;
     };
+  },
+
+  getCalibration: async () => {
+    const res = await api.get("/users/calibration");
+    return res.data as Calibration;
+  },
+
+  deleteCalibrationFeedback: async (jobId: string) => {
+    await api.delete(`/users/calibration/feedback/${encodeURIComponent(jobId)}`);
+  },
+
+  deleteCalibrationRules: async (which: { rule: string } | { all: true }) => {
+    await api.post("/users/calibration/rules/delete", which);
   },
 
   regenerateCalibrationNotes: async () => {

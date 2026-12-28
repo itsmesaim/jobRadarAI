@@ -17,6 +17,9 @@ const h = vi.hoisted(() => ({
     getAiModels: vi.fn(),
     requestModel: vi.fn(),
     regenerateCalibrationNotes: vi.fn(),
+    getCalibration: vi.fn(() =>
+      Promise.resolve({ feedback: [], rules: [], min_feedback: 3, updated_at: null }),
+    ),
   },
   cvApi: { get: vi.fn(), upload: vi.fn() },
   crawlerApi: { status: vi.fn() },

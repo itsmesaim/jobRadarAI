@@ -8151,6 +8151,28 @@
   }
 }
 
+/* Settings, rating calibration: feedback and rules, each with its own delete. */
+.s2-cal {
+  list-style: none;
+  margin: 4px 0 12px;
+  padding: 0;
+}
+.s2-cal li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.s2-cal li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.s2-cal li button {
+  flex: none;
+}
+
 /* Settings, new frame: cards, fields and the pieces the sections use. */
 .s2-card {
   background: var(--bg-card);

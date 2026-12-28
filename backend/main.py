@@ -25,7 +25,17 @@ apply_env(settings)
 
 from core.security import is_weak_jwt_secret
 from database import close_mongo_connection, connect_to_mongo, get_database
-from routes import announcements, auth, cv, crawler, jobs, users, admin, support
+from routes import (
+    admin,
+    announcements,
+    auth,
+    calibration,
+    crawler,
+    cv,
+    jobs,
+    support,
+    users,
+)
 from services.email import gmail_from_mismatch, smtp_configured, smtp_missing_reason
 from services.scheduler import start_scheduler, shutdown_scheduler
 
@@ -210,6 +220,7 @@ app.include_router(cv.router)
 app.include_router(crawler.router)
 app.include_router(jobs.router)
 app.include_router(users.router)
+app.include_router(calibration.router)
 app.include_router(support.router)
 app.include_router(announcements.router)
 

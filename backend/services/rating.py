@@ -43,6 +43,7 @@ from services import ai_events, work_rights
 from services.ai_models import ModelBusyError, ModelUnavailableError, env_llm, pick_llm
 from services.cv_latex_boilerplate import format_boilerplate_section
 from services.cv_parser import flatten_skills
+from services.calibration import active_rules
 from services.prompt_safety import fence, preferences
 from services.limits import (
     _get_fresh_user,
@@ -830,6 +831,33 @@ def _should_skip_rating(job: dict, user_id: str) -> bool:
 
 
 @traceable(name="rate_job_for_user", run_type="chain")
+async def _current_calibration(job: dict, user: dict) -> tuple[dict, dict]:
+    """The rules and this job's feedback as they are now: a caller (the "rate all" queue)
+    may hold copies from before the candidate deleted something."""
+    user_id, job_id = str(user.get("_id", "")), str(job.get("_id", ""))
+    try:
+        db = get_database()
+    except RuntimeError:  # no database (scripts, unit tests): nothing newer to read
+        return job, user
+    try:
+        if ObjectId.is_valid(user_id) and await db.users.find_one(
+            {"_id": ObjectId(user_id)}, {"_id": 1}
+        ):
+            rules = await active_rules(db, user_id)
+            user = {**user, "calibration_notes": "\n".join(rules)}
+        if ObjectId.is_valid(job_id):
+            doc = await db.jobs.find_one(
+                {"_id": ObjectId(job_id)}, {"rating_feedback": 1}
+            )
+            if doc:
+                job = {**job, "rating_feedback": doc.get("rating_feedback") or {}}
+    except Exception as e:  # rather rate without them than with deleted ones
+        print(f"[rating] could not read current calibration: {e}")
+        user = {**user, "calibration_notes": ""}
+        job = {**job, "rating_feedback": {}}
+    return job, user
+
+
 async def rate_job_for_user(job: dict, user: dict) -> dict:
     # Salary is not used to score or reject jobs; hard_disqualify() is kept only
     # for scripts/diagnose_matching.py.
@@ -857,6 +885,7 @@ Education: {json.dumps(structured.get("education", []))}
     about_me_block = _build_about_me_block(user)
     overrides_block = _build_overrides_block(user)
     constraints_block = _build_constraints_block(user, job)
+    job, user = await _current_calibration(job, user)
     calibration_block = _build_calibration_notes_block(user)
 
     from services.jd_text import is_incomplete_jd

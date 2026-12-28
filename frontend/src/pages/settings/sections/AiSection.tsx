@@ -5,6 +5,7 @@ import { Cpu, Search } from "lucide-react";
 import { crawlerApi, userApi } from "../../../api/index";
 import { askConfirm } from "../../../components/askConfirm";
 import { RequestModelModal } from "../../../components/RequestModelModal";
+import { RatingCalibration } from "./RatingCalibration";
 import { CREDITS_REFETCH, fmtCredits } from "../../../utils/credits";
 import { PREFERENCES_KEY } from "../../../utils/queryKeys";
 import type { AiModelCatalogEntry, ModelPurpose, UserPreferences } from "../../../types";
@@ -259,52 +260,6 @@ function Allowance() {
   );
 }
 
-function Calibration({ prefs }: { prefs: UserPreferences }) {
-  const queryClient = useQueryClient();
-  const refresh = useMutation({
-    mutationFn: userApi.regenerateCalibrationNotes,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
-      toast.success("Calibration notes refreshed");
-    },
-    onError: (e: { response?: { data?: { detail?: string } } }) =>
-      toast.error(e.response?.data?.detail || "Failed to refresh, try again"),
-  });
-  const n = prefs.calibration_notes_source_count;
-  return (
-    <div className="s2-row">
-      <div className="s2-k">
-        Rating calibration
-        <small>Standing rules learned from your rating feedback, applied to every rating</small>
-      </div>
-      <div className="s2-v s2-wide">
-        {prefs.calibration_notes ? (
-          <>
-            <pre className="s2-pre">{prefs.calibration_notes}</pre>
-            <p className="s2-note">
-              {n > 0 && `Based on ${n} feedback entr${n === 1 ? "y" : "ies"}`}
-              {prefs.calibration_notes_updated_at &&
-                `${n > 0 ? " · " : ""}updated ${new Date(prefs.calibration_notes_updated_at).toLocaleDateString()}`}
-            </p>
-          </>
-        ) : (
-          <span className="s2-empty">
-            No standing rules yet. Leave stars or a comment on at least 3 ratings.
-          </span>
-        )}
-      </div>
-      <button
-        type="button"
-        className="btn btn-secondary"
-        disabled={refresh.isPending}
-        onClick={() => refresh.mutate()}
-      >
-        {refresh.isPending ? "Refreshing..." : "Refresh now"}
-      </button>
-    </div>
-  );
-}
-
 export function AiSection() {
   const { prefs, saveRow } = usePrefs();
   const [advanced, setAdvanced] = useState(false);
@@ -327,7 +282,7 @@ export function AiSection() {
           {PURPOSES.map((cfg) => (
             <ModelRow key={cfg.purpose} cfg={cfg} prefs={prefs} saveRow={saveRow} />
           ))}
-          <Calibration prefs={prefs} />
+          <RatingCalibration />
         </>
       )}
     </div>
