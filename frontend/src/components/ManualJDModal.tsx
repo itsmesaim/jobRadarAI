@@ -28,6 +28,7 @@ type ManualJDResponse = {
   verdict?: string;
   matched_strengths?: string[];
   gaps?: string[];
+  insufficient_info?: boolean;
 };
 
 export function ManualJDModal({
@@ -141,6 +142,13 @@ export function ManualJDModal({
         onAdded(res.id);
         onClose();
         onLimitReached?.(isToken ? parseLimitKindFromDetail(detail) : "rating");
+        return;
+      }
+
+      if (res.insufficient_info) {
+        toast(res.verdict || "Not enough information to score.", { duration: 6000 });
+        onAdded(res.id);
+        onClose();
         return;
       }
 

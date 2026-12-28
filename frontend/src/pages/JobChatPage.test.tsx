@@ -1,0 +1,99 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PREFS } from "../utils/defaultPrefs";
+
+const h = vi.hoisted(() => ({ getPreferences: vi.fn(), updatePreferences: vi.fn() }));
+const extra = vi.hoisted(() => ({ job: {} as object }));
+vi.mock("../api/index", () => {
+  const api = (answers: Record<string, unknown>) =>
+    new Proxy(answers, {
+      get: (t, m: string) => (m in t ? t[m] : async () => ({})),
+      has: () => true,
+    });
+  const job = {
+    id: "j1",
+    title: "Data Engineer",
+    company: "Acme",
+    matched_strengths: [],
+    gaps: [],
+  };
+  return {
+    jobsApi: api({
+      get: async () => ({ ...job, ...extra.job }),
+      getChat: async () => ({ messages: [] }),
+      list: async () => ({ jobs: [] }),
+    }),
+    userApi: api({
+      ...h,
+      getAiModels: async () => ({ models: [{ provider: "openai", model: "nano", label: "Nano" }] }),
+    }),
+    cvApi: api({}),
+    authApi: api({}),
+    crawlerApi: api({}),
+    supportApi: api({}),
+    hasCv: () => true,
+  };
+});
+vi.mock("react-hot-toast", () => ({
+  default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
+}));
+
+import { JobChatPage } from "./JobChatPage";
+
+window.HTMLElement.prototype.scrollTo = () => {};
+window.matchMedia = () =>
+  ({ matches: false, addEventListener() {}, removeEventListener() {} }) as never;
+localStorage.setItem("jr-advanced", "1"); // the model pickers are an advanced option
+afterEach(cleanup);
+
+const mount = () =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/jobs/j1"]}>
+        <Routes>
+          <Route path="/jobs/:jobId" element={<JobChatPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+const picker = async () =>
+  (await screen.findAllByLabelText(/Rating model/))[0] as HTMLSelectElement;
+
+describe("job page model picker", () => {
+  it("cannot be used before preferences have loaded", async () => {
+    h.getPreferences.mockReturnValue(new Promise(() => {}));
+    mount();
+    expect((await picker()).disabled).toBe(true);
+  });
+
+  it("saves only the model that was picked", async () => {
+    h.getPreferences.mockResolvedValue({ ...DEFAULT_PREFS, about_me: "keep me" });
+    h.updatePreferences.mockResolvedValue({});
+    mount();
+    await screen.findAllByRole("option", { name: "Nano" });
+    const select = await picker();
+    await waitFor(() => expect(select.disabled).toBe(false));
+    fireEvent.change(select, { target: { value: "openai::nano" } });
+    await waitFor(() =>
+      expect(h.updatePreferences).toHaveBeenCalledWith({
+        rating_provider: "openai",
+        rating_model: "nano",
+      }),
+    );
+  });
+});
+
+describe("job page with not enough information", () => {
+  it("says why there is no score", async () => {
+    localStorage.setItem("jr-advanced", "0"); // the fit panel is the plain view
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    extra.job = { score: null, insufficient_info: true, verdict: "The post names no stack." };
+    mount();
+    expect((await screen.findAllByText("Not enough info to score"))[0]).toBeTruthy();
+    expect(screen.queryByText(/not rated yet/i)).toBeNull();
+    extra.job = {};
+  });
+});

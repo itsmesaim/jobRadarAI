@@ -132,7 +132,7 @@ function formatLastCrawl(iso?: string | null): string | null {
 
 function JobsSkeleton() {
   return (
-    <div className="jobs-grid">
+    <div className="jobs-grid" aria-label="Loading your jobs" role="group">
       {Array.from({ length: 6 }).map((_, i) => (
         <div key={i} className="dash-skeleton-card" aria-hidden="true">
           <div className="dash-skeleton-line w-30" />
@@ -287,7 +287,7 @@ export function Dashboard() {
   const openLimitModal = (kind: LimitKind) => setLimitModalKind(kind);
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedQuery(searchQuery), 1000);
+    const t = setTimeout(() => setDebouncedQuery(searchQuery), 300);
     return () => clearTimeout(t);
   }, [searchQuery]);
 
@@ -373,7 +373,9 @@ export function Dashboard() {
     !!debouncedQuery,
   ].filter(Boolean).length;
 
-  const { data, isLoading, refetch } = useQuery({
+  // isPending, not isLoading: the query waits for the account, and "not asked yet" is not
+  // "you have no jobs".
+  const { data, isPending, isError, refetch } = useQuery({
     queryKey: [
       "jobs",
       userId,
@@ -402,8 +404,12 @@ export function Dashboard() {
         sort: sortBy,
         age: ageParam,
       }),
-    refetchInterval: 30000,
+    // Coming back from a job page must not show its old "Scoring..." card.
+    refetchOnMount: "always",
+    refetchInterval: (q) => (q.state.data?.jobs.some((j) => j.rating_in_progress) ? 4000 : 30000),
   });
+  // Typed but not answered yet: the search runs on the server, over all jobs.
+  const searching = searchQuery !== debouncedQuery || (!!debouncedQuery && isPending);
 
   const crawlMutation = useMutation({
     mutationFn: async () => {
@@ -846,9 +852,15 @@ export function Dashboard() {
         <div className="dn-list-title">
           <h2 className="dn-h2">Your matches</h2>
           <p className="dn-muted">
-            {data?.total ?? 0} job{data?.total === 1 ? "" : "s"}
-            {hasActiveFilters ? " match your filters" : " in your list"}
-            {lastCrawlLabel ? `. ${lastCrawlLabel}.` : "."}
+            {data ? (
+              <>
+                {data.total} job{data.total === 1 ? "" : "s"}
+                {hasActiveFilters ? " match your filters" : " in your list"}
+                {lastCrawlLabel ? `. ${lastCrawlLabel}.` : "."}
+              </>
+            ) : (
+              isPending && "Loading your jobs..."
+            )}
           </p>
         </div>
         <label className="dn-sort">
@@ -894,6 +906,11 @@ export function Dashboard() {
           }}
           className="input dn-search"
         />
+        {searching && (
+          <span className="dn-muted" role="status">
+            Searching your jobs...
+          </span>
+        )}
         <button type="button" onClick={() => setShowManual(true)} className="dn-link">
           <Plus size={14} /> Add a job by hand
         </button>
@@ -1033,8 +1050,15 @@ export function Dashboard() {
         </div>
       )}
 
-      {isLoading ? (
+      {isPending ? (
         <JobsSkeleton />
+      ) : isError && !data ? (
+        <div className="dash-empty" role="alert">
+          <h2 className="dash-empty-title">Could not load your jobs</h2>
+          <button type="button" className="btn btn-primary" onClick={() => void refetch()}>
+            Try again
+          </button>
+        </div>
       ) : jobs.length === 0 ? (
         <div className="dash-empty">
           <div className="dash-empty-icon">

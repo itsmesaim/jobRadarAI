@@ -83,6 +83,11 @@ class JobRating(BaseModel):
         "visa, sponsorship or right-to-work: that is decided separately from the "
         "candidate's own answer."
     )
+    insufficient_info: bool = Field(
+        default=False,
+        description="True only if the post names no tech stack, requirements or "
+        "responsibilities, or is not a job posting: there is nothing to judge fit on.",
+    )
     tailoring_tips: list[str] = Field(
         default=[],
         description="2-4 concrete, specific things THIS candidate should emphasize, reword, or highlight for this exact role, using project names and tools from THEIR CV only (never a sample product from these instructions). Be direct and usable.",
@@ -326,9 +331,10 @@ def hard_disqualify(
 RATING_SYSTEM_PROMPT = """
 You are a senior technical recruiter rating how well a candidate matches a job.
 
-Be honest. Do not inflate scores. If the JD text is too short, vague, or
-appears to be a search results page rather than an actual job posting,
-score 0 and explain why in the verdict.
+Be honest. Do not inflate scores. If the JD text names no tech stack,
+requirements or responsibilities, or appears to be a search results page rather
+than an actual job posting, set insufficient_info to true. That is not a bad fit:
+do not judge it. A short post that does say what the job needs is rated as usual.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 STEP 1, STRUCTURAL DISQUALIFIERS (check first)
@@ -732,6 +738,37 @@ def _build_own_feedback_block(job: dict, user_id: str) -> str:
     )
 
 
+# ── Not enough information ────────────────────────────────────────────────────
+# A third state next to "scored" and "not rated": score None with insufficient_info.
+# It is a stored rating, so no queue takes the job again. Only a manual re-rate does.
+
+# No model call, so not billed (see _NON_BILLABLE_VERDICT_PREFIXES).
+TOO_SHORT_VERDICT = "JD text too short to judge. Open the job, paste the full description and score it again."
+NOT_ENOUGH_VERDICT = (
+    "Not enough information to judge: the post names no stack, requirements or "
+    "responsibilities. Paste the full description and score it again."
+)
+
+
+def _not_enough_info(verdict: str) -> dict:
+    return {
+        "score": None,
+        "insufficient_info": True,
+        "matched_strengths": [],
+        "gaps": [],
+        "verdict": verdict,
+        "auto_reject": False,
+    }
+
+
+def is_insufficient(rating: dict) -> bool:
+    """Also true for short-text ratings stored as score 0 before this state existed."""
+    return bool(rating.get("insufficient_info")) or (
+        rating.get("score") == 0
+        and str(rating.get("verdict") or "").startswith("JD text too short")
+    )
+
+
 # ── Quota helpers ─────────────────────────────────────────────────────────────
 
 _NON_BILLABLE_VERDICT_PREFIXES = (
@@ -816,7 +853,7 @@ def _should_skip_rating(job: dict, user_id: str) -> bool:
     if not rating:
         return False
     verdict = (rating.get("verdict") or "").strip()
-    if verdict == RATING_IN_PROGRESS:
+    if verdict == RATING_IN_PROGRESS or is_insufficient(rating):
         return True
     score = rating.get("score")
     if isinstance(score, int) and score > 0:
@@ -892,13 +929,7 @@ Education: {json.dumps(structured.get("education", []))}
 
     jd_text = job.get("full_text") or job.get("snippet", "")
     if is_incomplete_jd(jd_text):
-        return {
-            "score": 0,
-            "matched_strengths": [],
-            "gaps": [],
-            "verdict": "JD text too short to rate accurately, open the job URL and paste the full description, or re-crawl after Indeed upgrades this listing.",
-            "auto_reject": False,
-        }
+        return _not_enough_info(TOO_SHORT_VERDICT)
 
     user_id = str(user.get("_id", ""))
 
@@ -1067,6 +1098,9 @@ Education: {json.dumps(structured.get("education", []))}
             )
         print("[rating] [job] LLM response received successfully")
         rating_dict = result.model_dump()
+        if rating_dict.pop("insufficient_info", False):
+            # Whatever score and lists came with it are guesses.
+            return {**_not_enough_info(NOT_ENOUGH_VERDICT), "rated_by_model": used_by}
         # Tokenized once here and reused for both the gap-grounding check
         # inside _clean_rating_lists and the verdict-grounding check below,
         # so gaps and verdict are never checked against two different
@@ -1743,7 +1777,10 @@ async def rate_all_jobs_for_user(
                 return 0
             # Embedding fast-path: skip LLM for clear non-matches
             sim: float | None = None
-            if cv_embedding and embeddings:
+            from services.jd_text import is_incomplete_jd
+
+            thin = is_incomplete_jd(job.get("full_text") or job.get("snippet", ""))
+            if cv_embedding and embeddings and not thin:
                 jd_emb = await _get_jd_embedding(job, embeddings, user_id=user_id)
                 if jd_emb:
                     sim = _cosine_similarity(cv_embedding, jd_emb)
@@ -1988,7 +2025,7 @@ JOB BRIEF
 ROLE:       {job.get("title", "Unknown")}
 COMPANY:    {job.get("company", "Unknown")}
 URL:        {job.get("url", "N/A")}
-FIT SCORE:  {rating.get("score", "N/A")}/10
+FIT SCORE:  {rating.get("score") or "N/A"}/10
 STRUCTURAL MISMATCH: {rating.get("structural_mismatch", False)}
 {jd_warning}
 

@@ -248,6 +248,20 @@ async def is_inactive(
     return await get_database().rating_models.count_documents(query) > 0
 
 
+async def is_blocked(provider: str, model: str, purpose: Purpose | None = None) -> bool:
+    """Switched off or deleted: nothing may call it, whoever named it. A model that was
+    never in the catalog (.env, or one Admin assigned by name) is not blocked."""
+    if await is_inactive(provider, model, purpose):
+        return True
+    query: dict = {
+        "provider": {"$in": [provider, normalize_provider(provider)]},
+        "model": model,
+    }
+    if purpose:
+        query["purpose"] = purpose
+    return await get_database().deleted_models.count_documents(query) > 0
+
+
 async def is_gone(provider: str, model: str, purpose: Purpose) -> bool:
     """Switched off or deleted: no longer something a user can pick."""
     row = await get_model(provider, model, purpose)
@@ -295,11 +309,14 @@ def _env_name(provider: str, purpose: Purpose) -> str:
 
 
 async def _usable_env(provider: str, model: str, purpose: Purpose) -> str | None:
-    """The .env choice, unless the catalog has it switched off: then an active model of the
+    """The .env choice, unless it is switched off or deleted: then an active model of the
     same provider, or None. "" stays "" (= the provider's .env model)."""
     name = model or _env_name(provider, purpose)
-    if not name or not await _catalog_or_none(is_inactive(provider, name)):
+    if not name or not await _catalog_or_none(is_blocked(provider, name)):
         return model
+    log.warning(
+        "[models] .env model %s/%s is switched off or deleted: not used", provider, name
+    )
     for p in (purpose, "apply_pack") if purpose == "job_chat" else (purpose,):
         alt = await _catalog_or_none(get_default_model_for_provider(provider, p))
         if alt:
@@ -333,6 +350,9 @@ async def create_model(
         "created_at": datetime.now(timezone.utc),
     }
     result = await db.rating_models.insert_one(doc)
+    await db.deleted_models.delete_many(
+        {"provider": doc["provider"], "model": model, "purpose": purpose}
+    )
     doc["_id"] = result.inserted_id
     return _serialize(doc)
 
@@ -372,14 +392,30 @@ async def update_model(catalog_id: str, **fields) -> dict | None:
                 {"$set": {"is_backup": False}},
             )
         await db.rating_models.update_one({"_id": oid}, {"$set": updates})
+        # Renaming a row removes the old model from the catalog, like a delete.
+        if existing and any(
+            updates.get(k, existing[k]) != existing[k] for k in ("provider", "model")
+        ):
+            await _remember_deleted(existing)
     doc = await db.rating_models.find_one({"_id": oid})
     return _serialize(doc) if doc else None
 
 
 async def delete_model(catalog_id: str) -> bool:
     db = get_database()
-    result = await db.rating_models.delete_one({"_id": ObjectId(catalog_id)})
-    return result.deleted_count > 0
+    row = await db.rating_models.find_one_and_delete({"_id": ObjectId(catalog_id)})
+    if row:
+        await _remember_deleted(row)
+    return bool(row)
+
+
+async def _remember_deleted(row: dict) -> None:
+    """A deleted row looks like a model that was never listed: keep its name, so .env,
+    chat routing and admin assignments stop using it too."""
+    key = {k: row[k] for k in ("provider", "model", "purpose")}
+    await get_database().deleted_models.update_one(
+        key, {"$set": {"deleted_at": datetime.now(timezone.utc)}}, upsert=True
+    )
 
 
 # ── One model picker for every purpose ─────────────────────────────────────
@@ -432,13 +468,17 @@ class ModelUnavailableError(ValueError):
     A user who picked a model in Settings is told to pick another. Everyone else (the
     default model failed) gets the plain busy message: they cannot fix it."""
 
-    def __init__(self, purpose: Purpose, user_picked: bool = False):
+    def __init__(
+        self, purpose: Purpose, user_picked: bool = False, *, none_left: bool = False
+    ):
         # Job chat has no picker; the user's Settings pick for it is the CV + cover one.
         label = PURPOSE_LABELS.get(
             "apply_pack" if purpose == "job_chat" else purpose, purpose
         )
         super().__init__(
-            f"The AI model for {label} isn't available right now. "
+            f"No AI model is available for {label} right now. Please contact support."
+            if none_left
+            else f"The AI model for {label} isn't available right now. "
             f"Pick another {label} model in Settings, then try again."
             if user_picked
             else BUSY_MESSAGE
@@ -507,10 +547,20 @@ async def resolve_model_chain(user: dict, purpose: Purpose) -> list[tuple[str, s
         )
         if not user_model:
             user_model = await _usable_env(provider, "", purpose)
-        elif not is_assigned(user, purpose, provider, user_model):
-            # A user's own pick stops working once it is switched off or deleted.
+        else:
             pick_purpose = "apply_pack" if purpose == "job_chat" else purpose
-            if await _catalog_or_none(is_gone(provider, user_model, pick_purpose)):
+            # A user's own pick must be an active catalog row. An Admin assignment may
+            # name a model outside the catalog, but not a switched-off or deleted one.
+            assigned = is_assigned(user, purpose, provider, user_model)
+            check = is_blocked if assigned else is_gone
+            if await _catalog_or_none(check(provider, user_model, pick_purpose)):
+                log.warning(
+                    "[models] %s: %s model %s/%s is switched off or deleted: falling back",
+                    purpose,
+                    "assigned" if assigned else "picked",
+                    provider,
+                    user_model,
+                )
                 user_model = None
         if user_model is not None:
             chain.append((provider, user_model))
@@ -777,8 +827,8 @@ async def pick_llm(
     caller's factory (get_llm / get_rating_llm), passed in so each keeps its
     own temperature and retry settings."""
     chain = await resolve_model_chain(user or {}, purpose)
-    if not chain:  # every provider switched off
-        raise ModelUnavailableError(purpose, False)
+    if not chain:  # nothing left: providers off, or every model off or deleted
+        raise ModelUnavailableError(purpose, none_left=True)
     provider, model = chain[0]
     provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
     # False when the pick was dropped (switched off) and the default runs instead.

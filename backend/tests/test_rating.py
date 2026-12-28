@@ -80,7 +80,7 @@ async def test_no_cv_short_circuits(llm):
 @pytest.mark.anyio
 async def test_thin_jd_not_sent_to_llm(llm):
     r = await rating.rate_job_for_user({**_job(), "full_text": "Short"}, USER)
-    assert r["score"] == 0 and "too short" in r["verdict"]
+    assert r["score"] is None and r["insufficient_info"] and "too short" in r["verdict"]
     assert llm.calls == []
 
 

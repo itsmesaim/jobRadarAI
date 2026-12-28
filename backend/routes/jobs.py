@@ -49,11 +49,13 @@ from services.rating import (
     rateable_jobs,
     unrated_jobs_filter,
     rate_job_for_user,
+    is_insufficient,
     stance_of_comment,
 )
 from services.apply_pack import (
     ApplyPackContent,
     MIN_APPLY_PACK_SCORE,
+    NO_SCORE_CONFIRM,
     format_apply_pack,
     generate_apply_pack_stream,
 )
@@ -279,6 +281,7 @@ def _format_job(
     in_progress = rating.get("verdict") == RATING_IN_PROGRESS
     prefs = prefs or age_prefs(None)
     age_days, age_basis = listing_age(job)
+    insufficient = is_insufficient(rating)
     return {
         "id": str(job["_id"]),
         "title": job.get("title"),
@@ -295,7 +298,8 @@ def _format_job(
         "source": job.get("source", "manual"),
         "company": job.get("company", ""),
         "location": job.get("location", ""),
-        "score": None if in_progress else rating.get("score", None),
+        "score": None if in_progress or insufficient else rating.get("score", None),
+        "insufficient_info": insufficient,
         "matched_strengths": [] if in_progress else rating.get("matched_strengths", []),
         "gaps": [] if in_progress else rating.get("gaps", []),
         "verdict": (
@@ -425,7 +429,7 @@ def _passes_job_filters(
     # Score/rating filters narrow what you're browsing, they combine with a
     # search term (AND), not overridden by it (see _build_list_query).
     if rating == "unrated":
-        if score is not None:
+        if score is not None or formatted.get("insufficient_info"):
             return False
     elif rating == "rated":
         if score is None or score < score_min or score > score_max:
@@ -1052,6 +1056,7 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
         "message": "Job added and rated.",
         "id": str(result.inserted_id),
         "score": rating.get("score"),
+        "insufficient_info": is_insufficient(rating),
         "verdict": rating.get("verdict"),
         "matched_strengths": rating.get("matched_strengths"),
         "gaps": rating.get("gaps"),
@@ -1134,6 +1139,7 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
     return {
         "message": "Job re-rated.",
         "score": rating.get("score"),
+        "insufficient_info": is_insufficient(rating),
         "verdict": rating.get("verdict"),
         "matched_strengths": rating.get("matched_strengths"),
         "gaps": rating.get("gaps"),
@@ -1281,6 +1287,8 @@ async def get_job_apply_pack(
         )
 
     score = rating.get("score") or 0
+    if is_insufficient(rating) and not confirm_low_score:
+        raise HTTPException(status_code=400, detail=NO_SCORE_CONFIRM)
     if score < MIN_APPLY_PACK_SCORE and not confirm_low_score:
         raise HTTPException(
             status_code=400,

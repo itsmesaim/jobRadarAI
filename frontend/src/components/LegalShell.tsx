@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { useAuthStore } from "../hooks/useStores";
 import { Logo } from "./Logo";
 
 export function LegalSection({ title, children }: { title: string; children: React.ReactNode }) {
@@ -15,6 +16,7 @@ export function LegalSection({ title, children }: { title: string; children: Rea
 }
 
 export function LegalShell({ title, children }: { title: string; children: React.ReactNode }) {
+  const signedIn = useAuthStore((s) => !!s.token);
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
       <header
@@ -30,8 +32,8 @@ export function LegalShell({ title, children }: { title: string; children: React
         <Link to="/" style={{ display: "flex" }}>
           <Logo size={28} wordmarkSize={17} />
         </Link>
-        <Link to="/login" className="btn btn-secondary">
-          Log in
+        <Link to={signedIn ? "/" : "/login"} className="btn btn-secondary">
+          {signedIn ? "Back to your jobs" : "Log in"}
         </Link>
       </header>
       <main style={{ maxWidth: 780, margin: "0 auto", padding: "16px 24px 96px" }}>

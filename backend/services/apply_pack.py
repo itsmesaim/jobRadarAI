@@ -52,6 +52,10 @@ from services.skill_prompts import humanizer_system_prompt
 from services.user_time import user_local_time
 
 MIN_APPLY_PACK_SCORE = 6
+NO_SCORE_CONFIRM = (
+    "LOW_SCORE_CONFIRM: No fit score, the post does not give enough information. "
+    "Confirm to build anyway, or paste the full description and score it first."
+)
 # Soft gate: below this score needs confirm_low_score=True (user warned in UI).
 # One structured call can sit on a slow/broken provider forever; fail loud instead.
 # DeepSeek flash regularly spends ~110s on a structured draft; 120s was too tight.
@@ -936,7 +940,7 @@ def format_apply_pack(
         f"ROLE:     {job.get('title', 'Unknown')}",
         f"COMPANY:  {job.get('company', 'Unknown')}",
         f"URL:      {job.get('url', 'N/A')}",
-        f"FIT:      {rating.get('score', 'N/A')}/10",
+        f"FIT:      {rating.get('score') or 'N/A'}/10",
         "",
         f"KEYWORD COVERAGE: {content.ats_alignment_pct}% of the job's key terms appear in your CV or letter below",
         "",
@@ -1002,7 +1006,9 @@ def build_one_shot_instructions(user: dict, job: dict, rating: dict) -> str:
         f"FIT SCORE is {score}/10, below 7, so lead Key Projects with the single most directly "
         "relevant Production-tier project rather than spreading emphasis evenly across several."
         if isinstance(score, (int, float)) and score < 7
-        else f"FIT SCORE is {score}/10." if score is not None else ""
+        else f"FIT SCORE is {score}/10."
+        if score is not None
+        else ""
     )
     return f"""
 ══════════════════════════════════════════════════════════════
@@ -1400,6 +1406,8 @@ async def generate_apply_pack_stream(
         )
 
     score = rating.get("score") or 0
+    if rating.get("insufficient_info") and not confirm_low_score:
+        raise ValueError(NO_SCORE_CONFIRM)
     if score < MIN_APPLY_PACK_SCORE and not confirm_low_score:
         raise ValueError(
             f"LOW_SCORE_CONFIRM: Fit is {score}/10 (below {MIN_APPLY_PACK_SCORE}). "
@@ -1449,7 +1457,7 @@ async def generate_apply_pack_stream(
 JOB:
 {job_identity}
 
-FIT SCORE: {rating.get("score")}/10
+FIT SCORE: {rating.get("score") or "N/A"}/10
 {rating_block}
 Use the TAILORING TIPS in RATING to prepare the private gaps_named notes and to choose which
 real strengths to put forward; the cover letter itself never mentions a gap.

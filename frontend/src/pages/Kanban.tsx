@@ -188,7 +188,7 @@ function DraggableKanbanCard({ job }: { job: Job }) {
           gap: "var(--space-2)",
         }}
       >
-        <ScoreBadge score={job.score} size="sm" />
+        <ScoreBadge score={job.score} size="sm" insufficient={job.insufficient_info} />
         {safeHttpUrl(job.url) && (
           <a
             href={safeHttpUrl(job.url)}
@@ -260,7 +260,7 @@ function MobileKanbanCard({
           flexWrap: "wrap",
         }}
       >
-        <ScoreBadge score={job.score} size="sm" />
+        <ScoreBadge score={job.score} size="sm" insufficient={job.insufficient_info} />
         <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
           <StatusSelect value={job.status} onChange={(status) => onStatusChange(job.id, status)} />
           {safeHttpUrl(job.url) && (
@@ -418,7 +418,11 @@ function DesktopKanbanBoard({
             >
               {activeJob.title}
             </p>
-            <ScoreBadge score={activeJob.score} size="sm" />
+            <ScoreBadge
+              score={activeJob.score}
+              size="sm"
+              insufficient={activeJob.insufficient_info}
+            />
           </div>
         ) : null}
       </DragOverlay>

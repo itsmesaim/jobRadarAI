@@ -74,7 +74,6 @@ describe("Notifications", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(h.userApi.updatePreferences).toHaveBeenCalledTimes(1));
     expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-      ...server,
       timezone: expect.stringMatching(/Kolkata|Calcutta/),
     });
   });

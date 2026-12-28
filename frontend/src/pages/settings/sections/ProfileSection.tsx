@@ -77,7 +77,7 @@ export function CvRow() {
   };
 
   const counts = cv?.structured
-    ? `${cv.structured.skills?.length ?? 0} skills, ${cv.structured.projects?.length ?? 0} projects, ${cv.structured.experience?.length ?? 0} roles`
+    ? `${skillCount(cv.structured.skills)}, ${cv.structured.projects?.length ?? 0} projects, ${cv.structured.experience?.length ?? 0} roles`
     : "";
   return (
     <>
@@ -185,6 +185,16 @@ function NotesEditor({ value, onChange }: { value: string; onChange: (v: string)
       )}
     </div>
   );
+}
+
+/** Skills are stored in groups. Count the skills, as the Account page does. */
+function skillCount(skills: unknown[] = []) {
+  const groups = skills.filter((s) => typeof s === "object" && s !== null) as {
+    items?: unknown[];
+  }[];
+  if (!groups.length) return `${skills.length} skills`;
+  const n = groups.reduce((sum, g) => sum + (g.items?.length ?? 0), 0);
+  return `${n + skills.length - groups.length} skills in ${groups.length} groups`;
 }
 
 const short = (s: string, n = 90) => (s.length > n ? `${s.slice(0, n).trimEnd()}...` : s);

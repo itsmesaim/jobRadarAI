@@ -174,7 +174,8 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
   const isHighScore = job.score !== null && job.score >= 8;
   const isGoodScore = job.score !== null && job.score >= 6 && job.score < 8;
   const isRating = !!job.rating_in_progress;
-  const isUnrated = job.score === null && !isRating;
+  const thin = !!job.insufficient_info && !isRating;
+  const isUnrated = job.score === null && !isRating && !thin;
 
   const borderColor = isHighScore
     ? "var(--success)"
@@ -227,7 +228,9 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
                 ? `Fit ${job.score} out of 10`
                 : isRating
                   ? "Scoring now"
-                  : "Not scored yet"
+                  : thin
+                    ? "Not enough information to score"
+                    : "Not scored yet"
             }
           >
             {job.score != null ? (
@@ -239,7 +242,9 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
                 <FitSegments job={job} />
               </>
             ) : (
-              <span className="dn-row-unscored">{isRating ? "Scoring..." : "New"}</span>
+              <span className="dn-row-unscored">
+                {isRating ? "Scoring..." : thin ? "No info" : "New"}
+              </span>
             )}
           </div>
           <div className="dn-row-body">
@@ -540,7 +545,7 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
               flexShrink: 0,
             }}
           >
-            <ScoreBadge score={job.score} size="md" loading={isRating} />
+            <ScoreBadge score={job.score} size="md" loading={isRating} insufficient={thin} />
             {safeHttpUrl(job.url) && (
               <a
                 href={safeHttpUrl(job.url)}

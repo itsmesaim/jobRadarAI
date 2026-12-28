@@ -185,18 +185,25 @@ async def set_strong(model):
         assert r.status_code == 200, r.text
 
 
-# ── 1. admin-assigned inactive model is used ───────────────────────────────
+# ── 1. the admin-assigned model is used ────────────────────────────────────
+
+
+async def switch_on(db):
+    """A switched-off model is never used, even assigned (tests/test_model_blocked.py)."""
+    await db.rating_models.update_many({"model": PRO}, {"$set": {"active": True}})
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("purpose", RUNNERS)
 async def test_c1_assigned_model_used(db, purpose):
+    await switch_on(db)
     user = await assign(db, await new_user(db))
     assert await run(purpose, user) == {PRO}
 
 
 @pytest.mark.anyio
 async def test_c1_assigned_model_kept_on_hard_chat_question(db):
+    await switch_on(db)
     user = await assign(db, await new_user(db))
     await set_strong(STD)
     assert await run("job_chat", user, "help me negotiate") == {PRO}
@@ -343,6 +350,7 @@ async def assert_billed(db, user, purpose, model):
 async def test_c4_billed_model(db, purpose, pick):
     user = await new_user(db)
     if pick == "assigned":
+        await switch_on(db)
         user = await assign(db, user)
     await run(purpose, user)
     await assert_billed(db, user, purpose, PRO if pick == "assigned" else STD)

@@ -143,6 +143,8 @@ async def _collect_feedback_entries(db, user_id: str) -> list[dict]:
         rating = (job.get("ratings") or {}).get(user_id, {})
         if not feedback.get("comment") and not feedback.get("stars"):
             continue
+        if rating.get("insufficient_info"):
+            continue  # no score to have been right or wrong about
         entries.append(
             {
                 # The title is the post's text: one short line. The verdict is left out, as

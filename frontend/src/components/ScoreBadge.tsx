@@ -2,11 +2,12 @@ interface Props {
   score: number | null;
   size?: "sm" | "md" | "lg";
   loading?: boolean;
+  insufficient?: boolean;
 }
 
 const TEXT_XS = 12; // floor - nothing in the app renders smaller than this
 
-export function ScoreBadge({ score, size = "sm", loading = false }: Props) {
+export function ScoreBadge({ score, size = "sm", loading = false, insufficient }: Props) {
   const dims = { sm: 12, md: 14, lg: 22 }[size];
   const suffixSize = Math.max(TEXT_XS, dims * 0.7);
   const padding = { sm: "3px 8px", md: "5px 11px", lg: "6px 14px" }[size];
@@ -48,7 +49,7 @@ export function ScoreBadge({ score, size = "sm", loading = false }: Props) {
           display: "inline-block",
         }}
       >
-        -
+        {insufficient ? "Not enough info" : "-"}
       </span>
     );
   }

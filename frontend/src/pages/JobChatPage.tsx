@@ -50,6 +50,7 @@ import { APP_NAME } from "../config";
 import { PREFERENCES_KEY } from "../utils/queryKeys";
 import { downloadMessage } from "../utils/downloadMessage";
 import { plural } from "../utils/plural";
+import { saveRowPrefs } from "./settings/savePrefs";
 
 type ChatAction =
   | "make_pack"
@@ -173,6 +174,9 @@ function formatChatText(text: string): ReactNode {
 
 function buildLocalRatingBrief(job: Job): string {
   const score = job.score;
+  if (job.insufficient_info) {
+    return `${job.verdict}\n\n**Next:** paste the full description, then tap Re-rate.`;
+  }
   if (score == null) {
     return (
       "This job is not rated yet.\n\n" +
@@ -875,8 +879,7 @@ export function JobChatPage() {
   });
 
   const prefsMutation = useMutation({
-    mutationFn: (patch: Partial<UserPreferences>) =>
-      userApi.updatePreferences({ ...(prefs || {}), ...patch } as UserPreferences),
+    mutationFn: (patch: Partial<UserPreferences>) => saveRowPrefs(patch),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
       toast.success("Model updated");
@@ -956,10 +959,13 @@ export function JobChatPage() {
   const runPack = async (confirmLow = false, regenerate = false) => {
     if (packBusy) return;
     const score = job?.score ?? 0;
+    const thin = !!job?.insufficient_info;
     if (score < 6 && !confirmLow) {
       const ok = await askConfirm({
-        title: `This job scores ${score}/10 for you`,
-        body: "That is a weak match. Make a tailored CV and cover letter anyway? It uses one of today's apply packs.",
+        title: thin ? "This job has no score" : `This job scores ${score}/10 for you`,
+        body: thin
+          ? "The post says too little to judge the fit. Make a tailored CV and cover letter anyway? It uses one of today's apply packs."
+          : "That is a weak match. Make a tailored CV and cover letter anyway? It uses one of today's apply packs.",
         yes: "Make it anyway",
       });
       if (!ok) return;
@@ -1178,6 +1184,7 @@ export function JobChatPage() {
         Rating model
         <select
           value={ratingValue}
+          disabled={!prefs}
           onChange={(e) => {
             const v = e.target.value;
             if (!v) {
@@ -1200,6 +1207,7 @@ export function JobChatPage() {
         Apply-pack model
         <select
           value={packValue}
+          disabled={!prefs}
           onChange={(e) => {
             const v = e.target.value;
             if (!v) {
@@ -1378,7 +1386,17 @@ export function JobChatPage() {
           </div>
         </>
       ) : (
-        <p className="job-fit-verdict">Not scored yet. Use Score again in Tools to score it.</p>
+        <p className="job-fit-verdict">
+          {job?.insufficient_info ? (
+            <>
+              <strong>Not enough info to score</strong>
+              <br />
+              {job.verdict}
+            </>
+          ) : (
+            "Not scored yet. Use Score again in Tools to score it."
+          )}
+        </p>
       )}
     </>
   );
@@ -1589,7 +1607,11 @@ export function JobChatPage() {
               >
                 <div className="job-chat-sibling-title">{j.title}</div>
                 <div className="job-chat-sibling-sub">
-                  {j.score != null ? `${j.score}/10` : "Not rated"}
+                  {j.score != null
+                    ? `${j.score}/10`
+                    : j.insufficient_info
+                      ? "Not enough info"
+                      : "Not rated"}
                   {j.company ? ` · ${j.company}` : ""}
                 </div>
               </button>

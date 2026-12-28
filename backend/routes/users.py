@@ -95,13 +95,13 @@ class UserPreferences(BaseModel):
     # Capped: both go into every rating prompt.
     about_me: str = ""  # user's notes, CV parse never writes it
     about_me_from_cv: str = ""  # CV summary, set on upload
-    showcase_projects: list[str] = (
-        []
-    )  # flagship work to lead tailored CVs, any user's list
+    showcase_projects: list[
+        str
+    ] = []  # flagship work to lead tailored CVs, any user's list
     email_reminders_enabled: bool = True  # daily high-score apply nudges via SMTP
-    reminder_hours: list[int] = (
-        []
-    )  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
+    reminder_hours: list[
+        int
+    ] = []  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
     timezone: str = ""  # IANA tz; empty = UTC until they pick one in Settings
     # "" = app default. Otherwise must match an active entry in the
     # admin-managed AI model catalog (services/ai_models.py), validated in
@@ -193,6 +193,15 @@ async def update_preferences(
     enforce_rate_limit(request, "prefs_save", ident=str(user["_id"]))
     db = get_database()
     prefs = payload.model_dump()
+    # Only what was sent is saved. A field left out is not "empty it": two saves at once,
+    # or a page that has not loaded the rest, must not clear the other lists.
+    given = set(payload.model_fields_set)
+    for purpose in ("rating", "apply_pack", "cv_parsing"):
+        if f"{purpose}_provider" in given:
+            given.add(f"{purpose}_model")
+    for key, field in UserPreferences.model_fields.items():
+        if key not in given and field.default is not None and user.get(key) is not None:
+            prefs[key] = user[key]
     # Text saved before the cap may be sent back unchanged, never made longer.
     for field in ("about_me", "about_me_from_cv"):
         if len(prefs[field]) > 5000 and prefs[field] != user.get(field):
@@ -321,7 +330,13 @@ async def update_preferences(
         if any(prefs[k] != (user.get(k) or "") for k in pair):
             updates[ASSIGNED_FIELD[purpose]] = False  # now the user's own pick
 
-    await db.users.update_one({"_id": ObjectId(user["_id"])}, {"$set": updates})
+    updates = {
+        k: v
+        for k, v in updates.items()
+        if k in given or k not in UserPreferences.model_fields
+    }
+    if updates:
+        await db.users.update_one({"_id": ObjectId(user["_id"])}, {"$set": updates})
     return {"message": "Preferences updated.", "preferences": prefs}
 
 
@@ -492,11 +507,7 @@ async def get_available_ai_models(
         m["data_note"] = notes.get(m["provider"], "")
 
     op = {"apply_pack": "pack", "rating": "rating"}.get(purpose)
-    for (
-        m
-    ) in (
-        models
-    ):  # what one use costs on this model, from its real price (no price is shown, only credits)
+    for m in models:  # what one use costs on this model, from its real price (no price is shown, only credits)
         est = (
             await ai_credits.estimate_credits(op, m["provider"], m["model"])
             if op
@@ -504,9 +515,7 @@ async def get_available_ai_models(
         )
         m["est_credits"] = est["credits"] if est else None
     chosen = None
-    if (
-        op
-    ):  # what this user's next call would really use, so the page can say "about N credits" first
+    if op:  # what this user's next call would really use, so the page can say "about N credits" first
         from services.ai_models import chosen_model
 
         p, mdl = await chosen_model(user, purpose)

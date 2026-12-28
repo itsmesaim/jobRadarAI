@@ -27,6 +27,7 @@ export interface Job {
   posted_at_actual?: string; // true posting date from source, if it gave one
   rated_at?: string; // when this job was last rated for the current user
   rating_in_progress?: boolean; // a background worker is rating this job right now
+  insufficient_info?: boolean; // judged: the post says too little for a score (score is null)
   rated_by_model?: string | null; // "<provider>:<model>", or an "auto" label for the no-LLM cheap path
   source:
     | "tavily"

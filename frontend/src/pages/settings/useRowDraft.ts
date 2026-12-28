@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import type { Flush } from "./pending";
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -16,38 +17,56 @@ export function useRowDraft<T extends object>(source: T, save: (draft: T) => Pro
   const [draft, setDraft] = useState<T | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [hasPending, setHasPending] = useState(false);
+  // The draft as of now: a flush changes it and Save must send that, not the last render's.
+  const latest = useRef<T | null>(null);
+  const pending = useRef(new Map<string, Flush>());
 
+  const set = useCallback((next: T | null) => {
+    latest.current = next;
+    setDraft(next);
+  }, []);
+  const register = useCallback((id: string, flush: Flush | null) => {
+    if (flush) pending.current.set(id, flush);
+    else pending.current.delete(id);
+    setHasPending(pending.current.size > 0);
+  }, []);
   const open = useCallback(() => {
     setError("");
-    setDraft(JSON.parse(JSON.stringify(source)) as T);
-  }, [source]);
+    set(JSON.parse(JSON.stringify(source)) as T);
+  }, [source, set]);
   const cancel = useCallback(() => {
     setError("");
-    setDraft(null);
-  }, []);
+    set(null);
+  }, [set]);
   const update = useCallback(
-    (patch: Partial<T>) => setDraft((d) => (d ? { ...d, ...patch } : d)),
-    [],
+    (patch: Partial<T>) => {
+      if (latest.current) set({ ...latest.current, ...patch });
+    },
+    [set],
   );
   const submit = useCallback(async () => {
-    if (!draft || saving) return;
+    if (!latest.current || saving) return;
     setSaving(true);
     setError("");
     try {
-      await save(draft);
-      setDraft(null);
+      for (const flush of [...pending.current.values()]) if (!(await flush())) return;
+      if (!latest.current) return; // cancelled while waiting
+      await save(latest.current);
+      set(null);
     } catch (e) {
       setError(errorText(e));
     } finally {
       setSaving(false);
     }
-  }, [draft, saving, save]);
+  }, [saving, save, set]);
 
   return {
     editing: draft !== null,
     draft,
     /** Edited and different from what is saved. */
-    changed: draft !== null && !same(draft, source),
+    changed: draft !== null && (hasPending || !same(draft, source)),
+    register,
     saving,
     error,
     open,

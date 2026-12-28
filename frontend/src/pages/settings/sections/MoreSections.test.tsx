@@ -95,6 +95,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Profile", () => {
+  it("counts the skills, not the groups they are in, as the Account page does", async () => {
+    h.cvApi.get.mockResolvedValue({
+      filename: "cv.pdf",
+      structured: {
+        skills: [
+          { category: "Languages", items: ["Python", "TypeScript", "SQL"] },
+          { category: "Tools", items: ["Docker", "Git"] },
+        ],
+        projects: [],
+        experience: [],
+      },
+    });
+    mount(<ProfileSection />);
+    expect(await screen.findByText(/5 skills in 2 groups, 0 projects/)).toBeTruthy();
+  });
+
   it("checks a CV file before upload", () => {
     expect(uploadProblem({ name: "cv.pdf", size: 1000 })).toBeNull();
     expect(uploadProblem({ name: "cv.exe", size: 1000 })).toMatch(/Only PDF/);
@@ -111,8 +127,9 @@ describe("Profile", () => {
     save();
     await waitFor(() => expect(h.userApi.updatePreferences).toHaveBeenCalledTimes(1));
     expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-      ...server,
       link_linkedin: "linkedin.com/in/me",
+      link_github: "github.com/me",
+      link_website: server.link_website,
     });
   });
 
@@ -130,7 +147,6 @@ describe("Profile", () => {
     save();
     await waitFor(() =>
       expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-        ...server,
         about_me: "Tidy notes",
       }),
     );
@@ -161,8 +177,8 @@ describe("Job search", () => {
     save();
     await waitFor(() =>
       expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-        ...server,
         primary_role: "Data Engineer",
+        secondary_roles: ["Developer"],
       }),
     );
   });
@@ -192,6 +208,21 @@ describe("CV and documents", () => {
     expect(toggleFlagship(full, "extra")).toEqual(full);
   });
 
+  it("flagship text typed but not added is saved too", async () => {
+    mount(<DocumentsSection />);
+    await screen.findByText("Flagship work");
+    edit("Flagship work");
+    fireEvent.change(await screen.findByPlaceholderText(/Not on the list/), {
+      target: { value: "Side project" },
+    });
+    save();
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
+        showcase_projects: ["Alpha", "Side project"],
+      }),
+    );
+  });
+
   it("flagship save sends the picked order only", async () => {
     mount(<DocumentsSection />);
     await screen.findByText("Flagship work");
@@ -200,7 +231,6 @@ describe("CV and documents", () => {
     save();
     await waitFor(() =>
       expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-        ...server,
         showcase_projects: ["Alpha", "Beta"],
       }),
     );
@@ -248,7 +278,6 @@ describe("AI and credits", () => {
     save();
     await waitFor(() =>
       expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-        ...server,
         rating_provider: "openai",
         rating_model: "nano",
       }),

@@ -5,6 +5,7 @@ import { cvApi } from "../../../api/index";
 import type { UserPreferences } from "../../../types";
 import { CV_SECTION_KEYS, CV_TEMPLATE_PRESETS } from "../constants";
 import { EditableRow } from "../EditableRow";
+import { usePending } from "../pending";
 import { LatexTemplateSection } from "../LatexTemplatePanel";
 import { TemplatePicker } from "../TemplatePicker";
 import { TagInput, ShowcaseRow } from "../widgets";
@@ -38,6 +39,14 @@ function FlagshipEditor({
   onChange: (next: string[]) => void;
 }) {
   const [typed, setTyped] = useState("");
+  const full = value.length >= MAX_FLAGSHIP && !!typed.trim() && !value.includes(typed.trim());
+  const addTyped = () => {
+    if (full) return false;
+    onChange(value.includes(typed.trim()) ? value : toggleFlagship(value, typed));
+    setTyped("");
+    return true;
+  };
+  usePending(!!typed.trim(), async () => addTyped());
   const projects = (cv?.structured?.projects || []).filter((p) => (p.name || "").trim());
   const jobs = (cv?.structured?.experience || [])
     .map((e) => ({
@@ -127,13 +136,11 @@ function FlagshipEditor({
           </ol>
         </div>
       )}
+      {full && <p className="s2-error">Up to {MAX_FLAGSHIP}. Remove one first.</p>}
       <TagInput
         value={typed}
         onChange={setTyped}
-        onAdd={() => {
-          onChange(value.includes(typed.trim()) ? value : toggleFlagship(value, typed));
-          setTyped("");
-        }}
+        onAdd={() => void addTyped()}
         placeholder="Not on the list? Type it and press Enter"
       />
     </div>

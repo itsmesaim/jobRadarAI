@@ -98,7 +98,6 @@ describe("first-time wizard", () => {
     next();
     await waitFor(() =>
       expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-        ...s,
         primary_role: "Data Engineer",
         experience_level: "senior",
       }),

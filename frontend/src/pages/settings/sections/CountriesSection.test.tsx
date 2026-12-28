@@ -112,7 +112,6 @@ describe("country rows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(h.userApi.updatePreferences).toHaveBeenCalledTimes(1));
     expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-      ...newer,
       markets: [
         card("Ireland", { sponsorship: "not_needed", visa_type: "Stamp 4" }),
         card("Germany", { sponsorship: "needed" }),
@@ -155,7 +154,6 @@ describe("country rows", () => {
     fireEvent.click(screen.getByRole("button", { name: /Remove Germany/ }));
     await waitFor(() =>
       expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
-        ...s,
         markets: [card("Ireland", { sponsorship: "needed" })],
       }),
     );

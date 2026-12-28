@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useReportDirty } from "./LeaveGuard";
+import { PendingContext } from "./pending";
 import { useRowDraft } from "./useRowDraft";
 
 /** One setting: its saved value, an Edit button, and when editing its own Save and Cancel.
@@ -60,7 +61,9 @@ export function EditableRow<T extends object>({
             void row.submit();
           }}
         >
-          {children({ draft: row.draft, update: row.update })}
+          <PendingContext.Provider value={row.register}>
+            {children({ draft: row.draft, update: row.update })}
+          </PendingContext.Provider>
           {(problem || row.error) && (
             <p role="alert" className="s2-error">
               {problem || row.error}

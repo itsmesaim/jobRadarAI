@@ -52,13 +52,13 @@ async def get_config() -> dict:
 
 
 async def usable_config() -> dict:
-    """get_config without strong models the catalog has switched off."""
-    from services.ai_models import is_inactive
+    """get_config without strong models that are switched off or deleted."""
+    from services.ai_models import is_blocked
 
     cfg = await get_config()
     try:
         cfg["strong"] = {
-            p: m for p, m in cfg["strong"].items() if not await is_inactive(p, m)
+            p: m for p, m in cfg["strong"].items() if not await is_blocked(p, m)
         }
     except Exception:  # catalog unreadable: do not escalate
         cfg["strong"] = {}

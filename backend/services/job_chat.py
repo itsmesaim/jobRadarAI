@@ -376,6 +376,11 @@ def local_match_reply(message: str) -> dict | None:
 def build_rating_brief(job: dict, rating: dict) -> str:
     """Deterministic open brief - no LLM. Shown when the user opens chat."""
     score = rating.get("score")
+    if rating.get("insufficient_info"):
+        return (
+            f"{rating.get('verdict') or 'Not enough information to judge.'}\n\n"
+            "**Next:** paste the full description, then tap Re-rate."
+        )
     if score is None:
         return (
             "This job is not rated yet.\n\n"
