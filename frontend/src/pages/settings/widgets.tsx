@@ -28,6 +28,7 @@ export function Tag({
     >
       {label}
       <button
+        type="button"
         onClick={onRemove}
         style={{
           background: "none",
@@ -62,9 +63,13 @@ export function TagInput({
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && onAdd()}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault(); // inside a row's form, Enter would also save the row
+          onAdd();
+        }}
       />
-      <button onClick={onAdd} className="btn btn-secondary" style={{ flexShrink: 0 }}>
+      <button type="button" onClick={onAdd} className="btn btn-secondary" style={{ flexShrink: 0 }}>
         <Plus size={13} />
       </button>
     </div>
