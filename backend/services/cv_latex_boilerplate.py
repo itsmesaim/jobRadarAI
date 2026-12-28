@@ -171,7 +171,22 @@ _EMPTY_ITEM_RE = re.compile(r"^[ \t]*\\item[ \t]*$\n?", re.M)
 
 
 def _strip_empty_items(tex: str) -> str:
-    return _EMPTY_ITEM_RE.sub("", tex)
+    return _EMPTY_LIST_RE.sub("", _EMPTY_ITEM_RE.sub("", tex))
+
+
+# LaTeX rejects a list with nothing in it ("perhaps a missing \\item").
+_EMPTY_LIST_RE = re.compile(r"\\begin\{itemize\}\s*\\end\{itemize\}\n?")
+
+
+def _fill(tex: str, replacements: dict[str, str]) -> str:
+    """Put the values in. An empty header value takes its line break with it: "\\\\" on an
+    empty line stops the compile with "There's no line here to end"."""
+    for key in ("{{{CONTACT_LINE}}}", "{{{LINKS_LINE}}}"):
+        if key in replacements and not replacements[key]:
+            tex = re.sub(re.escape(key) + r"[ \t]*\\\\(\[[^\]]*\])?[ \t]*\n?", "", tex)
+    for key, val in replacements.items():
+        tex = tex.replace(key, val)
+    return tex
 
 
 # A heading followed only by blank lines or % comments before the next
@@ -183,6 +198,20 @@ _EMPTY_SECTION_RE = re.compile(
 
 def _drop_empty_sections(tex: str) -> str:
     return _EMPTY_SECTION_RE.sub("", tex)
+
+
+def custom_template_error(user: dict) -> str | None:
+    """Why the saved custom template is not being used, or None."""
+    custom = (user.get("cv_latex_template") or "").strip()
+    if not custom:
+        return None
+    from services.latex_template_safe import sanitize_and_validate_latex
+
+    try:
+        sanitize_and_validate_latex(custom)
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def _boilerplate_for_user(user: dict) -> str:
@@ -629,9 +658,7 @@ def personalize_boilerplate(
         "{{{PROJECTS_PLACEHOLDER}}}": projects,
         "{{{EDUCATION_PLACEHOLDER}}}": education,
     }
-    for key, val in replacements.items():
-        tex = tex.replace(key, val)
-    return _drop_empty_sections(_strip_empty_items(tex))
+    return _drop_empty_sections(_strip_empty_items(_fill(tex, replacements)))
 
 
 COVER_LETTER_LATEX_BOILERPLATE = r"""\documentclass[11pt, a4paper]{article}
@@ -741,9 +768,7 @@ def assemble_cover_letter_tex(user: dict, job: dict, parsed) -> str:
         ),
         "{{{BODY_PLACEHOLDER}}}": _latex_escape(body),
     }
-    for key, val in replacements.items():
-        tex = tex.replace(key, val)
-    return tex
+    return _fill(tex, replacements)
 
 
 def compile_apply_pack_cover_letter_pdf(user: dict, job: dict, parsed) -> bytes:
@@ -924,6 +949,8 @@ def compile_apply_pack_cv_pdf(
     pdf_warns = check_pdf_bytes(pdf_bytes, page_count=page_count, expect=expect)
     latex_warns = find_bare_pipes(tex) + find_source_issues(tex)
     warns = pdf_warns + latex_warns
+    if custom_template_error(user):
+        warns.insert(0, "custom_template_skipped")
     if warns:
         print(f"[apply_pack] pdf/latex checks: {warns}", flush=True)
     return pdf_bytes, page_count > 1, dropped, warns

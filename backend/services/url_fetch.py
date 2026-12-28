@@ -212,6 +212,29 @@ async def get_with_safe_redirects(
     )
 
 
+async def get_page(
+    client: httpx.AsyncClient, url: str, max_bytes: int, **kwargs
+) -> tuple[int, str]:
+    """(status, page text) through the safe redirects, reading at most max_bytes."""
+    resp = await get_with_safe_redirects(client, url, stream=True, **kwargs)
+    try:
+        content = bytearray()
+        if resp.status_code == 200:
+            async for chunk in resp.aiter_bytes():
+                content += chunk
+                if len(content) >= max_bytes:
+                    break  # closing drops the rest unread
+    finally:
+        await resp.aclose()
+    data = bytes(content[:max_bytes])
+    try:
+        return resp.status_code, data.decode(
+            resp.charset_encoding or "utf-8", errors="replace"
+        )
+    except LookupError:
+        return resp.status_code, data.decode("utf-8", errors="replace")
+
+
 async def fetch_job_page_text(url: str) -> dict[str, str]:
     async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
         try:

@@ -15,6 +15,7 @@ import re
 
 import fitz  # PyMuPDF
 from docx import Document as DocxDocument
+from docx.oxml.ns import qn
 from odf import teletype
 from odf.opendocument import load as load_odf
 from odf.text import A as OdfLink
@@ -102,10 +103,112 @@ def _with_links(raw: str, urls) -> str:
     return raw + ("\n\n" + "\n".join(notes) if notes else "")
 
 
+def _rgb(value: str | None) -> tuple[int, int, int] | None:
+    if not value or len(value) != 6:
+        return None
+    try:
+        return tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return None
+
+
+def _on(element) -> bool:
+    return element.get(qn("w:val")) not in ("0", "false", "off")
+
+
+def _drop_hidden_runs(doc) -> None:
+    """Remove the runs of a Word file that a person cannot see: marked hidden, under 3pt,
+    or the colour of what is behind them. As in PDFs, light text on a dark fill stays."""
+    styles = doc.styles.element
+    by_id = {s.get(qn("w:styleId")): s for s in styles.findall(qn("w:style"))}
+    defaults = styles.find(f"{qn('w:docDefaults')}/{qn('w:rPrDefault')}/{qn('w:rPr')}")
+    default_paragraph = next(
+        (
+            s
+            for s in by_id.values()
+            if s.get(qn("w:type")) == "paragraph" and s.get(qn("w:default")) == "1"
+        ),
+        None,
+    )
+    background = doc.element.find(qn("w:background"))
+    page = _rgb(None if background is None else background.get(qn("w:color")))
+
+    def chain(style_id):
+        seen = set()
+        while style_id in by_id and style_id not in seen:
+            seen.add(style_id)
+            yield by_id[style_id]
+            based = by_id[style_id].find(qn("w:basedOn"))
+            style_id = None if based is None else based.get(qn("w:val"))
+
+    def style_of(element, props: str, ref: str):
+        found = element.find(f"{qn(props)}/{qn(ref)}")
+        return None if found is None else found.get(qn("w:val"))
+
+    def hidden(run, paragraph) -> bool:
+        para_style = style_of(paragraph, "w:pPr", "w:pStyle")
+        if para_style is None and default_paragraph is not None:
+            para_style = default_paragraph.get(qn("w:styleId"))
+        # Nearest first: the run itself, its style, the paragraph's style, the defaults.
+        layers = [run.find(qn("w:rPr"))]
+        for style_id in (style_of(run, "w:rPr", "w:rStyle"), para_style):
+            layers += [s.find(qn("w:rPr")) for s in chain(style_id)]
+        layers.append(defaults)
+
+        def prop(name):
+            for layer in layers:
+                if layer is not None and (found := layer.find(qn(name))) is not None:
+                    return found
+            return None
+
+        for name in ("w:vanish", "w:webHidden"):
+            if (flag := prop(name)) is not None and _on(flag):
+                return True
+        size = prop("w:sz")
+        if size is not None:
+            half_points = size.get(qn("w:val")) or ""
+            if half_points.isdigit() and int(half_points) < _MIN_FONT_PT * 2:
+                return True
+        color = prop("w:color")
+        ink = _rgb(None if color is None else color.get(qn("w:val")))
+        if ink is None:
+            return False
+
+        # What is behind: highlight, then shading of the run, paragraph, cell or page.
+        mark = prop("w:highlight")
+        if mark is not None and mark.get(qn("w:val")) not in ("none", "white"):
+            return False
+        shades = [prop("w:shd"), paragraph.find(f"{qn('w:pPr')}/{qn('w:shd')}")]
+        for parent in paragraph.iterancestors():
+            if parent.tag == qn("w:tc"):
+                shades.append(parent.find(f"{qn('w:tcPr')}/{qn('w:shd')}"))
+            if parent.tag == qn("w:tbl"):
+                # A table style can fill cells in ways not worked out here: keep the text.
+                if style_of(parent, "w:tblPr", "w:tblStyle") not in (None, "TableGrid"):
+                    return False
+                shades.append(parent.find(f"{qn('w:tblPr')}/{qn('w:shd')}"))
+        behind = page or (255, 255, 255)
+        for shade in shades:
+            if shade is None:
+                continue
+            if shade.get(qn("w:themeFill")):
+                return False
+            if fill := _rgb(shade.get(qn("w:fill"))):
+                behind = fill
+                break
+        return max(abs(a - b) for a, b in zip(ink, behind)) < _MIN_CONTRAST
+
+    for paragraph in list(doc.element.body.iter(qn("w:p"))):
+        for run in list(paragraph.iter(qn("w:r"))):
+            if hidden(run, paragraph):
+                run.getparent().remove(run)
+
+
 def extract_text_from_docx(file_bytes: bytes) -> str:
     import io
 
     doc = DocxDocument(io.BytesIO(file_bytes))
+    _drop_hidden_runs(doc)
     paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
     for table in doc.tables:
         for row in table.rows:

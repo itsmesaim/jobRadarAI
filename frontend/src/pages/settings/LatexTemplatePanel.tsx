@@ -104,6 +104,11 @@ export function LatexTemplateSection() {
           }}
         >
           <strong>{data.name || "custom.tex"}</strong>
+          {data.error && (
+            <p role="alert" style={{ color: "var(--danger)", margin: "6px 0 0" }}>
+              Not in use, your CV is built with a built-in template. {data.error}
+            </p>
+          )}
           <pre
             style={{
               margin: "8px 0 0",

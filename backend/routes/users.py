@@ -43,7 +43,13 @@ from services.calibration import (
     MIN_FEEDBACK_FOR_CALIBRATION,
     regenerate_calibration_notes,
 )
-from services.cv_latex_boilerplate import LINK_KEYS, clean_link, cv_links, links_of
+from services.cv_latex_boilerplate import (
+    LINK_KEYS,
+    clean_link,
+    custom_template_error,
+    cv_links,
+    links_of,
+)
 from services.countries import canonical_country
 from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_of
 from services.text_cleanup import clean_candidate_text
@@ -517,6 +523,9 @@ async def get_available_ai_models(
 async def get_cv_latex_template(user=Depends(get_current_user)):
     return {
         "has_custom": bool((user.get("cv_latex_template") or "").strip()),
+        # Why it is not being used, if a check added since it was saved refuses it.
+        # Why it is not being used, if a check added since it was saved refuses it.
+        "error": custom_template_error(user),
         "name": user.get("cv_latex_template_name") or "",
         "updated_at": user.get("cv_latex_template_updated_at"),
         # Do not echo full tex in list views; client fetches sample separately.

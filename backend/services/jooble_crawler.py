@@ -347,11 +347,14 @@ async def _fetch_full_text(client: httpx.AsyncClient, url: str) -> str:
         }
         # Listing URLs are third-party: validate every redirect hop (SSRF), the
         # page text gets stored and shown to the user.
-        from services.url_fetch import get_with_safe_redirects
+        from services.url_fetch import get_page
 
-        r = await get_with_safe_redirects(client, url, headers=headers, timeout=10)
-        if r.status_code == 200:
-            return _clean_html(r.text[:20000])[:8000]
+        # 4 bytes a character at most: the 20000 characters used below all arrive.
+        status, html = await get_page(
+            client, url, 80_000, headers=headers, timeout=10
+        )
+        if status == 200:
+            return _clean_html(html[:20000])[:8000]
     except Exception:
         pass
     return ""

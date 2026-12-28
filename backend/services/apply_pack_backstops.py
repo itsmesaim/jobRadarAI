@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ _REQUIRED_COVER_FIELDS = (
 # Short ASCII codes for X-Apply-Pack-Warnings (frontend maps to copy).
 PDF_WARN_CODES = frozenset(
     {
+        "custom_template_skipped",
         "pdf_missing",
         "page_overflow",
         "pdftotext_failed",
@@ -565,6 +567,8 @@ def check_pdf_bytes(
         codes.append("page_overflow")
     if not shutil.which("pdftotext"):
         return codes
+    # The poppler tools read a file built from user text: they get no secrets from .env.
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "cv.pdf"
         path.write_bytes(pdf)
@@ -576,6 +580,7 @@ def check_pdf_bytes(
                 capture_output=True,
                 text=True,
                 timeout=20,
+                env=env,
             )
             return out.stdout or ""
 
@@ -601,6 +606,7 @@ def check_pdf_bytes(
                     capture_output=True,
                     text=True,
                     timeout=20,
+                    env=env,
                 ).stdout
                 if re.search(r"\bType 3\b", fonts):
                     codes.append("type3_font")

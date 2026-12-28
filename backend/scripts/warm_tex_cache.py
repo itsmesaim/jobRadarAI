@@ -38,7 +38,12 @@ def main() -> int:
         print(f"tectonic binary not found at {bin_path}")
         return 2
     cache.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "TECTONIC_CACHE_DIR": str(cache)}
+    # Only what a download needs, never the secrets in .env.
+    keep = ("PATH", "HOME", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR")
+    keep += ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
+    keep += ("http_proxy", "https_proxy", "no_proxy")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env["TECTONIC_CACHE_DIR"] = str(cache)
     before = _dir_size(cache)
     failed = False
     for name, tex in warm_documents():

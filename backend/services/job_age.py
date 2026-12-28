@@ -313,16 +313,18 @@ async def check_listing(url: str, *, client=None) -> str:
     import httpx
     from fastapi import HTTPException
 
-    from services.url_fetch import get_with_safe_redirects
+    from services.url_fetch import get_page
 
     if not (url or "").strip():
         return "unknown"
     own = client is None
     client = client or httpx.AsyncClient(timeout=10.0)
     try:
-        resp = await get_with_safe_redirects(
+        # 4 bytes a character at most: the 200k characters checked below all arrive.
+        status, html = await get_page(
             client,
             url,
+            800_000,
             headers={
                 "User-Agent": f"{settings.app_name.replace(' ', '')}/1.0 (+listing-check)"
             },
@@ -332,11 +334,11 @@ async def check_listing(url: str, *, client=None) -> str:
     finally:
         if own:
             await client.aclose()
-    if resp.status_code in (404, 410):
+    if status in (404, 410):
         return "closed"
-    if resp.status_code != 200:
+    if status != 200:
         return "unknown"
-    page = _visible_text(resp.text[:200_000]).lower()
+    page = _visible_text(html[:200_000]).lower()
     return "closed" if any(m in page for m in DEAD_LISTING_MARKERS) else "open"
 
 

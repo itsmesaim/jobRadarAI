@@ -259,6 +259,18 @@
     "answer": "Fill in **Changing stack or field** in Settings: what you do now and what you are moving to. It is treated as your goal, never as experience you have, so nothing is invented on your CV.\n\nAlso set **Primary role** to the job you want, because search uses it.\n\n**Next:** save, then Search jobs."
   },
   {
+    "id": "rating-feedback",
+    "question": "Can I see or delete my rating feedback and the rules learned from it?",
+    "aliases": [
+      "delete feedback",
+      "delete rating rules",
+      "rating calibration",
+      "what did you learn about me",
+      "why are my scores like this"
+    ],
+    "answer": "Yes. Open Settings, AI and credits, **Advanced**, then **Rating calibration**.\n- **Feedback** lists what you said about each job. You can delete any entry\n- **Rules** are what was learned from it, used on every rating. Delete one or all\n\nA deleted rule is not learned again, though a very differently worded version of it could still appear. Rules need feedback on at least 3 jobs. Scores you already have do not change until you score the job again."
+  },
+  {
     "id": "cv-links",
     "question": "How do I change the LinkedIn or GitHub link on my CV?",
     "aliases": [

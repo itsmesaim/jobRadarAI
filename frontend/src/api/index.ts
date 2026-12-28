@@ -98,6 +98,8 @@ async function downloadFile(
   const overflow = res.headers.get("X-Apply-Pack-Overflow") === "true";
   const warnRaw = res.headers.get("X-Apply-Pack-Warnings") || "";
   const PDF_WARN_LABELS: Record<string, string> = {
+    custom_template_skipped:
+      "Your own .tex template was not used (it has a command we block). See Settings.",
     pdf_missing: "PDF missing",
     page_overflow: "CV ran over 1 page",
     pdftotext_failed: "Could not extract PDF text",
@@ -531,6 +533,7 @@ export const userApi = {
     const res = await api.get("/users/cv-latex-template");
     return res.data as {
       has_custom: boolean;
+      error?: string | null;
       name: string;
       updated_at?: string | null;
       preview: string;
