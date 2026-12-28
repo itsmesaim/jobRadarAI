@@ -43,7 +43,7 @@ from services import ai_events, work_rights
 from services.ai_models import ModelBusyError, ModelUnavailableError, env_llm, pick_llm
 from services.cv_latex_boilerplate import format_boilerplate_section
 from services.cv_parser import flatten_skills
-from services.prompt_safety import fence
+from services.prompt_safety import fence, preferences
 from services.limits import (
     _get_fresh_user,
     check_ai_token_quota,
@@ -676,10 +676,58 @@ def _build_calibration_notes_block(user: dict) -> str:
     if not notes:
         return ""
     return (
-        "Standing rules from this candidate's past feedback on your ratings "
-        "(apply these to every rating, they're recurring corrections, not "
-        "one-off comments):\n"
-        f"{notes}"
+        "Recurring corrections this candidate has made to past ratings. Take them into "
+        "account in every rating:\n" + preferences("STANDING PREFERENCES", notes)
+    )
+
+
+def feedback_stance(feedback: dict) -> str:
+    """What the candidate's feedback says about that job's score: "" (no feedback),
+    "agreed", "high", "low", or "disputed" (unhappy, direction unknown). The score panel
+    starts its comment with a fixed sentence; it is read before the comment is tidied."""
+    comment = (feedback.get("comment") or "").strip()
+    stars = feedback.get("stars")
+    stance = feedback.get("stance") or stance_of_comment(comment)
+    if stance:
+        return stance
+    if stars:
+        return "agreed" if stars >= 4 else "disputed"
+    return "disputed" if comment else ""
+
+
+def stance_of_comment(comment: str) -> str:
+    start = (comment or "").strip().lower()
+    for opening, stance in (
+        ("score looks right", "agreed"),
+        ("score is too high", "high"),
+        ("score is too low", "low"),
+    ):
+        if start.startswith(opening):
+            return stance
+    return ""
+
+
+_CORRECTION = {
+    "high": "the candidate says the earlier score was TOO HIGH",
+    "low": "the candidate says the earlier score was TOO LOW",
+    "disputed": "the candidate disputed the earlier score",
+}
+
+
+def _build_own_feedback_block(job: dict, user_id: str) -> str:
+    """The candidate's feedback on this very job, for when it is rated again."""
+    feedback = (job.get("rating_feedback") or {}).get(user_id) or {}
+    stance = feedback_stance(feedback)
+    if not stance:
+        return ""
+    said = _CORRECTION.get(stance, "the candidate said the earlier score looked right")
+    comment = (feedback.get("comment") or "").strip()
+    if comment:
+        said += f"\nTheir words: {comment}"
+    return (
+        "The candidate reviewed your earlier rating of this same job. Check their point "
+        "against the CV and the job description, and take it into account:\n"
+        + preferences("FEEDBACK ON THIS JOB", said)
     )
 
 
@@ -864,6 +912,10 @@ Education: {json.dumps(structured.get("education", []))}
 
     if calibration_block:
         sections += ["", calibration_block]
+
+    own_feedback_block = _build_own_feedback_block(job, user_id)
+    if own_feedback_block:
+        sections += ["", own_feedback_block]
 
     sections += ["", "CANDIDATE STATED CONSTRAINTS:", constraints_block]
 
@@ -1053,6 +1105,8 @@ PROVIDER_CONCURRENCY_CAP = {"mistral": 1}
 EMBEDDING_SIMILARITY_CUTOFF = 0.18
 # A past job counts as similar for calibration only at or above this cosine (job to job).
 SIMILAR_JOBS_MIN_COSINE = 0.30
+# rated_by_model of _fast_low_score_rating: no model looked at the job.
+_PREFILTER_MODEL = re.compile(r"^auto \(no LLM")
 
 # Max jobs to pull in one rate-all run. Set high to process hundreds in one background task.
 RATE_ALL_MAX_JOBS = 2000
@@ -1309,6 +1363,10 @@ async def _retrieve_similar_rated_jobs(
                     "crawled_by": user_id,
                     f"{rating_path}.score": {"$gt": 0},
                     f"{rating_path}.structural_mismatch": {"$ne": True},
+                    # A pre-filter score is a similarity guess, not a rating; a hidden job
+                    # is one the candidate does not want to be compared with.
+                    f"{rating_path}.rated_by_model": {"$not": _PREFILTER_MODEL},
+                    f"hidden_{user_id}": {"$ne": True},
                     "jd_embedding": {"$exists": True, "$ne": []},
                     "_id": {"$ne": ObjectId(current_job["_id"])},
                 },
@@ -1344,6 +1402,11 @@ async def _retrieve_similar_rated_jobs(
             ):
                 continue
             user_feedback = (c.get("rating_feedback") or {}).get(user_id, {})
+            stance = feedback_stance(user_feedback)
+            # Disputed with nothing to say which way or why: there is no correction to
+            # show, and the score must not be shown as if it were right.
+            if stance == "disputed" and not user_feedback.get("comment"):
+                continue
             title = c.get("title", "Untitled")
             texts.append(title)
             vecs.append(c["jd_embedding"])
@@ -1354,6 +1417,7 @@ async def _retrieve_similar_rated_jobs(
                     "verdict": rating.get("verdict", ""),
                     "feedback": user_feedback.get("comment", ""),
                     "stars": user_feedback.get("stars"),
+                    "stance": stance,
                     "sim": _cosine_similarity(current_job_embedding, c["jd_embedding"]),
                 }
             )
@@ -1385,15 +1449,25 @@ async def _retrieve_similar_rated_jobs(
 def _build_similar_jobs_block(similar: list[dict]) -> str:
     if not similar:
         return ""
-    lines = ["Similar jobs you've already rated (use these to calibrate consistency):"]
+    lines = []
     for s in similar:
-        line = f"  - {s['title']}: {s.get('score')}/10, {s.get('verdict', '')}"
-        if s.get("stars"):
-            line += f" (user rated {s['stars']}/5 stars)"
+        stance = s.get("stance") or feedback_stance(
+            {"comment": s.get("feedback"), "stars": s.get("stars")}
+        )
+        if stance in _CORRECTION:
+            # The disputed score and the verdict that argued for it are left out.
+            line = f"  - {s['title']}: {_CORRECTION[stance]}"
+        else:
+            line = f"  - {s['title']}: {s.get('score')}/10, {s.get('verdict', '')}"
+            if s.get("stars"):
+                line += f" (user rated {s['stars']}/5 stars)"
         if s.get("feedback"):
             line += f" | user feedback: '{s['feedback']}'"
         lines.append(line)
-    return fence("SIMILAR PAST JOBS", "\n".join(lines))
+    return (
+        "Similar jobs rated for this candidate before. Use them to score consistently:\n"
+        + preferences("SIMILAR PAST JOBS", "\n".join(lines))
+    )
 
 
 async def _fast_low_score_rating(sim: float = 0.0) -> dict:

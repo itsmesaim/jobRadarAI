@@ -49,6 +49,7 @@ from services.rating import (
     rateable_jobs,
     unrated_jobs_filter,
     rate_job_for_user,
+    stance_of_comment,
 )
 from services.apply_pack import (
     ApplyPackContent,
@@ -1165,6 +1166,7 @@ async def submit_rating_feedback(
     ALL of the user's feedback into standing calibration_notes applied to
     EVERY rating, see services/calibration.py."""
     comment = body.comment.strip()
+    stance = stance_of_comment(comment)  # before the tidy step can reword the opening
     stars = body.stars
     if stars is not None and not (1 <= stars <= 5):
         raise HTTPException(status_code=400, detail="stars must be between 1 and 5.")
@@ -1197,6 +1199,7 @@ async def submit_rating_feedback(
                 f"rating_feedback.{user_id}": {
                     "comment": comment[:1000],
                     "stars": stars,
+                    "stance": stance,
                     "created_at": datetime.now(timezone.utc),
                 }
             }
@@ -1999,6 +2002,7 @@ async def hide_job(
         # ponytail: overwrites any earlier rating-feedback comment on this job,
         # last reason wins. Fine in practice, nobody leaves feedback then hides.
         update[f"rating_feedback.{user_id}.comment"] = _HIDE_REASON_COMMENTS[reason]
+        update[f"rating_feedback.{user_id}.stance"] = ""  # not about the old comment
         update[f"rating_feedback.{user_id}.created_at"] = datetime.now(timezone.utc)
     await db.jobs.update_one({"_id": ObjectId(job_id)}, {"$set": update})
     if reason:
