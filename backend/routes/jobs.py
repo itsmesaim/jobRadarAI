@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from bson import ObjectId
+from services.jd_text import is_incomplete_jd, is_short_preview
 from services.ai_usage import refund_ai_usage, start_ledger
 from services import ai_events, review
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
@@ -300,6 +301,7 @@ def _format_job(
         "location": job.get("location", ""),
         "score": None if in_progress or insufficient else rating.get("score", None),
         "insufficient_info": insufficient,
+        "short_preview": is_short_preview(job),
         "matched_strengths": [] if in_progress else rating.get("matched_strengths", []),
         "gaps": [] if in_progress else rating.get("gaps", []),
         "verdict": (
@@ -924,6 +926,48 @@ async def fetch_job_url(
     return await fetch_job_page_text(payload.url)
 
 
+class PastedDescription(BaseModel):
+    jd_text: str = Field(max_length=40000)
+
+    @field_validator("jd_text", mode="after")
+    @classmethod
+    def _full_text(cls, v: str) -> str:
+        v = _CTRL.sub("", v).strip()
+        if is_incomplete_jd(v):
+            raise ValueError("Paste the whole job description, not a preview.")
+        return v
+
+
+@router.post("/{job_id}/description")
+async def paste_description(
+    job_id: str, payload: PastedDescription, user=Depends(get_current_user)
+):
+    """Replace a short preview with the text the user copied from the listing. The old score
+    and apply pack were made from the preview, so they are dropped."""
+    db = get_database()
+    user_id = str(user["_id"])
+    mine = {
+        "_id": ObjectId(job_id) if ObjectId.is_valid(job_id) else None,
+        "crawled_by": user_id,
+    }
+    closes = parse_closing_date(payload.jd_text)
+    res = await db.jobs.update_one(
+        mine,
+        {
+            "$set": {
+                "full_text": payload.jd_text,
+                "snippet": payload.jd_text[:400],
+                "jd_pasted": True,
+                **({"closes_at": closes} if closes else {}),
+            },
+            "$unset": {f"ratings.{user_id}": "", f"apply_pack_cache.{user_id}": ""},
+        },
+    )
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return {"message": "Description saved."}
+
+
 # ── MANUAL JD ────────────────────────────────────────────
 @router.post("/parse-text")
 async def parse_pasted_job(
@@ -1235,7 +1279,7 @@ async def get_job_brief(job_id: str, user=Depends(get_current_user)):
             status_code=400, detail="Job not rated yet. Run /jobs/rate-all first."
         )
 
-    from services.jd_text import enrich_jd_from_url, is_incomplete_jd
+    from services.jd_text import enrich_jd_from_url
 
     if is_incomplete_jd(job.get("full_text", "")):
         enriched = await enrich_jd_from_url(job.get("url", ""))
@@ -1298,7 +1342,7 @@ async def get_job_apply_pack(
             ),
         )
 
-    from services.jd_text import enrich_jd_from_url, is_incomplete_jd
+    from services.jd_text import enrich_jd_from_url
 
     if is_incomplete_jd(job.get("full_text", "")):
         enriched = await enrich_jd_from_url(job.get("url", ""))

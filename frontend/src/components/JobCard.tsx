@@ -213,6 +213,24 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
     </>
   );
 
+  // The card opens the job page, where the full description can be pasted.
+  const preview = (
+    <>
+      Short preview only.{" "}
+      {safeHttpUrl(job.url) && (
+        <a
+          href={safeHttpUrl(job.url)}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+        >
+          Original listing
+        </a>
+      )}{" "}
+      Open the job to paste the full description.
+    </>
+  );
+
   if (variant === "row") {
     const where = [company, location, ageText.toLowerCase()].filter(Boolean).join(", ");
     const why = isUnrated ? "Not scored yet." : shortWhy(job.verdict);
@@ -261,6 +279,7 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
             </a>
             {where && <p className="dn-row-where">{where}</p>}
             {why && <p className="dn-row-why">{why}</p>}
+            {job.short_preview && <p className="dn-row-where">{preview}</p>}
           </div>
           <div className="dn-row-actions">
             <button
@@ -318,6 +337,11 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
               >
                 {sourceLabel(job.source)}
               </span>
+              {job.short_preview && (
+                <span style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+                  {preview}
+                </span>
+              )}
               {ageText && (
                 <span
                   title={timeTooltip}

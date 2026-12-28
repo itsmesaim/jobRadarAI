@@ -288,6 +288,11 @@ export const jobsApi = {
     return res.data;
   },
 
+  pasteDescription: async (id: string, jd_text: string) => {
+    const res = await api.post(`/jobs/${id}/description`, { jd_text });
+    return res.data;
+  },
+
   getBrief: async (id: string) => {
     const res = await api.get(`/jobs/${id}/brief`);
     return res.data as { brief: string };

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from config import settings
+
 MIN_JD_LENGTH = 200
 
 
@@ -14,6 +16,22 @@ def is_incomplete_jd(text: str) -> bool:
     if text.startswith("Job title:") and "Source listing:" in text:
         return True
     return False
+
+
+def is_short_preview(job: dict) -> bool:
+    """A job from a switched-off Jooble that nobody has pasted the full text into."""
+    return (
+        not settings.jooble_enabled
+        and job.get("source") == "jooble"
+        and not job.get("jd_pasted")
+    )
+
+
+def no_short_previews() -> dict:
+    """The same rule as a Mongo clause, for queues and digests. {} when Jooble is on."""
+    if settings.jooble_enabled:
+        return {}
+    return {"$nor": [{"source": "jooble", "jd_pasted": {"$ne": True}}]}
 
 
 async def enrich_jd_from_url(url: str) -> str | None:

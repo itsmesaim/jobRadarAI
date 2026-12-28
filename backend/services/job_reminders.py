@@ -12,6 +12,7 @@ from bson import ObjectId
 
 from config import settings
 from database import get_database
+from services.jd_text import no_short_previews
 from services.digest_email import slot_for_hour
 from services.email import (
     send_apply_reminder_email,
@@ -65,6 +66,7 @@ def _high_score_unapplied_filter(user_id: str, *, min_score: int) -> dict:
         "$and": [
             {"$or": [{status_key: {"$exists": False}}, {status_key: "NEW"}]},
             {"$or": open_q["$or"]},
+            no_short_previews(),
         ],
     }
 

@@ -74,11 +74,12 @@ def _get_token_limits(
     daily = overrides.get("daily_token_limit")
     monthly = overrides.get("monthly_token_limit")
     free = free or (settings.free_daily_token_limit, settings.free_monthly_token_limit)
-    if daily is None:
+    # Missing or junk means the free amount. Only a stored 0 means unlimited.
+    if not (isinstance(daily, int) and daily >= 0):
         daily = free[0]
-    if monthly is None:
+    if not (isinstance(monthly, int) and monthly >= 0):
         monthly = free[1]
-    return int(daily or 0), int(monthly or 0)
+    return daily, monthly
 
 
 def _effective_monthly_tokens(usage: dict) -> int:

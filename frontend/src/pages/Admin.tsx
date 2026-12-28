@@ -331,12 +331,8 @@ function UserEditForm({
 }) {
   const handleAccessLevelChange = (level: AccessLevel) => {
     const next = { ...form, access_level: level };
-    if (level === "full" || level === "temp_12h" || level === "temp_1d") {
-      next.search_limit = 9999;
-      next.rating_limit = 9999;
-      next.daily_token_limit = 0;
-      next.monthly_token_limit = 0;
-    } else if (level === "free") {
+    // Full and temporary access do not send limits, so their values are left alone.
+    if (level === "free") {
       next.search_limit = 3;
       next.rating_limit = 10;
       next.daily_token_limit = DEFAULT_DAILY_TOKEN_LIMIT;
@@ -452,9 +448,6 @@ function UserEditForm({
                     e.target.value === "" ? "" : parseInt(e.target.value, 10) * 1000,
                 })
               }
-              onBlur={() =>
-                form.daily_token_limit === "" && setForm({ ...form, daily_token_limit: 0 })
-              }
               className="input"
               disabled={limitsDisabled}
               placeholder="0 = unlimited"
@@ -473,9 +466,6 @@ function UserEditForm({
                   monthly_token_limit:
                     e.target.value === "" ? "" : parseInt(e.target.value, 10) * 1000,
                 })
-              }
-              onBlur={() =>
-                form.monthly_token_limit === "" && setForm({ ...form, monthly_token_limit: 0 })
               }
               className="input"
               disabled={limitsDisabled}
@@ -739,10 +729,11 @@ function AdminUserCard({ user, onOpen }: { user: AdminUser; onOpen: () => void }
   );
 }
 
-function buildFormFromUser(u: AdminUser): EditForm {
+export function buildFormFromUser(u: AdminUser): EditForm {
   let level: AccessLevel = "limited";
   if (u.full_access) level = "full";
-  else if (u.full_access_until) level = "temp_12h";
+  // A grant that has ended is not temporary access any more.
+  else if (u.full_access_until && Date.parse(u.full_access_until) > Date.now()) level = "temp_12h";
   return {
     access_level: level,
     search_limit: u.search_limit,
@@ -753,27 +744,30 @@ function buildFormFromUser(u: AdminUser): EditForm {
   };
 }
 
-function buildAccessPayload(form: EditForm): Record<string, unknown> {
-  const payload: Record<string, unknown> = { notes: form.notes };
+const LIMIT_KEYS = [
+  "search_limit",
+  "rating_limit",
+  "daily_token_limit",
+  "monthly_token_limit",
+] as const;
+
+// Send only what the admin changed, so saving a note never touches credits or unlimited time.
+export function buildAccessPayload(form: EditForm, before: EditForm): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  if (form.notes !== before.notes) payload.notes = form.notes;
   const level = form.access_level;
+  const levelChanged = level !== before.access_level;
   if (level === "full") {
-    payload.full_access = true;
-  } else if (level === "temp_12h") {
-    payload.full_access_duration_hours = 12;
-  } else if (level === "temp_1d") {
-    payload.full_access_duration_hours = 24;
-  } else if (level === "free") {
-    payload.full_access = false;
-    payload.search_limit = 3;
-    payload.rating_limit = 10;
-    payload.daily_token_limit = form.daily_token_limit || 0;
-    payload.monthly_token_limit = form.monthly_token_limit || 0;
+    if (levelChanged) payload.full_access = true;
+  } else if (level === "temp_12h" || level === "temp_1d") {
+    if (levelChanged) payload.full_access_duration_hours = level === "temp_12h" ? 12 : 24;
   } else {
-    payload.full_access = false;
-    payload.search_limit = form.search_limit || 0;
-    payload.rating_limit = form.rating_limit || 0;
-    payload.daily_token_limit = form.daily_token_limit || 0;
-    payload.monthly_token_limit = form.monthly_token_limit || 0;
+    if (levelChanged) payload.full_access = false;
+    for (const key of LIMIT_KEYS) {
+      // Picking "free" is a reset, so it sends all four. An empty field is never sent as 0.
+      if (form[key] !== "" && (level === "free" || form[key] !== before[key]))
+        payload[key] = form[key];
+    }
   }
   return payload;
 }
@@ -833,9 +827,15 @@ function UserDetailModal({
   }, [user.id]);
 
   const saveAccess = async () => {
+    const limited = form.access_level === "limited" || form.access_level === "free";
+    if (limited && (form.daily_token_limit === "" || form.monthly_token_limit === "")) {
+      toast.error("Enter free credits per day and per month.");
+      return;
+    }
     setBusy(true);
     try {
-      await adminApi.updateAccess(basePath, user.id, buildAccessPayload(form));
+      const payload = buildAccessPayload(form, buildFormFromUser(user));
+      await adminApi.updateAccess(basePath, user.id, payload);
       toast.success("Access updated");
       setEditingAccess(false);
       onChanged();
@@ -1121,7 +1121,11 @@ function UserDetailModal({
           {!editingAccess && (
             <button
               type="button"
-              onClick={() => setEditingAccess(true)}
+              onClick={() => {
+                // Start from what the user has now, not from an earlier edit.
+                setForm(buildFormFromUser(user));
+                setEditingAccess(true);
+              }}
               className="btn btn-secondary"
               style={{ fontSize: "var(--text-xs)", padding: "6px 10px" }}
             >

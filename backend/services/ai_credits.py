@@ -86,33 +86,40 @@ async def get_free_tier() -> dict:
             {"_id": SETTINGS_ID}, {"$set": missing}, upsert=True
         )
         doc = {**doc, **missing}
-    daily = doc.get("free_daily_credits")
-    monthly = doc.get("free_monthly_credits")
+
+    # Empty, zero or junk in the DB must never mean unlimited: use the code default.
+    def usable(key: str, default_units: int) -> tuple[int, int]:
+        v = doc.get(key)
+        if isinstance(v, int) and v > 0:
+            return v, v * unit
+        return default_units // unit, default_units
+
+    daily, daily_units = usable("free_daily_credits", settings.free_daily_token_limit)
+    monthly, monthly_units = usable(
+        "free_monthly_credits", settings.free_monthly_token_limit
+    )
     return {
-        "daily_credits": (
-            daily if daily is not None else settings.free_daily_token_limit // unit
-        ),
-        "monthly_credits": (
-            monthly
-            if monthly is not None
-            else settings.free_monthly_token_limit // unit
-        ),
-        "daily_units": (
-            daily * unit if daily is not None else settings.free_daily_token_limit
-        ),
-        "monthly_units": (
-            monthly * unit if monthly is not None else settings.free_monthly_token_limit
-        ),
+        "daily_credits": daily,
+        "monthly_credits": monthly,
+        "daily_units": daily_units,
+        "monthly_units": monthly_units,
     }
 
 
-async def set_free_tier(daily_credits: int, monthly_credits: int) -> dict:
-    if not (0 <= daily_credits <= 1_000_000 and 0 <= monthly_credits <= 10_000_000):
+def check_free_tier(daily_credits: int | None, monthly_credits: int | None) -> None:
+    if not (
+        1 <= (daily_credits or 0) <= 1_000_000
+        and 1 <= (monthly_credits or 0) <= 10_000_000
+    ):
         raise ValueError(
-            "Free credits must be between 0 and the allowed maximum (0 means unlimited)."
+            "Enter free credits per day and per month: at least 1. Empty or 0 is not allowed."
         )
-    if monthly_credits and daily_credits and monthly_credits < daily_credits:
+    if monthly_credits < daily_credits:
         raise ValueError("The monthly amount cannot be smaller than the daily amount.")
+
+
+async def set_free_tier(daily_credits: int, monthly_credits: int) -> dict:
+    check_free_tier(daily_credits, monthly_credits)
     await get_database().ai_settings.update_one(
         {"_id": SETTINGS_ID},
         {

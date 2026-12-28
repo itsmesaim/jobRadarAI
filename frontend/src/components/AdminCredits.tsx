@@ -47,6 +47,11 @@ export function AdminCredits({ basePath }: { basePath: string }) {
   }, [basePath, days]);
 
   const save = async () => {
+    // Number("") is 0, and 0 would be an unlimited free tier.
+    if (!(Number(daily) >= 1 && Number(monthly) >= 1)) {
+      toast.error("Enter free credits per day and per month (at least 1).");
+      return;
+    }
     try {
       await adminApi.setCreditSettings(basePath, {
         margin_pct: Number(margin),
@@ -128,7 +133,7 @@ export function AdminCredits({ basePath }: { basePath: string }) {
             <input
               className="input"
               type="number"
-              min="0"
+              min="1"
               value={daily}
               onChange={(e) => setDaily(e.target.value)}
             />
@@ -138,7 +143,7 @@ export function AdminCredits({ basePath }: { basePath: string }) {
             <input
               className="input"
               type="number"
-              min="0"
+              min="1"
               value={monthly}
               onChange={(e) => setMonthly(e.target.value)}
             />

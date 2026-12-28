@@ -63,6 +63,8 @@ async def overview() -> list[dict]:
     docs = {d["_id"]: d async for d in get_database().api_subscriptions.find({})}
     rows = []
     for source, label in SOURCES.items():
+        if source == "jooble" and not settings.jooble_enabled:
+            continue  # no renewal row, no renewal reminder
         d = docs.get(source) or {}
         renews_on = d.get("renews_on")
         days_left = (

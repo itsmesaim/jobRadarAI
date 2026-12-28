@@ -96,7 +96,7 @@ export function PrivacyPage() {
         <ul style={{ margin: 0, paddingLeft: 20, display: "grid", gap: 8 }}>
           <li>
             <strong style={{ color: "var(--text)" }}>
-              Jooble and JSearch (Google for Jobs, via OpenWeb Ninja):
+              JSearch (Google for Jobs, via OpenWeb Ninja):
             </strong>{" "}
             receive search terms from your job preferences. They do not receive your CV or identity.
             Company career boards you add (Greenhouse, Lever, Ashby) are public feeds and receive

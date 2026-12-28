@@ -118,9 +118,7 @@ class Settings(BaseSettings):
     # Lets you mix providers, e.g. parse CV with OpenAI, rate jobs with fast Grok.
     # Control everything via .env (RATING_MODEL, RATING_PROVIDER, etc.)
     rating_model: str = ""
-    rating_provider: str = (
-        ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
-    )
+    rating_provider: str = ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
     # Max concurrent LLM calls during bulk rating. Every call now uses the
     # full-length prompt (see rating.py), so this directly controls tokens/min
     # sent to your rating provider - lower it if you hit 429 TPM rate limits
@@ -140,6 +138,9 @@ class Settings(BaseSettings):
         False  # true = traces carry no prompts or answers (use for real user data)
     )
 
+    # Jooble as a job source. Off: no calls, no auto-scoring of its old jobs, not in digests.
+    # JOOBLE_ENABLED=true switches it back on (put Jooble back in the Privacy and Terms pages).
+    jooble_enabled: bool = False
     jooble_api_key: str = ""
     # JSearch through OpenWeb Ninja. Missing key: JSearch is skipped, everything else runs.
     openwebninja_api_key: str = ""

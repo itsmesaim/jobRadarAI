@@ -154,7 +154,7 @@ async def lifespan(app: FastAPI):
             "(set in .env for admin panel)"
         )
 
-    if not settings.jooble_api_key:
+    if settings.jooble_enabled and not settings.jooble_api_key:
         print(
             "[startup] WARNING: JOOBLE_API_KEY unset, Jooble crawler will not fetch jobs"
         )

@@ -83,7 +83,9 @@ def visible(errors: list[dict]) -> list[dict]:
     return [
         e
         for e in errors
-        if e.get("kind") != MISSING_KEY and e.get("source") not in RETIRED
+        if e.get("kind") != MISSING_KEY
+        and e.get("source") not in RETIRED
+        and (settings.jooble_enabled or e.get("source") != "jooble")
     ]
 
 
@@ -101,7 +103,8 @@ def summarize(
     ats: dict,
     jsearch: dict | None = None,
 ) -> dict:
-    results = {"jooble": jooble, "ats": ats}
+    results = {"jooble": jooble} if settings.jooble_enabled else {}
+    results["ats"] = ats
     if jsearch is not None:
         results["jsearch"] = jsearch
     active = [k for k, r in results.items() if k != "ats" or r.get("boards", 0) > 0]
@@ -111,7 +114,8 @@ def summarize(
     all_errors = [e for r in results.values() for e in r.get("errors", [])]
     shown = visible(all_errors)
 
-    all_failed = bool(active) and len(failed) == len(active) and got_jobs == 0
+    # No source at all (nothing switched on or set up) is a failed search too: refund it.
+    all_failed = len(failed) == len(active) and got_jobs == 0
     message = None
     if all_failed:
         message = ALL_FAILED_MESSAGE

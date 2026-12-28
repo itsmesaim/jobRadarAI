@@ -974,17 +974,19 @@ export function Dashboard() {
           <div className="dn-frow">
             <span className="dn-flabel">Source</span>
             <div className="dn-fchips">
-              {SOURCE_OPTS.map((o) => (
-                <FilterChip
-                  key={o.label}
-                  label={o.label}
-                  active={sourceFilter === o.value}
-                  onClick={() => {
-                    setSourceFilter(o.value);
-                    setPage(1);
-                  }}
-                />
-              ))}
+              {SOURCE_OPTS.filter((o) => o.value !== "jooble" || statusQ.data?.jooble_enabled).map(
+                (o) => (
+                  <FilterChip
+                    key={o.label}
+                    label={o.label}
+                    active={sourceFilter === o.value}
+                    onClick={() => {
+                      setSourceFilter(o.value);
+                      setPage(1);
+                    }}
+                  />
+                ),
+              )}
             </div>
           </div>
           <div className="dn-frow">
@@ -1076,7 +1078,7 @@ export function Dashboard() {
               ? viewMode === "active"
                 ? "Try switching to Everything to include applied, rejected and old roles, or clear filters."
                 : "Broaden the score range or clear filters to see more roles."
-              : "Search once and we will find jobs on Indeed, Jooble, Google for Jobs and your company boards that match your CV, then score each one."}
+              : "Search once and we will find jobs on Indeed, Google for Jobs and your company boards that match your CV, then score each one."}
           </p>
           {!hasActiveFilters ? (
             <button

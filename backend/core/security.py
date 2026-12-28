@@ -51,9 +51,13 @@ def decode_access_token(token: str) -> tuple[str, int] | None:
     """Returns (user id, token_version) if valid, else None."""
     try:
         payload = jwt.decode(
-            token, settings.jwt_secret, algorithms=[settings.jwt_algorithm]
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp"]},
         )
-        if payload.get("typ") not in (None, "access"):
+        # Must say it is a login token: email links are signed with the same secret.
+        if payload.get("typ") != "access":
             return None
         sub = payload.get("sub")
         if not sub:

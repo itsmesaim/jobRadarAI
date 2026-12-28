@@ -1137,7 +1137,7 @@ async def get_data_summary(user=Depends(get_current_user)):
         },
         "third_party_services": [
             "JSearch, job listings",
-            "Jooble and JobsAPI (Indeed), job listings",
+            *(["Jooble, job listings"] if settings.jooble_enabled else []),
             "Company career boards (Greenhouse, Lever, Ashby), job listings",
             "AI/LLM provider, CV + job description matching",
             "MongoDB, data storage",

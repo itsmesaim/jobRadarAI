@@ -28,6 +28,7 @@ import {
   type LimitKind,
 } from "../components/LimitContactModal";
 import { ManualJDModal } from "../components/ManualJDModal";
+import { ShortPreview } from "../components/ShortPreview";
 import { useAuthStore } from "../hooks/useStores";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { FaqRichText } from "../components/FaqRichText";
@@ -1989,6 +1990,7 @@ export function JobChatPage() {
             </>
           ) : (
             <div className="job-fit">
+              {job?.short_preview && <ShortPreview job={job} />}
               <div className="job-fit-in-sheet">{fitBlock}</div>
               {jdBlock}
             </div>

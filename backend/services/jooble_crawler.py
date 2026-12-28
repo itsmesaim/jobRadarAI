@@ -123,6 +123,9 @@ async def crawl_jobs_for_user_jooble(
     errors: list[dict] = []
     dead = False  # quota / rate limit / auth: stop calling this source
 
+    if not settings.jooble_enabled:
+        return {"found": 0, "stored": 0, "skipped": 0, "errors": errors}
+
     if not settings.jooble_api_key:
         print("[jooble] SKIPPED - JOOBLE_API_KEY not set in server .env")
         se.add_error(errors, "jooble", se.MISSING_KEY)
@@ -350,9 +353,7 @@ async def _fetch_full_text(client: httpx.AsyncClient, url: str) -> str:
         from services.url_fetch import get_page
 
         # 4 bytes a character at most: the 20000 characters used below all arrive.
-        status, html = await get_page(
-            client, url, 80_000, headers=headers, timeout=10
-        )
+        status, html = await get_page(client, url, 80_000, headers=headers, timeout=10)
         if status == 200:
             return _clean_html(html[:20000])[:8000]
     except Exception:

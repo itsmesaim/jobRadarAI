@@ -22,7 +22,7 @@ from fastapi import (
     Query,
     status as http_status,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from database import get_database
 from services.erasure import erase_user_data
@@ -99,6 +99,14 @@ class UserAccessUpdate(BaseModel):
     notes: str | None = None
     full_access: bool | None = None
     full_access_duration_hours: int | None = None
+
+    @field_validator("daily_token_limit", "monthly_token_limit")
+    @classmethod
+    def _not_empty(cls, v):
+        # Runs only when the field was sent. 0 stays an explicit "unlimited" for one user.
+        if v is None or v < 0:
+            raise ValueError("Enter a number of credits. Empty is not allowed.")
+        return v
 
 
 class CreditTopup(BaseModel):
@@ -995,14 +1003,19 @@ async def put_credit_settings_route(
     _require_admin(user)
     from services import ai_credits
 
+    # Left out means unchanged. Sent but empty is refused, before anything is written.
+    free_sent = bool(
+        body.model_fields_set & {"free_daily_credits", "free_monthly_credits"}
+    )
     try:
+        if free_sent:
+            ai_credits.check_free_tier(
+                body.free_daily_credits, body.free_monthly_credits
+            )
         out = await ai_credits.set_credit_settings(
             body.margin_pct, body.credit_value_usd
         )
-        if (
-            body.free_daily_credits is not None
-            and body.free_monthly_credits is not None
-        ):
+        if free_sent:
             await ai_credits.set_free_tier(
                 body.free_daily_credits, body.free_monthly_credits
             )
@@ -1241,7 +1254,11 @@ async def admin_health_report(user=Depends(get_current_user)):
             for p in ("openai", "mistral", "deepseek", "xai", "anthropic")
         },
         "job_sources": {
-            "jooble": bool(settings.jooble_api_key),
+            **(
+                {"jooble": bool(settings.jooble_api_key)}
+                if settings.jooble_enabled
+                else {}
+            ),
             "jsearch": bool(settings.openwebninja_api_key),
         },
         "jsearch_quota": await api_quota.usage("jsearch", settings.jsearch_monthly_cap),

@@ -43,7 +43,7 @@
       "what does candour do",
       "what is candour"
     ],
-    "answer": "{{app}} is an AI job radar for **you**:\n- Search Jooble + Indeed + optional company ATS boards (Greenhouse / Lever / Ashby)\n- Rate jobs 1-10 against your CV\n- Open a per-job chat for rating explainers, form answers, and apply packs\n- Track applications on the **Track** board\n\n**Next:** complete Settings (CV + preferences), then Search, Rate, open a job card."
+    "answer": "{{app}} is an AI job radar for **you**:\n- Search Google for Jobs (includes Indeed and LinkedIn listings) and company career boards (Greenhouse / Lever / Ashby)\n- Rate jobs 1-10 against your CV\n- Open a per-job chat for rating explainers, form answers, and apply packs\n- Track applications on the **Track** board\n\n**Next:** complete Settings (CV + preferences), then Search, Rate, open a job card."
   },
   {
     "id": "how-to-use",
@@ -98,11 +98,13 @@
       "job sources",
       "which boards",
       "jooble",
+      "short preview only",
+      "paste the full description",
       "indeed",
       "greenhouse",
       "company boards"
     ],
-    "answer": "Search pulls **Jooble** and **Indeed** (JobsAPI). You can also add company career boards in Settings, Search, Company career boards (Greenhouse, Lever and Ashby public feeds, free, no API key needed).\n\nYou can still paste a JD manually from the dashboard.\n\n**Next:** add a board URL like boards.greenhouse.io/… then Search jobs."
+    "answer": "Search pulls from **Google for Jobs** (which includes Indeed and LinkedIn listings) and company career boards. You can also add company career boards in Settings, Search, Company career boards (Greenhouse, Lever and Ashby public feeds, free, no API key needed).\n\n**Short preview only** on an older job means only a teaser of the post is saved. Open the job, use the original listing link, copy the whole description and choose **Paste the full description**, then score it. These jobs are not scored on their own and are not put in email digests. Saved and applied jobs stay.\n\nYou can still paste a JD manually from the dashboard.\n\n**Next:** add a board URL like boards.greenhouse.io/… then Search jobs."
   },
   {
     "id": "models",
@@ -180,7 +182,7 @@
       "bad search results",
       "jobs do not match"
     ],
-    "answer": "Results come from Jooble + Indeed (+ optional company boards) using your preferences.\n\nTighten the net:\n- Primary role and optional role keywords\n- Your country cards: cities, and switch off countries you have paused\n- Key skills (these drive matching)\n- Company career boards only if you want those employers\n\nThen Search again. Use score filters (7+, 8+) on the dashboard so weak fits stay out of the way.\n\n**Next:** Settings, Search, save, then Search jobs."
+    "answer": "Results come from Google for Jobs and company career boards, using your preferences.\n\nTighten the net:\n- Primary role and optional role keywords\n- Your country cards: cities, and switch off countries you have paused\n- Key skills (these drive matching)\n- Company career boards only if you want those employers\n\nThen Search again. Use score filters (7+, 8+) on the dashboard so weak fits stay out of the way.\n\n**Next:** Settings, Search, save, then Search jobs."
   },
   {
     "id": "master-cv",

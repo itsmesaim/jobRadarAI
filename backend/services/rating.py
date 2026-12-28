@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 
 from database import get_database
+from services.jd_text import no_short_previews
 from services.markets import market_for_job, salary_text
 from services.job_age import age_bucket, age_prefs, engaged_clause
 from config import settings
@@ -1585,7 +1586,10 @@ async def rateable_jobs(
     user_id = str(user["_id"])
     prefs = age_prefs(user)
     query = {
-        **(queue_filter or unrated_jobs_filter(user_id)),
+        "$and": [
+            queue_filter or unrated_jobs_filter(user_id),
+            no_short_previews(),  # every bulk scoring pass comes through here
+        ],
         f"hidden_{user_id}": {"$ne": True},
     }
     engaged = engaged_clause(user_id)

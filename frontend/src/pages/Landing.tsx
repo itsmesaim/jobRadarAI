@@ -205,7 +205,7 @@ const STEPS = [
   },
   {
     title: "Get your matches each morning",
-    body: "We search Jooble, Google for Jobs (which includes Indeed and LinkedIn listings) and company career boards for you and score every job against your CV, best first.",
+    body: "We search Google for Jobs (which includes Indeed and LinkedIn listings) and company career boards for you and score every job against your CV, best first.",
   },
   {
     title: "Apply with a CV made for that job",

@@ -2,7 +2,7 @@
 
 # Candour
 
-Upload a CV, set the markets you actually want, hit **Search jobs**. Candour crawls Jooble, JSearch (Google for Jobs), and any company career boards you add (Greenhouse, Lever, Ashby), scores each listing 1-10 against *that* person's profile (not a generic resume keyword dump), and can download a tailored CV PDF plus cover letter for jobs that are worth applying to.
+Upload a CV, set the markets you actually want, hit **Search jobs**. Candour crawls JSearch (Google for Jobs) and company career boards you add (Greenhouse, Lever, Ashby), scores each listing 1-10 against *that* person's profile (not a generic resume keyword dump), and can download a tailored CV PDF plus cover letter for jobs that are worth applying to.
 
 It learns: star + note a bad rating and similar jobs pick that up. Applications live on a Kanban, not a spreadsheet.
 
@@ -16,7 +16,10 @@ This is a working product for job seekers in any country. Defaults are empty (no
 
 ## What's new
 
-- **Job sources are Jooble, JSearch and company boards.** JobsAPI (Indeed) is gone; Indeed and LinkedIn listings still arrive through JSearch (Google for Jobs), and jobs saved earlier from Indeed are kept.
+- **Jooble is switched off.** `JOOBLE_ENABLED=true` turns it back on (and then name it in the Privacy and Terms pages again). While off: no Jooble calls, no Jooble option in the app, and jobs saved from Jooble are kept but marked "Short preview only", with the original link and a box to paste the full description. They are not scored automatically and not put in email digests.
+- **Email links only do their own job.** An unsubscribe link unsubscribes and cannot sign anyone in.
+- **Free credits cannot be left empty.** The free daily and monthly amounts must be at least 1, and saving a note on a user changes nothing else.
+- **Job sources are JSearch and company boards.** JobsAPI (Indeed) is gone; Indeed and LinkedIn listings still arrive through JSearch (Google for Jobs), and jobs saved earlier from Indeed are kept.
 - **JSearch runs on OpenWeb Ninja** (`OPENWEBNINJA_API_KEY`). Every search covers all of a user's active locations with the main role first; extra roles only use what the day's budget leaves. Free requests are capped at 200 a month, paid requests are off unless the admin allows them, and every request is logged. The admin app has a "Job search usage" page with usage, the request log and the limits.
 - **45 built-in company boards** (Greenhouse, Lever, Ashby) are searched for everyone, filtered by the user's countries, with a shared cache and per-search caps.
 - **Country picker** with search and Europe, GCC and Americas shortcuts; a nicer first-time setup at `/welcome`; removing a country now works with old saved settings and shows the reason when it fails.
@@ -43,7 +46,7 @@ The rating engine isn't a one-shot prompt: a cosine-similarity pre-filter skips 
 - Python 3.11+, Node.js 18+
 - MongoDB (local, VPS with auth, or Atlas)
 - Ollama running locally, or an API key for Mistral / OpenAI / DeepSeek / xAI
-- Jooble API key, and optionally an OpenWeb Ninja key for JSearch (job search)
+- An OpenWeb Ninja key for JSearch (job search). Without it only company boards are searched. A Jooble key is used only with `JOOBLE_ENABLED=true`
 - For PDF downloads on a VPS: a Tectonic binary (not in git) and its package cache, plus `bubblewrap`. By default they are `backend/bin/tectonic` and `backend/.tectonic_cache/`; set `TECTONIC_BIN` and `TECTONIC_CACHE_DIR` to put them elsewhere. Warm the cache once with a throwaway compile. No TeXLive. See comments in `services/pdf_compile.py`.
 
 ### Backend
@@ -99,7 +102,7 @@ Backend: `cd backend && uv sync --extra dev && uv run pytest -q` (needs a MongoD
 | **AI / LLM** | LangChain, langchain-ollama, langchain-openai, langchain-xai, langchain-anthropic, langchain-community, LangGraph (apply-pack pipeline), FAISS, LangSmith |
 | **LLM providers** | Ollama, Grok (xAI), Anthropic Claude, Mistral, OpenAI, DeepSeek. Rating / apply-pack / CV-parse picked separately for cost |
 | **CV file parsing** | PyMuPDF (`fitz`) for PDF, `python-docx` for Word, `odfpy` for OpenDocument |
-| **Job discovery** | Jooble API, JSearch (OpenWeb Ninja), Greenhouse / Lever / Ashby public feeds |
+| **Job discovery** | JSearch (OpenWeb Ninja), Greenhouse / Lever / Ashby public feeds |
 | **Scheduling** | APScheduler |
 | **PDF** | Tectonic (server-side LaTeX compile) |
 | **Frontend framework** | React 18, Vite 5, React Router 6 |

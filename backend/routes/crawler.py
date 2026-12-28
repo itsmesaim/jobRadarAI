@@ -314,6 +314,7 @@ async def crawl_status(user=Depends(get_current_user)):
     )
     last_errors = (crawl_doc.get("crawl_status") or {}).get("errors") or []
     return {
+        "jooble_enabled": settings.jooble_enabled,
         "last_crawl_at": user.get("last_crawl_at"),
         "crawl_in_progress": task_running(crawl_doc, "crawl", CRAWL_STALE_SECONDS),
         "last_crawl_errors": se.visible(last_errors),

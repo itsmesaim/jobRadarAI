@@ -110,12 +110,14 @@ async def _auto_crawl_and_rate():
             max_stored = settings.auto_crawl_max_stored_per_cycle
             # Jooble + JSearch + company boards (the user's own, or the built-in ones).
             has_ats = bool(boards_for_user(user))
+            on = settings.jooble_enabled  # off: its share goes to the other sources
             if has_ats:
-                jooble_cap = max_stored // 3
-                jsearch_cap = max_stored // 3
+                share = max_stored // (3 if on else 2)
+                jooble_cap = share if on else 0
+                jsearch_cap = share
                 ats_cap = max_stored - jooble_cap - jsearch_cap
             else:
-                jooble_cap = max_stored // 2
+                jooble_cap = max_stored // 2 if on else 0
                 jsearch_cap = max_stored - jooble_cap
                 ats_cap = 0
             print(

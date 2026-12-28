@@ -42,6 +42,12 @@ def _per_feature_limits(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _jooble_on(monkeypatch):
+    """Older tests cover the Jooble crawler. test_jooble_off.py switches it off."""
+    monkeypatch.setattr(settings, "jooble_enabled", True)
+
+
+@pytest.fixture(autouse=True)
 def _no_builtin_boards(monkeypatch):
     """The shipped list is 45 real companies. Only the tests about it turn it on."""
     monkeypatch.setattr(settings, "global_boards_enabled", False)
