@@ -18,6 +18,32 @@ export function FaqRichText({ text }: { text: string }) {
   );
 }
 
+/** A link always says where it goes: unless the label already starts with the real host,
+ * the host is added after it. Model text can be steered by a job post. */
+function renderLink(href: string, label: string, key: string): ReactNode {
+  let host: string;
+  try {
+    host = new URL(href).host; // the real one: no "name@" prefix, look-alikes in punycode
+  } catch {
+    return label;
+  }
+  const shown = label.replace(/^https?:\/\//, "").toLowerCase();
+  const honest = shown === host || ["/", "?", "#"].some((end) => shown.startsWith(host + end));
+  const sameTarget = shown === host || href.toLowerCase().endsWith(`//${shown}`);
+  return (
+    <a
+      key={key}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="faq-rich-link"
+      onClick={(e) => e.stopPropagation()}
+    >
+      {honest && sameTarget ? label : `${label} (${host})`}
+    </a>
+  );
+}
+
 function renderInline(line: string, lineKey: number): ReactNode[] {
   const nodes: ReactNode[] = [];
   // [label](url) or bare https://
@@ -34,32 +60,10 @@ function renderInline(line: string, lineKey: number): ReactNode[] {
         </strong>,
       );
     } else if (m[3] && m[4]) {
-      nodes.push(
-        <a
-          key={`${lineKey}-a-${k++}`}
-          href={m[4]}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="faq-rich-link"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {m[3]}
-        </a>,
-      );
+      nodes.push(renderLink(m[4], m[3], `${lineKey}-a-${k++}`));
     } else if (m[5]) {
       const href = m[5].replace(/[.,;:!?)]+$/, "");
-      nodes.push(
-        <a
-          key={`${lineKey}-u-${k++}`}
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="faq-rich-link"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {href.replace(/^https?:\/\//, "")}
-        </a>,
-      );
+      nodes.push(renderLink(href, href.replace(/^https?:\/\//, ""), `${lineKey}-u-${k++}`));
     }
     last = m.index + m[0].length;
   }

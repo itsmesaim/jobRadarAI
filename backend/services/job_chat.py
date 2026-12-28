@@ -29,7 +29,8 @@ from services.ai_models import (
 from services.limits import pack_cost_note
 from services.job_chat_grounding import GroundingVerdict, grader_messages, run_grounded
 from services.llm import get_rating_llm, structured_output_kwargs
-from services.prompt_safety import fence
+from services.job_chat_grounding import GROUNDING_SYSTEM
+from services.prompt_safety import fence, leaks_prompt
 from services.apply_pack import _format_master_cv
 from services.ai_usage import record_from_llm_response
 
@@ -873,6 +874,12 @@ async def reply_to_job_chat(
     if not parsed:
         # No usable reply: say so. The route refunds the chat slot.
         return {"refuse": False, "reply": _RETRY_TEXT, "answers": [], "failed": True}
+
+    # Checked as the model wrote it, before any rewording below.
+    said = [parsed.reply, *(parsed.answers or []), *(state.get("claims") or [])]
+    if any(leaks_prompt(str(s), _SYSTEM, GROUNDING_SYSTEM) for s in said):
+        await _fail("reply repeated the system prompt")
+        return {"refuse": True, "reply": _REFUSE_TEXT, "answers": []}
 
     reply = plain_cv_words(parsed.reply)
     if not parsed.refuse:

@@ -30,12 +30,50 @@ log = logging.getLogger(__name__)
 
 
 # ── Step 1: file bytes → raw text (format-specific) ──────
+_MIN_FONT_PT = 3  # smaller than this nobody can read
+_MIN_CONTRAST = 24  # of 255: below this the text cannot be told from what is behind it
+_DPI = 100
+
+
+def _visible_text(page) -> str:
+    """page.get_text(), leaving out text a person cannot see (white on white, 1pt): it is
+    there to be read by a program only. White text on a dark sidebar stays."""
+    pix = page.get_pixmap(dpi=_DPI, colorspace=fitz.csGRAY, alpha=False)
+    pixels, zoom = pix.samples, _DPI / 72
+
+    def seen(span) -> bool:
+        if span["size"] < _MIN_FONT_PT:
+            return False
+        box = (fitz.Rect(span["bbox"]) * page.rotation_matrix) * zoom
+        box = box.irect & fitz.IRect(0, 0, pix.width, pix.height)
+        if box.is_empty:
+            return True  # off the rendered page: nothing to judge by
+        low, high = 255, 0
+        for y in range(box.y0, box.y1):
+            row = pixels[y * pix.stride + box.x0 : y * pix.stride + box.x1]
+            low, high = min(low, min(row)), max(high, max(row))
+        return high - low >= _MIN_CONTRAST
+
+    lines, hidden = [], False
+    for block in page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]:
+        for line in block.get("lines", []):
+            kept = []
+            for span in line["spans"]:
+                if not span["text"].strip() or seen(span):
+                    kept.append(span["text"])
+                else:
+                    hidden = True
+            lines.append("".join(kept))
+    # Untouched unless something was hidden, so a normal CV reads exactly as before.
+    return "\n".join(lines) + "\n" if hidden else page.get_text()
+
+
 def extract_text_from_pdf(pdf_bytes: bytes) -> str:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     pages = []
     link_notes = []
     for page in doc:
-        pages.append(page.get_text())
+        pages.append(_visible_text(page))
         # get_text() only returns visible text, a hyperlinked label like "LinkedIn"
         # carries its URL as a link annotation, not in the text stream, so the LLM
         # parser never sees it unless it's spliced in separately here.
@@ -102,9 +140,13 @@ def extract_text_from_odt(file_bytes: bytes) -> str:
 
 def extract_text_from_plain(file_bytes: bytes) -> str:
     """Covers .txt and .tex, both are just plain text to the parser."""
-    raw = file_bytes.decode("utf-8", errors="ignore").strip()
+    utf16 = file_bytes.startswith((b"\xff\xfe", b"\xfe\xff"))
+    raw = file_bytes.decode("utf-16" if utf16 else "utf-8", errors="ignore").strip()
     if not raw:
         raise ValueError("File appears to be empty.")
+    control = sum(c < " " and c not in "\t\n\r\f" for c in raw)
+    if control > len(raw) * 0.05:
+        raise ValueError("This is not a readable text file. Upload a PDF or Word CV.")
     return raw
 
 
@@ -410,6 +452,10 @@ def fill_missing_dates(structured: dict, raw_text: str) -> dict:
     return structured
 
 
+# About 25 pages. Anything longer is cut before it is stored or sent to a model.
+MAX_CV_CHARS = 80_000
+
+
 async def process_cv(
     file_bytes: bytes, extension: str = "pdf", user: dict | None = None
 ) -> tuple[str, dict]:
@@ -417,7 +463,7 @@ async def process_cv(
     Returns (raw_text, structured_json).
     We store both, raw_text for embedding later, structured for display.
     """
-    raw_text = extract_text(file_bytes, extension)
+    raw_text = extract_text(file_bytes, extension)[:MAX_CV_CHARS]
     structured = await parse_cv_with_llm(raw_text, user=user)
     fill_missing_dates(structured, raw_text)
     return raw_text, structured
