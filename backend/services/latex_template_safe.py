@@ -50,6 +50,11 @@ _FORBIDDEN = [
         r"\^\^",  # ^^5c = backslash
         r"\\csname",
         r"\\scantokens",
+        # Macros that build a command from its name, e.g. \@nameuse{openin}.
+        r"\\(@nameuse|@namedef|usename|csuse|csdef|cslet|letcs|csletcs|expandargs|use:c)",
+        # \begin{x} runs \x: only a plain literal name, and never a file command.
+        r"\\(begin|end)(?![a-z@])(?!\s*\{\s*[a-z0-9]+\*?\s*\})",
+        r"\\(begin|end)\s*\{\s*([a-z]*input|include[a-z]*|openin|openout|read|readline|write)\*?\s*\}",
         r"\\lowercase",
         r"\\uppercase",
     )

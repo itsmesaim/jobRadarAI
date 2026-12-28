@@ -205,13 +205,18 @@ def compile_tex_to_pdf(tex: str, timeout_s: int = 60) -> tuple[bytes, int]:
 
 def _compile(tex: str, timeout_s: int) -> tuple[bytes, int]:
     TECTONIC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "TECTONIC_CACHE_DIR": str(TECTONIC_CACHE_DIR)}
-
     with tempfile.TemporaryDirectory(prefix="jobradar_tex_") as tmp:
         tmp_path = Path(tmp)
         tex_path = tmp_path / "doc.tex"
         tex_path.write_text(tex, encoding="utf-8")
         cmd = _sandbox_command(tmp_path)
+        # Never os.environ: it holds every secret from .env, and the jail's first process
+        # keeps what it was started with (readable from TeX at /proc/1/environ).
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": tmp,
+            "TECTONIC_CACHE_DIR": str(TECTONIC_CACHE_DIR),
+        }
 
         try:
             result = subprocess.run(
