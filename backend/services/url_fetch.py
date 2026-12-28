@@ -13,6 +13,7 @@ import socket
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
+import httpcore
 import httpx
 
 from fastapi import HTTPException, status
@@ -77,8 +78,10 @@ def _hostname_blocked(hostname: str) -> bool:
 
 
 def _ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    ip = getattr(ip, "ipv4_mapped", None) or ip
     return bool(
-        ip.is_private
+        not ip.is_global  # also 100.64.0.0/10 (carrier NAT, some cloud metadata)
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
@@ -129,32 +132,77 @@ def validate_fetch_url(url: str) -> str:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="URL hostname is not allowed.",
         )
-    for ip in _resolve_host_ips(hostname):
-        if _ip_blocked(ip):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="URL points to a private or reserved address.",
-            )
+    _public_ips(hostname)
     return url.strip()
 
 
+def _public_ips(hostname: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    ips = _resolve_host_ips(hostname)
+    if any(_ip_blocked(ip) for ip in ips):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="URL points to a private or reserved address.",
+        )
+    return ips
+
+
+class _PublicOnlyBackend(httpcore.AsyncNetworkBackend):
+    """Resolves at connect time and dials the address it just checked, so a name that
+    changes its answer after validate_fetch_url (DNS rebinding) gets nowhere. TLS still
+    verifies the certificate against the hostname."""
+
+    def __init__(self, inner: httpcore.AsyncNetworkBackend):
+        self._inner = inner
+
+    async def connect_tcp(self, host, port, timeout=None, **kwargs):
+        ips = await asyncio.to_thread(_public_ips, host)
+        for n, ip in enumerate(ips, 1):
+            try:
+                return await self._inner.connect_tcp(str(ip), port, timeout, **kwargs)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout):
+                if n == len(ips):
+                    raise
+
+    async def connect_unix_socket(self, *args, **kwargs):
+        raise httpcore.ConnectError("unix sockets are not allowed")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+def _guard(client: httpx.AsyncClient) -> None:
+    """Put the connect-time check on this client. A test's MockTransport has no pool
+    and never opens a socket.
+    ponytail: private httpx/httpcore attributes (versions locked in uv.lock; the
+    rebinding tests fail if they move). A proxy from the environment resolves names
+    itself and is not covered."""
+    pool = getattr(client._transport, "_pool", None)
+    if pool is not None and not isinstance(pool._network_backend, _PublicOnlyBackend):
+        pool._network_backend = _PublicOnlyBackend(pool._network_backend)
+
+
 async def get_with_safe_redirects(
-    client: httpx.AsyncClient, url: str, **kwargs
+    client: httpx.AsyncClient, url: str, *, stream: bool = False, **kwargs
 ) -> httpx.Response:
     """GET that validates the URL and every redirect hop BEFORE requesting it
     (httpx's follow_redirects would already have hit an internal host by the
     time the final URL could be checked). Raises HTTPException if a hop is
     blocked or there are more than 5 redirects. Used for any fetch of a URL a
-    user or a third-party listing controls.
-    ponytail: DNS rebinding between validate and connect is still possible;
-    pin the resolved IP in the transport if that ever matters."""
+    user or a third-party listing controls. The address is checked again when the
+    connection is made. With stream=True the body is unread and the caller closes it."""
     # validate_fetch_url does a blocking DNS lookup: keep it off the event loop
     # (the crawler calls this for many URLs).
     url_now = await asyncio.to_thread(validate_fetch_url, url)
+    _guard(client)
     for _ in range(6):  # first request + up to 5 redirects
-        resp = await client.get(url_now, follow_redirects=False, **kwargs)
+        if stream:
+            request = client.build_request("GET", url_now, **kwargs)
+            resp = await client.send(request, stream=True, follow_redirects=False)
+        else:
+            resp = await client.get(url_now, follow_redirects=False, **kwargs)
         if not resp.is_redirect:
             return resp
+        await resp.aclose()
         url_now = await asyncio.to_thread(
             validate_fetch_url, str(resp.next_request.url)
         )
@@ -170,11 +218,20 @@ async def fetch_job_page_text(url: str) -> dict[str, str]:
             resp = await get_with_safe_redirects(
                 client,
                 url,
+                stream=True,
                 headers={
                     "User-Agent": f"{settings.app_name.replace(' ', '')}/1.0 (+manual-jd-fetch)"
                 },
             )
-            resp.raise_for_status()
+            try:
+                resp.raise_for_status()
+                content = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    content += chunk
+                    if len(content) >= _MAX_BYTES:
+                        break  # closing drops the rest unread
+            finally:
+                await resp.aclose()
         except httpx.HTTPStatusError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -186,11 +243,7 @@ async def fetch_job_page_text(url: str) -> dict[str, str]:
                 detail="Could not fetch URL. Paste the job description manually.",
             ) from exc
 
-        # Re-validate final URL after redirects (SSRF via redirect)
-        final_url = str(resp.url)
-        validate_fetch_url(final_url)
-
-        content = resp.content[:_MAX_BYTES]
+        content = bytes(content[:_MAX_BYTES])
         charset = resp.charset_encoding or "utf-8"
         try:
             html = content.decode(charset, errors="replace")
