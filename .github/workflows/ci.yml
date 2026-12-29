@@ -61,7 +61,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bubblewrap fonts-lmodern fonts-dejavu fonts-noto-cjk
+            bubblewrap poppler-utils fonts-lmodern fonts-dejavu fonts-noto-cjk
           # Ubuntu 24.04 blocks the unprivileged namespaces bubblewrap needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Tectonic
