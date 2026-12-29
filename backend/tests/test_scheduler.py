@@ -89,3 +89,20 @@ async def test_one_failing_user_does_not_stop_the_next(world):
     await scheduler._auto_crawl_and_rate()
     assert calls["crawled"] == ["Broken", "Riley"]
     assert [name for name, _ in calls["rated"]] == ["Riley"]
+
+
+async def test_bulk_scoring_shows_as_running_until_it_ends(mongo_db, monkeypatch):
+    """F1: "Reset my data" must be refused while "rate all" works."""
+    from services import rating
+
+    uid = (await mongo_db.users.insert_one({"email": "r@example.com"})).inserted_id
+    seen = []
+
+    async def quota(user):
+        seen.append((await mongo_db.users.find_one({"_id": uid}))["tasks"])
+        return False, "no credits"
+
+    monkeypatch.setattr(rating, "check_ai_token_quota", quota)
+    await rating.rate_all_jobs_for_user({"_id": uid})
+    assert "rate_all" in seen[0]
+    assert not (await mongo_db.users.find_one({"_id": uid}))["tasks"]

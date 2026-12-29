@@ -9,6 +9,7 @@ import { DataPrivacySection } from "../DataPrivacyPanel";
 import { EditableRow } from "../EditableRow";
 import { JobCleanupSection } from "../JobCleanupPanel";
 import { DangerZone } from "./DangerZone";
+import { downloadMyData } from "../../../utils/downloadMyData";
 
 const blank = { current: "", next: "", confirm: "" };
 
@@ -17,23 +18,6 @@ export const passwordProblem = (d: typeof blank): string | null => {
   if (d.confirm && d.next !== d.confirm) return "New passwords do not match.";
   return null;
 };
-
-export async function downloadMyData() {
-  try {
-    const data = await userApi.exportData();
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
-    );
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `jobradar-data-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success("Data downloaded");
-  } catch {
-    toast.error("Export failed");
-  }
-}
 
 export function AccountSection() {
   const { dark, toggle } = useThemeStore();

@@ -655,6 +655,12 @@ async def _effective_ratings_used(user: dict, usage: dict) -> int:
     return effective
 
 
+async def save_rating_count(user: dict) -> None:
+    """Put today's ratings in the stored counter, before the jobs they are counted from go."""
+    user = await _reset_if_new_day(user)
+    await _effective_ratings_used(user, user.get("usage", {}))
+
+
 async def get_remaining_ratings(user: dict) -> int:
     """Peek rating quota without consuming (does not include token caps)."""
     user_id = str(user.get("_id", ""))

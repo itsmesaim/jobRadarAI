@@ -53,6 +53,7 @@ from services.limits import (
     credit_hold,
     get_remaining_ratings,
     refund_rating,
+    release_task,
 )
 from services.vectorstore import build_faiss_index, chunk_text, retrieve_top_k
 
@@ -1665,8 +1666,31 @@ async def rateable_jobs(
     return kept[:limit]
 
 
-@traceable(name="rate_all_jobs", run_type="chain")
+async def _mark_bulk_rating(user_id: str) -> None:
+    """While this is fresh, "Reset my data" is refused."""
+    await get_database().users.update_one(
+        {"_id": ObjectId(user_id)},
+        {"$set": {"tasks.rate_all": datetime.now(timezone.utc)}},
+    )
+
+
 async def rate_all_jobs_for_user(
+    user: dict,
+    queue_filter: dict | None = None,
+    top_n: int | None = None,
+    include_old: bool = False,
+) -> dict:
+    # ponytail: two runs at once share one mark; the slower one sets it again per job.
+    user_id = str(user["_id"])
+    await _mark_bulk_rating(user_id)
+    try:
+        return await _rate_all(user, queue_filter, top_n, include_old)
+    finally:
+        await release_task(user_id, "rate_all")
+
+
+@traceable(name="rate_all_jobs", run_type="chain")
+async def _rate_all(
     user: dict,
     queue_filter: dict | None = None,
     top_n: int | None = None,
@@ -1769,6 +1793,7 @@ async def rate_all_jobs_for_user(
     error_count = 0
 
     async def rate_and_store(job):
+        await _mark_bulk_rating(user_id)
         nonlocal prefilter_count, llm_count, skipped_count, error_count
         async with sem, AsyncExitStack() as stack:
             job_id = str(job["_id"])

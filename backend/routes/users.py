@@ -20,6 +20,7 @@ from typing import Literal
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
 from config import settings
@@ -27,11 +28,19 @@ from core.rate_limit import enforce_rate_limit
 from core.security import verify_password
 from database import get_database
 from deps import get_current_user
-from models.user import DeleteAccountRequest
+from models.user import DataResetRequest, DeleteAccountRequest
 from services.ats_boards_crawler import check_board
 from services.cv_parser import flatten_skills
 from services.email import send_model_request_admin_email, smtp_configured
-from services.limits import credit_hold, get_user_usage
+from services.data_reset import (
+    STALE_SECONDS,
+    jobs_holding,
+    may_reset_at,
+    reset_user_data,
+    something_running,
+    split_job,
+)
+from services.limits import claim_task, credit_hold, get_user_usage, release_task
 from services.ai_models import (
     ASSIGNED_FIELD,
     PURPOSE_USER_FIELDS,
@@ -1189,24 +1198,34 @@ async def get_data_summary(user=Depends(get_current_user)):
     }
 
 
+# Secrets and working fields. Everything else on the record is the user's to download.
+_NOT_EXPORTED = {
+    "password_hash", "mfa", "mfa_pending", "cv_embedding", "credit_holds", "tasks",
+    "admin_notes",  # written by the admin, for the admin
+}  # fmt: skip
+_EXPORTED_BY_USER = (
+    "support_messages", "search_requests", "ai_usage_log", "ai_events",
+    "customer_payments",
+)  # fmt: skip
+
+
 @router.get("/data-export")
 async def export_my_data(user=Depends(get_current_user)):
     """Download everything the app stores for this user (GDPR-style portability)."""
     db = get_database()
     user_id = str(user["_id"])
 
-    jobs = await db.jobs.find({"crawled_by": user_id}).to_list(length=2000)
     exported_jobs = []
-    for job in jobs:
+    async for doc in db.jobs.find(jobs_holding(user_id)):
+        job, _, _ = split_job(doc, user_id)  # a shared record: only this user's part
+        job.pop("jd_embedding", None)
+        job.pop("jd_chunks", None)
         rating = job.get("ratings", {}).get(user_id, {})
         thread = (job.get("job_threads") or {}).get(user_id) or []
         exported_jobs.append(
             {
-                "id": str(job["_id"]),
-                "title": job.get("title"),
-                "url": job.get("url"),
-                "source": job.get("source"),
-                "crawled_at": job.get("crawled_at"),
+                **job,
+                "id": str(job.pop("_id")) if "_id" in job else "",
                 "status": job.get(f"status_{user_id}", "NEW"),
                 "hidden": bool(job.get(f"hidden_{user_id}")),
                 "score": rating.get("score"),
@@ -1216,6 +1235,13 @@ async def export_my_data(user=Depends(get_current_user)):
                 "chat_thread": thread,
             }
         )
+    for job in exported_jobs:
+        job.pop("_id", None)
+
+    rows = {}
+    for name in _EXPORTED_BY_USER:
+        hidden = {"_id": 0, "recorded_by": 0}  # recorded_by is an admin's address
+        rows[name] = await db[name].find({"user_id": user_id}, hidden).to_list(None)
 
     cv = user.get("cv")
     cv_export = None
@@ -1228,7 +1254,7 @@ async def export_my_data(user=Depends(get_current_user)):
             "raw_text": cv.get("raw_text", ""),
         }
 
-    return {
+    export = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "account": {
             "name": user.get("name"),
@@ -1255,7 +1281,51 @@ async def export_my_data(user=Depends(get_current_user)):
         },
         "skill_overrides": user.get("skill_overrides", {}),
         "jobs": exported_jobs,
+        "record": {k: v for k, v in user.items() if k not in _NOT_EXPORTED},
+        "payments": rows.pop("customer_payments"),
+        "ai_usage": rows.pop("ai_usage_log"),
+        **rows,
     }
+    return jsonable_encoder(export, custom_encoder={ObjectId: str})
+
+
+@router.post("/data-reset")
+async def reset_my_data(
+    payload: DataResetRequest, request: Request, user=Depends(get_current_user)
+):
+    """Delete the CV, jobs, ratings, chats, packs and settings. See services/data_reset."""
+    user_id = str(user["_id"])
+    enforce_rate_limit(request, "data_reset", user_id)
+    if not user.get("password_hash"):
+        raise HTTPException(
+            status_code=400,
+            detail="Your account has no password yet. Use 'Forgot password' on the "
+            "sign-in page to set one, then reset.",
+        )
+    if payload.confirm != "RESET":
+        raise HTTPException(status_code=400, detail="Type RESET to confirm.")
+    if not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(status_code=400, detail="Incorrect password.")
+    if may_reset_at(user):
+        raise HTTPException(
+            status_code=429,
+            detail="You can reset once every 24 hours. Try again later.",
+        )
+    db = get_database()
+    busy = HTTPException(
+        status_code=409,
+        detail="A search, rating or pack is running. Wait for it to finish, then reset.",
+    )
+    if await something_running(db, user) or not await claim_task(
+        user_id, "reset", STALE_SECONDS
+    ):
+        raise busy
+    try:
+        return {"jobs_deleted": await reset_user_data(db, user)}
+    finally:
+        await release_task(user_id, "reset")
+
+
 
 
 @router.delete("/account", status_code=status.HTTP_204_NO_CONTENT)

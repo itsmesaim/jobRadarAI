@@ -699,6 +699,11 @@ export const userApi = {
     return res.data;
   },
 
+  resetData: async (password: string, confirm: string) => {
+    const res = await api.post("/users/data-reset", { password, confirm });
+    return res.data as { jobs_deleted: number };
+  },
+
   deleteAccount: async (password: string) => {
     await api.delete("/users/account", { data: { password } });
   },

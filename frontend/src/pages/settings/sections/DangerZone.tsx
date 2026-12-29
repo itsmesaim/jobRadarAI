@@ -6,11 +6,13 @@ import { askConfirm } from "../../../components/askConfirm";
 import { APP_NAME } from "../../../config";
 import { PREFERENCES_KEY } from "../../../utils/queryKeys";
 import { DeleteAccountDialog } from "../DeleteAccountDialog";
+import { ResetDataDialog } from "../ResetDataDialog";
 
-/** Delete CV only, and Delete account. Both need an explicit confirmation. */
+/** Delete CV only, Reset my data, and Delete account. Each needs an explicit confirmation. */
 export function DangerZone() {
   const queryClient = useQueryClient();
   const [dialog, setDialog] = useState(false);
+  const [reset, setReset] = useState(false);
   const { data: cv } = useQuery({ queryKey: ["cv"], queryFn: cvApi.get, retry: false });
   const deleteCv = useMutation({
     mutationFn: cvApi.delete,
@@ -55,6 +57,15 @@ export function DangerZone() {
       </div>
       <div className="s2-row">
         <div className="s2-k">
+          Reset my data<small>Start again. Your account and credits stay.</small>
+        </div>
+        <div className="s2-v" />
+        <button type="button" className="btn s2-btn-danger-outline" onClick={() => setReset(true)}>
+          Reset
+        </button>
+      </div>
+      <div className="s2-row">
+        <div className="s2-k">
           Delete account and all data<small>This cannot be undone.</small>
         </div>
         <div className="s2-v" />
@@ -63,6 +74,7 @@ export function DangerZone() {
         </button>
       </div>
       {dialog && <DeleteAccountDialog onClose={() => setDialog(false)} />}
+      {reset && <ResetDataDialog onClose={() => setReset(false)} />}
     </div>
   );
 }
