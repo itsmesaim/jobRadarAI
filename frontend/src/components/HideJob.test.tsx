@@ -73,11 +73,11 @@ describe("Not for me", () => {
     await waitFor(() => expect(onHidden).toHaveBeenCalledTimes(2)); // the list reloads
   });
 
-  it("says a job added by hand is deleted for good", async () => {
+  it("hides a job added by hand like any other, with Undo", async () => {
     open({ source: "manual" });
-    expect(screen.getByText(/cannot be undone/)).toBeTruthy();
+    expect(screen.queryByText(/cannot be undone/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Just hide it" }));
-    await screen.findByText("Job deleted");
-    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(h.unhide).toHaveBeenCalledWith("j1"));
   });
 });

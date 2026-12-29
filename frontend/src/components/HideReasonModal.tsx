@@ -16,13 +16,10 @@ const REASONS: { value: HideReason; label: string }[] = [
  * standing rule the rater applies going forward, see services/calibration.py. */
 export function HideReasonModal({
   jobTitle,
-  permanent,
   onSubmit,
   onCancel,
 }: {
   jobTitle: string;
-  /** A job added by hand is deleted, not hidden. */
-  permanent?: boolean;
   onSubmit: (reason: HideReason | null) => void;
   onCancel: () => void;
 }) {
@@ -59,7 +56,6 @@ export function HideReasonModal({
           }}
         >
           Optional, for {jobTitle}. Helps us stop showing you similar jobs.
-          {permanent && " You added this job yourself, so it is deleted and cannot be undone."}
         </p>
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
           {REASONS.map((r) => (

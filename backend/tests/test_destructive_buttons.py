@@ -162,6 +162,34 @@ async def test_admin_cleanup_keeps_worked_on_jobs_too(world, admin, filter_type,
     assert set(_worked_on(me)) <= await _titles(db, me)
 
 
+@pytest.mark.anyio
+async def test_not_for_me_hides_a_hand_added_job_and_cleanup_keeps_it(world, admin):
+    me, _, db = world
+    user = await db.users.find_one({"_id": ObjectId(me)})
+    jid = await _job(
+        db, me, "pasted by hand", source="manual", full_text="Build APIs.\n" * 40
+    )
+    await _job(db, me, "crawled, hidden", source="greenhouse", **{f"hidden_{me}": True})
+    await jobs_routes.hide_job(str(jid), BackgroundTasks(), reason=None, user=user)
+    kept = {"pasted by hand", "crawled, hidden"}
+
+    for filter_type in ("unrated", "old", "by_status"):
+        req = jobs_routes.UserCleanupRequest(filter_type=filter_type)
+        preview = await jobs_routes.preview_user_cleanup(req, user=user)
+        out = await jobs_routes.execute_user_cleanup(req, user=user)
+        assert preview["count"] == out["deleted"] == 0
+    for filter_type in ("all", "unrated", "old"):
+        req = admin_routes.JobCleanupRequest(
+            user_id=me, filter_type=filter_type, dry_run=False
+        )
+        await admin_routes.cleanup_user_jobs(req, user=admin)
+    assert await _titles(db, me) == kept
+
+    await jobs_routes.unhide_job(str(jid), BackgroundTasks(), user=user)
+    job = await db.jobs.find_one({"_id": jid})
+    assert f"hidden_{me}" not in job and job["full_text"].startswith("Build APIs.")
+
+
 # ── Delete CV ────────────────────────────────────────────────────────────────
 
 

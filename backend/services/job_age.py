@@ -139,9 +139,10 @@ def engaged_clause(user_id: str) -> dict:
 
 def cleanup_keeps(user_id: str, rejected_can_go: bool = False) -> list[dict]:
     """Mongo clauses for jobs no cleanup may delete (use as $nor): applied, saved or ever
-    moved on the board, chatted about, or with a pack. `rejected_can_go` is for the one
+    moved on the board, chatted about, with a pack, or hidden with "Not for me" (deleting a
+    hidden job would lose Undo and let a search add it again). `rejected_can_go` is for the one
     cleanup where the user picks their Rejected jobs."""
-    clauses = engaged_clause(user_id)["$or"]
+    clauses = engaged_clause(user_id)["$or"] + [{f"hidden_{user_id}": True}]
     if rejected_can_go:
         clauses[0] = {
             f"status_{user_id}": {"$exists": True, "$nin": ["NEW", None, "REJECTED"]}

@@ -2069,7 +2069,7 @@ async def execute_user_cleanup(req: UserCleanupRequest, user=Depends(get_current
 async def unhide_job(
     job_id: str, background_tasks: BackgroundTasks, user=Depends(get_current_user)
 ):
-    """Undo "Not for me". A job added by hand was deleted, so it cannot come back."""
+    """Undo "Not for me"."""
     db = get_database()
     user_id = str(user["_id"])
     job = ObjectId.is_valid(job_id) and await db.jobs.find_one(
@@ -2106,10 +2106,6 @@ async def hide_job(
 
     if not job or job.get("crawled_by") != user_id:
         raise HTTPException(status_code=404, detail="Job not found.")
-
-    if job.get("source") == "manual":
-        await db.jobs.delete_one({"_id": ObjectId(job_id)})
-        return {"message": "Job deleted."}
 
     update: dict = {f"hidden_{user_id}": True}
     if reason:

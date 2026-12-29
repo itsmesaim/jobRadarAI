@@ -164,31 +164,29 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
   const handleHide = async (reason: HideReason | null) => {
     try {
       await jobsApi.hide(job.id, reason ?? undefined);
-      if (job.source === "manual") toast.success("Job deleted");
-      else
-        toast.success(
-          (t) => (
-            <span>
-              Job removed from your list{" "}
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={async () => {
-                  toast.dismiss(t.id);
-                  try {
-                    await jobsApi.unhide(job.id);
-                    onHidden?.(); // reloads the list, so the job comes back
-                  } catch {
-                    toast.error("Could not bring the job back");
-                  }
-                }}
-              >
-                Undo
-              </button>
-            </span>
-          ),
-          { duration: 8000 },
-        );
+      toast.success(
+        (t) => (
+          <span>
+            Job removed from your list{" "}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={async () => {
+                toast.dismiss(t.id);
+                try {
+                  await jobsApi.unhide(job.id);
+                  onHidden?.(); // reloads the list, so the job comes back
+                } catch {
+                  toast.error("Could not bring the job back");
+                }
+              }}
+            >
+              Undo
+            </button>
+          </span>
+        ),
+        { duration: 8000 },
+      );
       onHidden?.();
     } catch {
       toast.error("Could not remove job");
@@ -228,7 +226,6 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
       {showHidePrompt && (
         <HideReasonModal
           jobTitle={title}
-          permanent={job.source === "manual"}
           onCancel={() => setShowHidePrompt(false)}
           onSubmit={(reason) => {
             setShowHidePrompt(false);
