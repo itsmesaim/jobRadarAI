@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ list: vi.fn() }));
+const h = vi.hoisted(() => ({ list: vi.fn(), search: vi.fn(), status: vi.fn() }));
 vi.mock("../api/index", () => {
   const api = (answers: Record<string, unknown>) =>
     new Proxy(answers, {
@@ -14,9 +14,10 @@ vi.mock("../api/index", () => {
   return {
     jobsApi: api({ list: h.list }),
     cvApi: api({}),
-    userApi: api({}),
+    // Never answers, so the "finish setup first" gate stays out of the way.
+    userApi: api({ getPreferences: () => new Promise(() => {}) }),
     authApi: api({}),
-    crawlerApi: api({}),
+    crawlerApi: api({ search: h.search, status: h.status }),
     supportApi: api({}),
     hasCv: () => true,
   };
@@ -25,6 +26,7 @@ vi.mock("react-hot-toast", () => ({
   default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 
+import toast from "react-hot-toast";
 import { useAuthStore } from "../hooks/useStores";
 import { Dashboard } from "./Dashboard";
 
@@ -60,6 +62,11 @@ const mount = (qc = client()) =>
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   h.list.mockReset();
+  h.search.mockReset();
+  h.status.mockReset().mockResolvedValue({});
+  vi.mocked(toast).mockClear();
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
   useAuthStore.setState({ user: { id: "u1", name: "Riley" } });
 });
 afterEach(() => {
@@ -118,4 +125,68 @@ describe("Dashboard job list", () => {
     expect(listCalls()[listCalls().length - 1][0].q).toBe("python");
     await waitFor(() => expect(screen.queryByText("Searching your jobs...")).toBeNull());
   });
+});
+
+describe("Dashboard search for new jobs", () => {
+  const result = (over: object) => ({ found: 2246, stored: 0, new_old: 0, warning: null, ...over });
+
+  const search = async () => {
+    h.list.mockResolvedValue(page([job({})]));
+    mount();
+    await screen.findByText("Data Engineer");
+    fireEvent.click(screen.getAllByRole("button", { name: "Look for new jobs" })[0]);
+    await tick(100);
+  };
+  const ready = () => {
+    expect(h.search).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Searching/ })).toBeNull();
+    const button = screen.getAllByRole("button", { name: "Look for new jobs" })[0];
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+  };
+
+  it.each([
+    [{}, "Checked 2,246 openings, no new matches"],
+    [{ found: 1 }, "Checked 1 opening, no new matches"],
+    [{ stored: 5 }, "Added 5 new jobs (checked 2,246 openings)"],
+    [{ found: 1, stored: 1 }, "Added 1 new job (checked 1 opening)"],
+    [
+      { stored: 5, new_old: 2 },
+      "Added 5 new jobs (checked 2,246 openings) (2 already old, see Old jobs)",
+    ],
+  ])("says what a search did: %o", async (over, message) => {
+    h.search.mockResolvedValue(result(over));
+    await search();
+    expect(toast.success).toHaveBeenCalledWith(message);
+    ready();
+  });
+
+  it.each([
+    [0, "JSearch is at its limit."],
+    [1, "1 new job added. JSearch is at its limit."],
+    [2, "2 new jobs added. JSearch is at its limit."],
+  ])("keeps the source warning with %i new", async (stored, message) => {
+    h.search.mockResolvedValue(result({ stored, warning: "JSearch is at its limit." }));
+    await search();
+    expect(toast).toHaveBeenCalledWith(message, expect.anything());
+    ready();
+  });
+
+  it("frees the button when there are no credits left to score", async () => {
+    h.search.mockResolvedValue(result({ stored: 2 }));
+    // Credits are there when the button is pressed, gone when the search comes back.
+    h.status.mockResolvedValue({ rating_limit: 1, ratings_used: 1 }).mockResolvedValueOnce({});
+    await search();
+    expect(toast.error).toHaveBeenCalled();
+    ready();
+  });
+
+  it.each(["Search failed", "Search limit reached."])(
+    "frees the button after the error %s",
+    async (detail) => {
+      h.search.mockRejectedValue({ response: { data: { detail } } });
+      await search();
+      expect(toast.error).toHaveBeenCalled();
+      ready();
+    },
+  );
 });

@@ -418,13 +418,18 @@ export function Dashboard() {
       return crawlerApi.search();
     },
     onSuccess: async (res) => {
+      const count = (n: number, noun: string) =>
+        `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`;
       if (res.warning) {
         // A source failed: say so, never a bare "Found 0 jobs".
-        const got = res.stored > 0 ? `${res.stored} new jobs added. ` : "";
+        const got = res.stored > 0 ? `${count(res.stored, "new job")} added. ` : "";
         toast(`${got}${res.warning}`, { duration: 7000 });
       } else {
+        const checked = count(res.found, "opening");
         toast.success(
-          `Found ${res.found} jobs, ${res.stored} new` +
+          (res.stored > 0
+            ? `Added ${count(res.stored, "new job")} (checked ${checked})`
+            : `Checked ${checked}, no new matches`) +
             (res.new_old > 0 ? ` (${res.new_old} already old, see Old jobs)` : ""),
         );
       }
@@ -486,11 +491,11 @@ export function Dashboard() {
           toast.error(detail);
         }
       }
-      setLocalCrawling(false);
     },
+    // Runs after every outcome, including the early returns above.
+    onSettled: () => setLocalCrawling(false),
     onError: (err: any) => {
       if (err.message === "already_crawling") return;
-      setLocalCrawling(false);
       const detail = err.response?.data?.detail || "Search failed";
       if (detail.toLowerCase().includes("limit")) {
         toast.error(detail, { duration: 6000 });
