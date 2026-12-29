@@ -779,11 +779,7 @@ def _format_master_cv(user: dict, job: dict | None = None) -> str:
     for exp in structured.get("experience", []):
         bullets = "\n".join(f"    - {b}" for b in exp.get("bullets", []))
         # No title or dates on the CV: say nothing, never print "None @ ..." (the model copies it)
-        head = (
-            f"{exp['title']} @ {exp.get('company')}"
-            if exp.get("title")
-            else f"{exp.get('company')}"
-        )
+        head = " @ ".join(str(x) for x in (exp.get("title"), exp.get("company")) if x)
         span = (
             f" ({exp.get('start') or '?'} - {exp.get('end') or 'Present'})"
             if exp.get("start") or exp.get("end")
@@ -1377,7 +1373,7 @@ def _one_entry_per_job(roles: list, jobs: list[dict]) -> list:
     out = []
     for j, job in enumerate(jobs):
         role = found.get(j) or TailoredRole(
-            company=job["company"],
+            company=str(job.get("company") or ""),
             # has_real_metric=True: verbatim MASTER CV bullets, nothing to strip.
             bullets=[
                 TailoredBullet(text=b, has_real_metric=True)
@@ -1387,7 +1383,7 @@ def _one_entry_per_job(roles: list, jobs: list[dict]) -> list:
         out.append(
             role.model_copy(
                 update={
-                    "company": job["company"].strip(),
+                    "company": str(job.get("company") or "").strip(),
                     "title": str(job.get("title") or ""),
                     "start": str(job.get("start") or ""),
                 }
@@ -1784,7 +1780,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
 
     final_experience = _one_entry_per_job(
         final_experience,
-        [e for e in structured_cv.get("experience", []) if e.get("company")],
+        structured_cv.get("experience", []),
     )
 
     # Never show a bullet with no source line in the master CV, one per source line.

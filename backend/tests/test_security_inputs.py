@@ -386,3 +386,17 @@ async def test_jooble_page_fetch_follows_public_redirect(monkeypatch):
             client, "https://jobs.example.com/old"
         )
     assert "Python backend role" in text
+
+
+# AUDIT #14: "From a link" cut the page at 6,000 characters without a word.
+@pytest.mark.anyio
+@pytest.mark.parametrize("length,cut", [(6800, False), (13000, True)])
+async def test_link_text_keeps_12000_characters_and_says_when_cut(
+    monkeypatch, length, cut
+):
+    body = "<p>" + "a" * (length - 15) + " Fluent German.</p>"
+    _patch_transport(monkeypatch, lambda req: httpx.Response(200, html=body))
+    out = await url_fetch.fetch_job_page_text("https://jobs.example.com/1")
+    assert len(out["text"]) == min(length, 12000)
+    assert out["truncated"] is cut
+    assert ("Fluent German." in out["text"]) is not cut

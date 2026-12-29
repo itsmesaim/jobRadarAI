@@ -66,6 +66,25 @@ const PURPOSES = [
   },
 ] as const;
 
+/** Their own pick is gone: say so up front, not inside the Advanced rows. */
+function LostModel({ cfg }: { cfg: (typeof PURPOSES)[number] }) {
+  const { data } = useQuery({
+    queryKey: ["ai-models", cfg.purpose],
+    queryFn: () => userApi.getAiModels(cfg.purpose),
+  });
+  const replaced = data?.replaced;
+  if (!replaced) return null;
+  const now = data.models.find((m) => m.model === replaced.now)?.label || replaced.now;
+  return (
+    <p className="s2-note" role="status">
+      {cfg.label}: your model is no longer available.{" "}
+      {now
+        ? `We use ${now} now.`
+        : "Pick a new one under Advanced. We will not send your data to another company without asking you."}
+    </p>
+  );
+}
+
 function ModelRow({
   cfg,
   prefs,
@@ -268,6 +287,9 @@ export function AiSection() {
     <div className="s2-card">
       <h2>AI and credits</h2>
       <Allowance />
+      {PURPOSES.map((cfg) => (
+        <LostModel key={cfg.purpose} cfg={cfg} />
+      ))}
       <button
         type="button"
         className="s2-adv"

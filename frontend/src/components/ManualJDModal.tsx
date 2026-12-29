@@ -90,7 +90,11 @@ export function ManualJDModal({
         title: f.title || data.title.split("|")[0].trim().slice(0, 80),
       }));
       setTab("paste");
-      toast.success("Job details fetched, review and rate");
+      if (data.truncated)
+        toast("That page is long: we kept the first 12,000 characters. Check nothing is missing.", {
+          duration: 8000,
+        });
+      else toast.success("Job details fetched, review and rate");
     } catch {
       toast.error("Could not open that link. Paste the job description instead.");
       setTab("paste");

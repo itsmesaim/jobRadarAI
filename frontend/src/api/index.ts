@@ -293,7 +293,7 @@ export const jobsApi = {
 
   fetchUrl: async (url: string) => {
     const res = await api.post("/jobs/fetch-url", { url });
-    return res.data as { title: string; text: string };
+    return res.data as { title: string; text: string; truncated?: boolean };
   },
 
   updateStatus: async (id: string, status: JobStatus, reason?: string | null) => {
@@ -666,6 +666,8 @@ export const userApi = {
     return res.data as {
       models: AiModelCatalogEntry[];
       chosen?: { provider: string; model: string; est_credits: number | null } | null;
+      /** The user's own pick is gone. now = the model used instead, "" = nothing until they pick. */
+      replaced?: { now: string } | null;
     };
   },
 

@@ -170,7 +170,8 @@ async def cv_preview(
     except PdfCompileError as exc:
         logger.warning("CV preview failed (%s): %s", preset, exc)
         raise HTTPException(
-            status_code=500, detail="Could not draw the preview. Try again."
+            status_code=500,
+            detail=exc.public or "Could not draw the preview. Try again.",
         )
     return Response(
         content=png,
@@ -531,7 +532,12 @@ async def get_available_ai_models(
             "model": mdl,
             "est_credits": est["credits"] if est else None,
         }
-    return {"models": models, "chosen": chosen}
+    from services.ai_models import chosen_model, lost_pick
+
+    replaced = None
+    if await lost_pick(user, purpose):  # their choice is gone: say what runs instead
+        replaced = {"now": (await chosen_model(user, purpose))[1]}
+    return {"models": models, "chosen": chosen, "replaced": replaced}
 
 
 @router.get("/cv-latex-template")

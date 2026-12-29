@@ -910,7 +910,6 @@ def test_spelling_mismatch_is_found_for_every_variant_the_cv_really_has():
     got = dict(kc.spelling_mismatches(TERMS_SP, JD_SP, CV_SP, CV_SP))
     assert got == {
         "ReactJS": "React.js",
-        "node": "Node.js",
         "NextJS": "Next.js",
         "Postgres": "PostgreSQL",
         "CICD": "CI/CD",
@@ -1563,3 +1562,23 @@ def test_a_lone_duty_noun_is_not_a_term():
         title="Analyst",
         own_skills=[],
     ) == ["SQL"]
+
+
+# AUDIT #24: true text was rewritten because "node" and "React Native" counted as
+# Node.js and React.js.
+def test_a_cluster_node_and_react_native_are_not_node_js_or_react_js():
+    text = (
+        "Ran a 12-node cluster. Built React Native apps. We react to alerts. "
+        "Skills Node.js React.js"
+    )
+    jd = "We need Node.js and React.js."
+    master = "Node.js React.js React Native 12-node cluster"
+    cv = "Ran a 12-node cluster. Built React Native apps. We react to alerts."
+    assert kc.spelling_mismatches(["Node.js", "React.js"], jd, cv, master) == []
+    assert not kc.term_in_text("Node.js", "Ran a 12-node cluster")
+    assert not kc.term_in_text("React", "Built React Native apps")
+    assert kc.term_in_text("React Native", text)
+    assert kc.term_in_text("React", "Built apps in React and React Native")
+    assert kc.term_in_text("React.js", "ReactJS") and kc.term_in_text(
+        "Node.js", "NodeJS"
+    )

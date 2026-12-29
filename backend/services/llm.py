@@ -31,6 +31,7 @@ or RATING_PROVIDER - they're a cheap, working cosine-prefilter step, not
 worth switching when the main/rating providers change.
 """
 
+import re
 from functools import lru_cache
 
 from langchain_core.language_models import BaseChatModel
@@ -193,22 +194,49 @@ def _make_llm(provider: str, model: str, **extra) -> BaseChatModel:
         return ChatOpenAI(**params)
 
     if p == "anthropic":
-        from langchain_anthropic import ChatAnthropic
-
         resolved_model = model or settings.anthropic_model
         if not resolved_model:
             raise ValueError("No ANTHROPIC_MODEL set in .env for anthropic provider.")
-        return ChatAnthropic(
-            api_key=_require_key("anthropic", provider_api_key("anthropic")),
-            model=resolved_model,
-            temperature=0.1,
+        params = {
+            "api_key": _require_key("anthropic", provider_api_key("anthropic")),
+            "model": resolved_model,
+            "temperature": 0.1,
+            # A name the library does not know is held to 4,096: too short for a CV.
+            "max_tokens": 16000,
             **extra,
-        )
+        }
+        return _claude_class()(**params)
 
     raise ValueError(
         f"Unknown LLM provider: {p!r}. Use 'ollama', 'xai' (or grok), "
         "'anthropic' (or claude), 'mistral', 'openai', or 'deepseek'."
     )
+
+
+# The Claude models that still accept a temperature and a forced tool call. Newer ones, and
+# names not known here, answer 400 to both.
+_OLDER_CLAUDE = re.compile(
+    r"claude-(3|(opus|sonnet|haiku)-4(-[0-6])?(-\d{8}|-latest)?$)"
+)
+
+
+@lru_cache(maxsize=1)
+def _claude_class():
+    from langchain_anthropic import ChatAnthropic
+
+    class Claude(ChatAnthropic):
+        def _get_request_payload(self, *args, **kwargs):
+            payload = super()._get_request_payload(*args, **kwargs)
+            if not _OLDER_CLAUDE.match(self.model):
+                payload.pop("temperature", None)
+            return payload
+
+        def with_structured_output(self, schema, *, method="function_calling", **kw):
+            if not _OLDER_CLAUDE.match(self.model):
+                method = "json_schema"  # function calling would force a tool call
+            return super().with_structured_output(schema, method=method, **kw)
+
+    return Claude
 
 
 def structured_output_kwargs(provider: str | None) -> dict:

@@ -12,6 +12,7 @@ from docx.enum.text import WD_COLOR_INDEX
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
+import fitz
 
 from routes import users as users_routes
 from scripts import warm_tex_cache
@@ -216,3 +217,139 @@ def test_warm_tex_cache_gets_a_minimal_environment(runs, monkeypatch, tmp_path):
     warm_tex_cache.main()
     assert runs and all(SECRET not in env.values() for env in runs)
     assert runs[0]["HOME"] == os.environ["HOME"] and "TECTONIC_CACHE_DIR" in runs[0]
+
+
+# AUDIT #13: header, text box, nested table and content control text was lost,
+# tables moved to the end, and a merged cell was repeated.
+def test_word_text_keeps_every_part_in_its_place():
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    def build(doc):
+        doc.sections[0].header.paragraphs[0].text = "Riley Doe riley@example.com"
+        doc.add_paragraph("Experience")
+        table = doc.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "Engineer, Northwind, 2018 - 2022"
+        table.cell(0, 1).text = "Built things at Northwind"
+        table.cell(1, 0).merge(table.cell(1, 1)).text = "Merged once"
+        table.cell(0, 1).add_table(rows=1, cols=1).cell(0, 0).text = "Nested degree"
+        doc.add_paragraph("Education")
+        sdt = parse_xml(
+            f"<w:sdt {nsdecls('w')}><w:sdtContent><w:p><w:r><w:t>Control text</w:t>"
+            "</w:r></w:p></w:sdtContent></w:sdt>"
+        )
+        box = parse_xml(
+            f'<w:p {nsdecls("w")} xmlns:mc="http://schemas.openxmlformats.org/markup-'
+            'compatibility/2006"><w:r><mc:AlternateContent><mc:Choice Requires="wps">'
+            "<w:txbxContent><w:p><w:r><w:t>Skills in a box</w:t></w:r></w:p>"
+            "</w:txbxContent></mc:Choice><mc:Fallback><w:txbxContent><w:p><w:r>"
+            "<w:t>Skills in a box</w:t></w:r></w:p></w:txbxContent></mc:Fallback>"
+            "</mc:AlternateContent></w:r></w:p>"
+        )
+        end = doc.element.body[-1]  # sectPr
+        end.addprevious(sdt)
+        end.addprevious(box)
+
+    lines = _docx(build).split("\n")
+    assert lines == [
+        "Riley Doe riley@example.com",
+        "Riley, Python developer",
+        "Experience",
+        "Engineer, Northwind, 2018 - 2022",
+        "Built things at Northwind",
+        "Nested degree",
+        "Merged once",
+        "Education",
+        "Control text",
+        "Skills in a box",
+    ]
+
+
+# AUDIT #25: a job with no company name disappeared from the CV.
+def test_a_job_without_a_company_stays_on_the_cv():
+    from types import SimpleNamespace
+
+    from services import apply_pack as ap
+    from services.cv_latex_boilerplate import assemble_tailored_tex
+
+    job_entry = {"title": "Freelance Developer", "bullets": ["Built sites"]}
+    user = {"cv": {"structured": {"experience": [job_entry]}}}
+    roles = ap._one_entry_per_job([], [job_entry])
+    assert [r.title for r in roles] == ["Freelance Developer"]
+    parsed = SimpleNamespace(
+        tailored_experience=roles,
+        tailored_summary="s",
+        selected_projects=[],
+        selected_skills=[],
+    )
+    tex, dropped = assemble_tailored_tex(user, {"title": "Dev"}, parsed)
+    assert not dropped
+    assert "\\textbf{Freelance Developer}" in tex and "Built sites" in tex
+    assert "\\textit{}" not in tex and "None" not in ap._format_master_cv(user)
+
+
+# AUDIT #22: # or % in a project link broke the Slate template.
+@needs_tectonic
+@pytest.mark.parametrize("preset", ["slate", "classic"])
+def test_project_link_with_hash_or_percent_compiles(preset):
+    from services import pdf_compile
+    from services.cv_latex_boilerplate import personalize_boilerplate
+
+    user = {
+        "cv_template_preset": preset,
+        "cv": {
+            "structured": {
+                "name": "Riley",
+                "projects": [
+                    {
+                        "name": "Tool",
+                        "live_url": "https://example.com/a%20b#demo",
+                        "bullets": ["Built it"],
+                    }
+                ],
+            }
+        },
+    }
+    pdf, _ = pdf_compile.compile_tex_to_pdf(personalize_boilerplate(user))
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        links = [link.get("uri") for page in doc for link in page.get_links()]
+    assert "https://example.com/a%20b#demo" in links
+
+
+# AUDIT #23: scripts Latin Modern lacks printed as empty boxes.
+@needs_tectonic
+@pytest.mark.parametrize("preset", ["slate", "classic"])
+def test_other_scripts_and_symbols_print(preset):
+    from services import pdf_compile
+    from services.cv_latex_boilerplate import personalize_boilerplate
+
+    words = ["Иван Петров", "Ελληνικά", "₹12", "≥99", "✓", "東京開発", "서울"]
+    user = {
+        "cv_template_preset": preset,
+        "cv": {"structured": {"name": words[0], "summary": " ".join(words)}},
+    }
+    pdf, _ = pdf_compile.compile_tex_to_pdf(personalize_boilerplate(user))
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        text = "".join(page.get_text() for page in doc)
+    for word in words:
+        assert word in text, word
+
+
+@needs_tectonic
+def test_long_chinese_text_wraps():
+    from services import pdf_compile
+
+    tex = "\\documentclass{article}\\begin{document}" + "開" * 200 + "\\end{document}"
+    pdf, _ = pdf_compile.compile_tex_to_pdf(tex)
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        lines = [x for x in doc[0].get_text().split("\n") if "開" in x]
+    assert len(lines) > 3 and sum(x.count("開") for x in lines) == 200
+
+
+@needs_tectonic
+def test_a_letter_no_font_has_stops_the_pdf_and_says_so():
+    from services import pdf_compile
+
+    tex = "\\documentclass{article}\\begin{document}Hello ᚠᚢ\\end{document}"
+    with pytest.raises(pdf_compile.PdfCompileError, match="cannot print"):
+        pdf_compile.compile_tex_to_pdf(tex)

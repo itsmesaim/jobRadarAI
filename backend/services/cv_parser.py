@@ -129,7 +129,7 @@ def _on(element) -> bool:
     return element.get(qn("w:val")) not in ("0", "false", "off")
 
 
-def _drop_hidden_runs(doc) -> None:
+def _drop_hidden_runs(doc, root) -> None:
     """Remove the runs of a Word file that a person cannot see: marked hidden, under 3pt,
     or the colour of what is behind them. As in PDFs, light text on a dark fill stays.
     """
@@ -212,7 +212,7 @@ def _drop_hidden_runs(doc) -> None:
                 break
         return max(abs(a - b) for a, b in zip(ink, behind)) < _MIN_CONTRAST
 
-    for paragraph in list(doc.element.body.iter(qn("w:p"))):
+    for paragraph in list(root.iter(qn("w:p"))):
         for run in list(paragraph.iter(qn("w:r"))):
             if hidden(run, paragraph):
                 run.getparent().remove(run)
@@ -227,18 +227,43 @@ def _check_unpacked_size(file_bytes: bytes) -> None:
         raise ValueError(_TOO_BIG)
 
 
+# Where Word keeps a second copy of a text box for older readers.
+_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+
+
+def _docx_lines(root) -> list[str]:
+    """One line per paragraph, in document order: body, tables inside tables, text boxes
+    and content controls alike. A merged cell is one element, so it is read once."""
+    text_tags = {qn("w:t"): None, qn("w:tab"): "\t", qn("w:br"): "\n", qn("w:cr"): "\n"}
+    lines: dict = {}
+    for node in root.iter(*text_tags):
+        if node.tag == qn("w:tab") and node.getparent().tag != qn("w:r"):
+            continue  # a tab stop setting, not a tab
+        if next(node.iterancestors(_FALLBACK), None) is not None:
+            continue
+        paragraph = next(node.iterancestors(qn("w:p")), None)
+        lines.setdefault(paragraph, []).append(text_tags[node.tag] or node.text or "")
+    return [line for parts in lines.values() if (line := "".join(parts)).strip()]
+
+
 def extract_text_from_docx(file_bytes: bytes) -> str:
     _check_unpacked_size(file_bytes)
     doc = DocxDocument(io.BytesIO(file_bytes))
-    _drop_hidden_runs(doc)
-    paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-    for table in doc.tables:
-        for row in table.rows:
-            paragraphs.extend(cell.text for cell in row.cells if cell.text.strip())
-    raw = "\n".join(paragraphs).strip()
+    headers, footers = [], []
+    for rel in doc.part.rels.values():
+        for found, kind in ((headers, "/header"), (footers, "/footer")):
+            if not rel.is_external and rel.reltype.endswith(kind):
+                found.append(rel.target_part.element)
+    for root in (doc.element.body, *headers, *footers):
+        _drop_hidden_runs(doc, root)
+    body = _docx_lines(doc.element.body)
+    # First-page and even-page headers usually repeat the default one: read each once.
+    above = dict.fromkeys("\n".join(_docx_lines(h)) for h in headers)
+    below = dict.fromkeys("\n".join(_docx_lines(f)) for f in footers)
+    raw = "\n".join([*above, *body, *below]).strip()
     if not raw:
         raise ValueError("Word document appears to be empty.")
-    # .text drops hyperlink addresses. Contact links often sit in the page header.
+    # The text above has no hyperlink addresses. Contact links often sit in the header.
     parts = [doc.part]
     for section in doc.sections:
         if not section.header.is_linked_to_previous:

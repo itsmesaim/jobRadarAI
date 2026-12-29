@@ -184,7 +184,7 @@ async def model_health(refresh: bool = False, user=Depends(get_current_user)):
 
     if refresh or not mh.HEALTH["checked_at"]:
         await mh.check_default_models()
-    return mh.HEALTH
+    return await mh.current()
 
 
 class AiModelTest(BaseModel):
@@ -197,6 +197,12 @@ async def test_ai_model(payload: AiModelTest, user=Depends(get_current_user)):
     """One tiny call with no user data: {ok, error}. Raw error goes to logs."""
     _require_admin(user)
     return await probe_model(payload.provider.strip(), payload.model.strip())
+
+
+_KEEP_A_DEFAULT = (
+    "This is the default model. Choose another default first, then switch it off or "
+    "remove it."
+)
 
 
 async def _require_price(provider: str, model: str) -> None:
@@ -285,6 +291,8 @@ async def edit_ai_model(
         or renamed_while_on
     ):
         await _require_price(new_provider, new_model)
+    if current.get("is_default") and fields.get("active") is False:
+        raise HTTPException(status_code=422, detail=_KEEP_A_DEFAULT)
     if fields.get("is_default") and not fields.get(
         "active", current.get("active", True)
     ):
@@ -402,6 +410,9 @@ async def set_ai_provider_throttle(
 @router.delete("/ai-models/{catalog_id}")
 async def remove_ai_model(catalog_id: str, user=Depends(get_current_user)):
     _require_admin(user)
+    row = await get_database().rating_models.find_one({"_id": ObjectId(catalog_id)})
+    if row and row.get("is_default"):
+        raise HTTPException(status_code=422, detail=_KEEP_A_DEFAULT)
     deleted = await delete_model(catalog_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Model not found.")

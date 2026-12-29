@@ -20,6 +20,7 @@ vi.mock("react-hot-toast", () => {
 });
 
 import { useAuthStore } from "../hooks/useStores";
+import toast from "react-hot-toast";
 import { AdminPage } from "./Admin";
 
 window.matchMedia = () =>
@@ -63,6 +64,20 @@ describe("admin Save button", () => {
       target: { value: "called them" },
     });
     expect(await save()).toEqual(["/adm", "u2", { notes: "called them" }]);
+  });
+
+  it("Full (12h) on a live pass restarts it and shows the new end time", async () => {
+    h.user.full_access_until = new Date(Date.now() + 3600e3).toISOString();
+    const end = "2030-05-05T12:00:00+00:00";
+    h.updateAccess.mockResolvedValue({ full_access_until: end });
+    await manage();
+    fireEvent.click(screen.getByRole("button", { name: "Full (12h)" }));
+    expect((await save())[2]).toEqual({ full_access_duration_hours: 12 });
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        expect.stringContaining(new Date(end).toLocaleString()),
+      ),
+    );
   });
 
   it("Free tier asks for a reset and sends no limits", async () => {

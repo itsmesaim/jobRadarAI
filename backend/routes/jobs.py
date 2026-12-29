@@ -1758,7 +1758,8 @@ async def get_apply_pack_cv_pdf(job_id: str, user=Depends(get_current_user)):
     except PdfCompileError as exc:
         print(f"[apply_pack] CV PDF compile failed job={job_id}: {exc}", flush=True)
         raise HTTPException(
-            status_code=500, detail="Could not compile the CV PDF. Try again."
+            status_code=500,
+            detail=exc.public or "Could not compile the CV PDF. Try again.",
         )
     print(
         f"[apply_pack] CV PDF ok job={job_id} bytes={len(pdf_bytes)} "
@@ -1801,7 +1802,8 @@ async def get_apply_pack_cover_letter_pdf(job_id: str, user=Depends(get_current_
             flush=True,
         )
         raise HTTPException(
-            status_code=500, detail="Could not compile the cover letter PDF. Try again."
+            status_code=500,
+            detail=exc.public or "Could not compile the cover letter PDF. Try again.",
         )
     print(
         f"[apply_pack] cover-letter PDF ok job={job_id} bytes={len(pdf_bytes)}",

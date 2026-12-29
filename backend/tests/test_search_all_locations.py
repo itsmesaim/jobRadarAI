@@ -211,3 +211,61 @@ async def test_jsearch_sends_the_country_of_each_place(mongo_db, monkeypatch):
         "Dublin, Ireland": "ie", "Cork, Ireland": "ie", "Madrid, Spain": "es",
         "Barcelona, Spain": "es", "Poland": "pl",
     }  # fmt: skip
+
+
+# AUDIT #8: the first location filled the scheduled cap, so the others were never asked.
+def _full_page(prefix):
+    jd = "We build Python services for logistics customers. " * 8
+    calls = {"n": 0}
+
+    def jobs():
+        calls["n"] += 1
+        return [
+            {
+                "job_title": f"Software Engineer {calls['n']}-{i}",
+                "employer_name": f"{prefix} {calls['n']}-{i}",
+                "job_description": jd,
+                "job_apply_link": f"https://example.com/{calls['n']}/{i}",
+                "title": f"Software Engineer {calls['n']}-{i}",
+                "company": f"{prefix} {calls['n']}-{i}",
+                "link": f"https://example.com/{calls['n']}/{i}",
+                "snippet": jd,
+            }
+            for i in range(10)
+        ]
+
+    return jobs
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("source", ["jooble", "jsearch"])
+async def test_a_small_cap_is_shared_by_every_location(mongo_db, monkeypatch, source):
+    module = {"jooble": jooble, "jsearch": js}[source]
+    jobs = _full_page(source)
+    w = Wire(monkeypatch, module, {})
+    real = httpx._client.AsyncClient
+
+    def handler(request):
+        w.requests.append(request)
+        found = jobs()
+        body = {"jobs": found} if source == "jooble" else {"data": {"jobs": found}}
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(
+        module.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler)),
+    )
+    if source == "jooble":
+
+        async def page_text(client, url):
+            return "We build Python services for logistics customers. " * 8
+
+        monkeypatch.setattr(jooble, "_fetch_full_text", page_text)
+    user = await _user(mongo_db, secondary_roles=[], key_skills=[])
+    crawl = getattr(module, f"crawl_jobs_for_user_{source}")
+    res = await crawl(user, max_stored=8)
+
+    stored = [j["search_location"] async for j in mongo_db.jobs.find()]
+    assert set(stored) == set(PLACES), stored
+    assert res["stored"] == 8

@@ -141,6 +141,8 @@ type AccessLevel = "free" | "limited" | "full" | "temp_12h" | "temp_1d";
 
 interface EditForm {
   access_level: AccessLevel;
+  // The admin pressed a timed button: restart it, even if a pass is already running.
+  restart?: boolean;
   // "" represents a field the user has cleared while typing a new value -
   // it must NOT be coerced to 0 immediately, or the input becomes
   // impossible to clear (every keystroke re-adds a leading "0").
@@ -331,7 +333,7 @@ function UserEditForm({
 }) {
   const handleAccessLevelChange = (level: AccessLevel) => {
     // The limits stay as they are: only "Custom limits" sends them.
-    setForm({ ...form, access_level: level });
+    setForm({ ...form, access_level: level, restart: level.startsWith("temp_") });
   };
 
   return (
@@ -381,7 +383,9 @@ function UserEditForm({
         >
           {form.access_level === "full"
             ? "Full access grants unlimited searches, ratings, and AI tokens."
-            : "Temporary full access for the selected period."}
+            : form.restart
+              ? `Saving starts it now: ${form.access_level === "temp_12h" ? "12 hours" : "1 day"} from now.`
+              : "Temporary full access for the selected period."}
         </div>
       )}
 
@@ -747,7 +751,8 @@ export function buildAccessPayload(form: EditForm, before: EditForm): Record<str
   if (level === "full") {
     if (levelChanged) payload.full_access = true;
   } else if (level === "temp_12h" || level === "temp_1d") {
-    if (levelChanged) payload.full_access_duration_hours = level === "temp_12h" ? 12 : 24;
+    if (levelChanged || form.restart)
+      payload.full_access_duration_hours = level === "temp_12h" ? 12 : 24;
   } else {
     if (levelChanged) payload.full_access = false;
     // The server drops the private limits, so no number here can pin or unlimit the user.
@@ -824,8 +829,14 @@ function UserDetailModal({
     setBusy(true);
     try {
       const payload = buildAccessPayload(form, buildFormFromUser(user));
-      await adminApi.updateAccess(basePath, user.id, payload);
-      toast.success("Access updated");
+      const res = await adminApi.updateAccess(basePath, user.id, payload);
+      const until = payload.full_access_duration_hours ? res?.full_access_until : null;
+      toast.success(
+        until
+          ? `Access updated. Full access ends ${new Date(until).toLocaleString()}`
+          : "Access updated",
+      );
+      setForm((f) => ({ ...f, restart: false }));
       setEditingAccess(false);
       onChanged();
     } catch {

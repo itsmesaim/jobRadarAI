@@ -470,3 +470,27 @@ def test_calling_work_personal_or_spare_time_needs_a_source():
         ["E2.2"],
         WARD,
     )
+
+
+# AUDIT #16 and #88: facts the user gave were missing from the fact sheet.
+def test_skill_notes_and_languages_back_a_claim():
+    from services import claim_check as cc
+
+    user = {
+        "cv": {"structured": {"languages": ["German (fluent)"]}},
+        "skill_overrides": {"Kubernetes": "Ran a 40 node cluster for 3 years"},
+    }
+    facts = cc.fact_sheet(user, {"title": "Engineer"})
+    assert facts["L1"] == "German (fluent)"
+    assert facts["O1"] == "Kubernetes: Ran a 40 node cluster for 3 years"
+    for line, ids in (
+        ("I speak fluent German.", ["L1"]),
+        ("I ran a 40 node Kubernetes cluster for 3 years.", ["O1"]),
+    ):
+        assert cc.code_problems(line, "letter", ids, facts) == []
+    assert (
+        cc.code_problems(
+            "Kubernetes operator with 3 years on clusters.", "summary", ["O1"], facts
+        )
+        == []
+    )

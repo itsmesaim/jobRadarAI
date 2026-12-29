@@ -29,8 +29,7 @@ _ALIASES = {
     "golang": "go",
     "mongo": "mongodb",
     "tf": "terraform",
-    "react": "reactjs",
-    "node": "nodejs",
+    "react": "reactjs",  # but not in "React Native", see _is_react_native
 }
 
 
@@ -242,6 +241,10 @@ def _tokens(text: str) -> list[str]:
     return [_canon(t) for t in _TOKEN.findall((text or "").lower())]
 
 
+def _is_react_native(tokens: list[str], i: int) -> bool:
+    return tokens[i] == "react" and tokens[i + 1 : i + 2] == ["native"]
+
+
 def _compacts(tokens: list[str], longest: int) -> set[str]:
     """Every run of 1..longest neighbouring tokens, joined: 'node js' -> 'nodejs'."""
     out = set()
@@ -249,6 +252,8 @@ def _compacts(tokens: list[str], longest: int) -> set[str]:
         joined = ""
         for n in range(min(longest, len(tokens) - i)):
             joined += tokens[i + n]
+            if n == 0 and _is_react_native(tokens, i):
+                continue  # another framework, not React
             key = _strip(joined)
             out.add(key)
             if key in _ALIAS:
@@ -489,6 +494,11 @@ def variant_spans(form: str, text: str) -> list[tuple[int, int, str]]:
         hit = None
         for n in range(min(n_form + 2, len(toks) - i), 0, -1):  # longest first
             key = _joined([t[2] for t in toks[i : i + n]])
+            if n == 1 and (
+                _is_react_native([t[2] for t in toks[i : i + 2]], 0)
+                or text[toks[i][0] : toks[i][1]] == "react"  # the verb
+            ):
+                continue
             if key == want:
                 hit = (toks[i][0], toks[i + n - 1][1], n)
                 break

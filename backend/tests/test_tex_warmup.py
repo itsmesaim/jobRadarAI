@@ -69,3 +69,10 @@ def test_selfcheck_names_the_failing_template(monkeypatch):
     out = pdf_compile.sandbox_selfcheck()
     assert out["ok"] is False
     assert "COVER_LETTER" in out["error"] and "size11.clo" in out["error"]
+
+
+def test_warm_documents_fetch_what_a_plain_users_template_needs():
+    """A custom template that is just article.cls uses fonts no built-in template loads."""
+    warm = "\n".join(t for _n, t in tpl.warm_documents())
+    for size in (10, 11, 12):
+        assert f"\\documentclass[{size}pt]{{article}}" in warm

@@ -228,3 +228,22 @@ async def test_crawl_keeps_only_the_right_role_in_the_right_place(
     assert out["stored"] == 1
     kept = await mongo_db.jobs.find_one({"crawled_by": str(res.inserted_id)})
     assert kept["url"] == "https://x.test/1"
+
+
+# AUDIT #9: "City, ST" is the usual US board format and was dropped.
+@pytest.mark.parametrize(
+    "where",
+    [
+        "Chicago, IL", "Boston, MA", "Mountain View, California", "Denver, CO",
+        "Atlanta, Georgia", "Washington, DC",
+    ],
+)  # fmt: skip
+def test_location_ok_us_city_and_state(where):
+    assert ats._location_ok({"markets": [{"country": "United States"}]}, where)
+
+
+@pytest.mark.parametrize(
+    "where", ["Toronto, CA", "Berlin, DE", "Tbilisi, Georgia", "Pune, IN", "Sydney"]
+)
+def test_location_ok_us_card_refuses_other_places(where):
+    assert not ats._location_ok({"markets": [{"country": "United States"}]}, where)

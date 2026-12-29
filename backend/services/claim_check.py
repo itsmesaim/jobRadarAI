@@ -142,6 +142,11 @@ def fact_sheet(user: dict, job: dict) -> dict[str, str]:
         facts[f"D{n}"] = " ".join(str(v) for v in d.values() if v)
     for n, c in enumerate(cv.get("certifications") or [], 1):
         facts[f"C{n}"] = str(c)
+    for n, lang in enumerate(cv.get("languages") or [], 1):
+        facts[f"L{n}"] = str(lang)
+    # Experience the user confirmed themselves (Settings, or the Accept card in chat).
+    for n, (skill, note) in enumerate((user.get("skill_overrides") or {}).items(), 1):
+        facts[f"O{n}"] = f"{skill}: {note}"
     if (user.get("about_me") or "").strip():
         facts["A"] = user["about_me"].strip()
     lines = [job.get("title"), job.get("company"), job.get("location")]
@@ -236,7 +241,7 @@ def _unlisted_titles(text: str, kind: str, facts: dict) -> list[str]:
     listed = [
         _words(v.split(" at ")[0]) for k, v in facts.items() if re.fullmatch(r"E\d+", k)
     ]
-    listed += [_words(v) for k, v in facts.items() if k[0] in "SADC"]
+    listed += [_words(v) for k, v in facts.items() if k[0] in "SADCO"]
     found = _HELD.findall(text)
     if kind == "summary":
         found += _HEADLINE.findall(text)

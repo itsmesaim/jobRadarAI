@@ -263,3 +263,16 @@ def names_other_country(location: str, card: dict) -> bool:
             named.add(country)
     named.discard("ireland") if want == "ireland" else None
     return bool(named) and want not in named
+
+
+def in_the_us(location: str) -> bool:
+    """ "Chicago, IL" or "Austin, Texas": a US state name or code, and no place that is
+    clearly elsewhere ("Berlin, DE", "Toronto, CA")."""
+    for country, words in _COUNTRY_WORDS.items():
+        if country != "united states" and any(_has(location, w) for w in words):
+            return False
+    if _has(location, "tbilisi") or location.strip().lower() == "georgia":
+        return False
+    if any(_has(location, st) for st in _US_STATES):
+        return True
+    return any(part.strip() in _US_CODES for part in re.split(r"[,/|]", location))

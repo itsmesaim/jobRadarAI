@@ -1175,27 +1175,28 @@ export function AdminOps({ basePath, only }: { basePath: string; only?: Tab }) {
   const [log, setLog] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
 
-  const load = useCallback(async () => {
+  const [failed, setFailed] = useState<Partial<Record<Tab, boolean>>>({});
+
+  // Each part loads on its own: a slow or failed one never blanks another.
+  const load = useCallback(() => {
     if (!basePath) return;
-    try {
-      const [h, b, i, l] = await Promise.all([
-        adminApi.healthReport(basePath),
-        adminApi.billing(basePath),
-        adminApi.inbox(basePath, showAll ? "all" : "open"),
-        adminApi.systemLog(basePath),
-      ]);
-      setHealth(h);
-      setBilling(b);
-      setBox(i);
-      setLog(l);
-      adminApi
-        .listUsers(basePath, 1, 200)
-        .then((r) => setUsers(r.users || []))
-        .catch(() => {});
-    } catch {
-      toast.error("Could not load the admin overview");
-    }
-  }, [basePath, showAll]);
+    const get = <T,>(key: Tab, call: () => Promise<T>, set: (v: T) => void) => {
+      if (only && only !== key) return;
+      setFailed((f) => ({ ...f, [key]: false }));
+      call()
+        .then(set)
+        .catch(() => setFailed((f) => ({ ...f, [key]: true })));
+    };
+    get("health", () => adminApi.healthReport(basePath), setHealth);
+    get("billing", () => adminApi.billing(basePath), setBilling);
+    get("inbox", () => adminApi.inbox(basePath, showAll ? "all" : "open"), setBox);
+    get("log", () => adminApi.systemLog(basePath), setLog);
+    get(
+      "mail",
+      () => adminApi.listUsers(basePath, 1, 200),
+      (r) => setUsers(r.users || []),
+    );
+  }, [basePath, showAll, only]);
 
   useEffect(() => {
     load();
@@ -1205,6 +1206,10 @@ export function AdminOps({ basePath, only }: { basePath: string; only?: Tab }) {
     await adminApi.setInboxStatus(basePath, m.id, m.status === "open" ? "done" : "open");
     load();
   };
+
+  // Mail and Announcements need nothing first.
+  const loaded: Partial<Record<Tab, unknown>> = { health, billing, inbox: box, log };
+  const waiting = active in loaded && !loaded[active];
 
   const worst =
     billing?.providers.find((p: any) => p.status === "empty") ||
@@ -1265,12 +1270,25 @@ export function AdminOps({ basePath, only }: { basePath: string; only?: Tab }) {
         </div>
       )}
 
-      {active === "health" && <Health h={health} />}
+      {failed[active] ? (
+        <p role="alert" className="ops-empty">
+          Could not load this.{" "}
+          <button className="btn btn-ghost btn-sm" onClick={load}>
+            Retry
+          </button>
+        </p>
+      ) : (
+        waiting && <p className="ops-empty">Loading...</p>
+      )}
+
+      {active === "health" && health && <Health h={health} />}
       {active === "news" && <NewsTab basePath={basePath} />}
       {active === "mail" && <MailTab basePath={basePath} users={users} />}
-      {active === "billing" && <Billing basePath={basePath} data={billing} reload={load} />}
+      {active === "billing" && billing && (
+        <Billing basePath={basePath} data={billing} reload={load} />
+      )}
 
-      {active === "inbox" && (
+      {active === "inbox" && box && (
         <div>
           <div className="ops-toolbar">
             <label style={{ fontSize: 13 }}>
@@ -1281,9 +1299,9 @@ export function AdminOps({ basePath, only }: { basePath: string; only?: Tab }) {
               />{" "}
               Show done
             </label>
-            {box && <span className="ops-count">{box.open_count} open</span>}
+            <span className="ops-count">{box.open_count} open</span>
           </div>
-          {box?.messages.length ? (
+          {box.messages.length ? (
             box.messages.map((m) => (
               <div
                 key={m.id}
@@ -1321,7 +1339,7 @@ export function AdminOps({ basePath, only }: { basePath: string; only?: Tab }) {
         </div>
       )}
 
-      {active === "log" && (
+      {active === "log" && log && (
         <div>
           <h3 style={{ fontSize: 14, margin: "0 0 6px" }}>Job source alerts</h3>
           {log?.source_alerts.length ? (

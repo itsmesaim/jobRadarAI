@@ -522,3 +522,17 @@ async def test_startup_records_the_sandbox_check_for_admin(monkeypatch):
     )
     await model_health._safe_check()
     assert model_health.HEALTH["latex"] == {"ok": False, "error": "bwrap missing"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["cv", "cover-letter"])
+async def test_the_user_is_told_which_letters_cannot_print(
+    app_client, monkeypatch, kind
+):
+    def refuse(tex, timeout_s=60):
+        raise pdf_compile.PdfGlyphError("ᚠ")
+
+    monkeypatch.setattr(pdf_compile, "_compile", refuse)
+    monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
+    r = await app_client.get(f"/jobs/abc/apply-pack/{kind}.pdf")
+    assert r.status_code == 500 and "ᚠ" in r.json()["detail"]

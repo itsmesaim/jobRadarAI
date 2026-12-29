@@ -20,6 +20,7 @@ from fastapi import HTTPException, status
 
 _MAX_BYTES = 512_000
 _TIMEOUT = 12.0
+_MAX_TEXT = 12_000  # characters of page text kept: what the rating reads
 
 _BLOCKED_HOSTNAMES = frozenset(
     {
@@ -61,7 +62,7 @@ class _TextExtractor(HTMLParser):
 
     @property
     def text(self) -> str:
-        return re.sub(r"\s+", " ", " ".join(self._parts)).strip()[:6000]
+        return re.sub(r"\s+", " ", " ".join(self._parts)).strip()
 
     @property
     def title(self) -> str:
@@ -235,7 +236,7 @@ async def get_page(
         return resp.status_code, data.decode("utf-8", errors="replace")
 
 
-def page_text(html: str) -> tuple[str, str]:
+def page_text(html: str, limit: int = _MAX_TEXT) -> tuple[str, str]:
     """(title, readable text) of a fetched page."""
     parser = _TextExtractor()
     parser.feed(html)
@@ -243,10 +244,10 @@ def page_text(html: str) -> tuple[str, str]:
     if not title:
         match = re.search(r"<title[^<>]{0,200}>([^<]{1,500})</title>", html, re.I)
         title = match.group(1).strip() if match else ""
-    return title, parser.text
+    return title, parser.text[:limit]
 
 
-async def fetch_job_page_text(url: str) -> dict[str, str]:
+async def fetch_job_page_text(url: str) -> dict:
     async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
         try:
             resp = await get_with_safe_redirects(
@@ -284,11 +285,16 @@ async def fetch_job_page_text(url: str) -> dict[str, str]:
         except LookupError:
             html = content.decode("utf-8", errors="replace")
 
-    title, text = page_text(html)
+    # one extra character tells whether anything had to be cut
+    title, text = page_text(html, _MAX_TEXT + 1)
     if len(text) < 80:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Page had too little text. Paste the job description manually.",
         )
 
-    return {"title": title, "text": text}
+    return {
+        "title": title,
+        "text": text[:_MAX_TEXT],
+        "truncated": len(text) > _MAX_TEXT,
+    }

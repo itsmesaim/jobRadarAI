@@ -97,6 +97,15 @@ async def check_default_models(probe=probe_model) -> dict:
     return HEALTH
 
 
+async def current() -> dict:
+    """The stored probe results, with "catalog or .env" worked out now: it is free, and a
+    default lost since startup must show at once."""
+    results = [
+        {**r, "source": await default_source(r["purpose"])} for r in HEALTH["results"]
+    ]
+    return {**HEALTH, "results": results}
+
+
 async def _safe_check() -> None:
     try:
         from services.pdf_compile import sandbox_selfcheck

@@ -27,6 +27,8 @@ import fitz  # PyMuPDF, already a dependency, see services/cv_parser.py
 
 from config import settings
 
+logger = logging.getLogger(__name__)
+
 log = logging.getLogger("jobradar.latex")
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -50,6 +52,19 @@ TECTONIC_CACHE_DIR = _tool_path(
 
 class PdfCompileError(Exception):
     """Raised when Tectonic fails to produce a PDF."""
+
+    public = ""  # a message that is safe and useful to show the user
+
+
+class PdfGlyphError(PdfCompileError):
+    """Letters none of our fonts has."""
+
+    def __init__(self, letters: str):
+        self.public = (
+            f"Our PDF fonts cannot print these characters: {letters}. "
+            "Replace them and try again."
+        )
+        super().__init__(self.public)
 
 
 BUSY_MESSAGE = "PDF export is busy right now. Try again in a moment."
@@ -233,12 +248,55 @@ def compile_tex_to_pdf(
             _CUSTOM_SLOTS.release()
 
 
+# Scripts and symbols the template fonts (Latin Modern) lack, and the font that has them.
+# ponytail: XeTeX has no automatic font fallback, so these runs are wrapped here. Arabic
+# and Indic scripts need shaping and direction support too: not covered, they are refused.
+_FALLBACKS = (
+    (
+        "cvwide",
+        "DejaVu Sans",
+        "\u0370-\u052f\u20a0-\u20ab\u20ad-\u20cf\u2190-\u22ff\u2500-\u27bf",
+    ),
+    (
+        "cvcjk",
+        "Noto Sans CJK SC",
+        "\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef",
+    ),
+)
+_CJK_PAIR = re.compile("(?<=[\u3040-\u9fff])(?=[\u3040-\u9fff])")
+_UNPRINTABLE = re.compile(r'could not represent character "(.)"')
+
+
+def _add_fallback_fonts(tex: str) -> str:
+    """Define and apply a fallback font, only for the runs this document really has."""
+    head, begin, body = tex.partition("\\begin{document}")
+    # Chinese and Japanese have no spaces: allow a line break between two characters.
+    # (XeTeX's own line breaking needs ICU data the sandboxed engine does not have.)
+    # ponytail: no kinsoku rules, so punctuation can start a line.
+    body = _CJK_PAIR.sub(lambda m: "\\hskip 0pt plus 1pt{}", body)
+    setup = ""
+    for command, font, ranges in _FALLBACKS:
+        body, found = re.subn(
+            f"[{ranges}]+", lambda m: f"{{\\{command} {m.group()}}}", body
+        )
+        if found:
+            setup += (
+                f"\\IfFontExistsTF{{{font}}}{{\\newfontfamily\\{command}{{{font}}}}}"
+                f"{{\\newcommand\\{command}{{}}}}\n"
+            )
+    if not setup:
+        return tex
+    return f"{head}\\usepackage{{fontspec}}\n{setup}{begin}{body}"
+
+
 def _compile(tex: str, timeout_s: int) -> tuple[bytes, int]:
     TECTONIC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="jobradar_tex_") as tmp:
         tmp_path = Path(tmp)
         tex_path = tmp_path / "doc.tex"
-        tex_path.write_text(_CONTROL_CHARS.sub(" ", tex), encoding="utf-8")
+        tex_path.write_text(
+            _add_fallback_fonts(_CONTROL_CHARS.sub(" ", tex)), encoding="utf-8"
+        )
         cmd = _sandbox_command(tmp_path)
         # Never os.environ: it holds every secret from .env, and the jail's first process
         # keeps what it was started with (readable from TeX at /proc/1/environ).
@@ -255,6 +313,7 @@ def _compile(tex: str, timeout_s: int) -> tuple[bytes, int]:
                 capture_output=True,
                 timeout=timeout_s,
                 text=True,
+                errors="replace",  # the log can cut a letter in half
                 env=env,
                 preexec_fn=_limits,
             )
@@ -268,6 +327,15 @@ def _compile(tex: str, timeout_s: int) -> tuple[bytes, int]:
             raise PdfCompileError(
                 f"LaTeX compile failed (exit {result.returncode}): {result.stderr[-2000:]}"
             )
+
+        # A missing letter would leave a name or a word as blank space: stop. A missing
+        # symbol or emoji is only logged.
+        missing = sorted(set(_UNPRINTABLE.findall(result.stderr)))
+        letters = [c for c in missing if c.isalpha()]
+        if letters:
+            raise PdfGlyphError(" ".join(letters[:10]))
+        if missing:
+            logger.warning("pdf: no glyph for %s", " ".join(missing[:20]))
 
         pdf_bytes = pdf_path.read_bytes()
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")

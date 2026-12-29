@@ -31,7 +31,12 @@ from services.job_dedup import (
 from services import search_cache
 from services.job_age import age_prefs, listing_age
 from services.jooble_crawler import _clean_html, _is_relevant_job, _mentions
-from services.markets import market_for_job, markets_of, names_other_country
+from services.markets import (
+    in_the_us,
+    market_for_job,
+    markets_of,
+    names_other_country,
+)
 
 _MAX_PER_BOARD = 40
 _USER_AGENT = (
@@ -110,7 +115,9 @@ def _location_ok(user: dict, location: str) -> bool:
         return has_remote
     card = market_for_job(user, {"location": where})
     if not card or card["country"] == "Remote":
-        return False
+        return in_the_us(where) and any(
+            c["country"] == "United States" and c.get("active", True) for c in cards
+        )
     return not names_other_country(where, card)
 
 

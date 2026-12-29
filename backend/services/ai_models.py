@@ -533,11 +533,29 @@ async def default_source(purpose: Purpose) -> str:
     return "catalog" if await _catalog_or_none(catalog_default(purpose)) else "env"
 
 
+async def lost_pick(user: dict | None, purpose: Purpose) -> str:
+    """The provider of the user's OWN pick when it can no longer be used, else "". An
+    Admin assignment is not their choice and falls back like the default."""
+    provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
+    u = user or {}
+    provider = normalize_provider(u.get(provider_field) or "")
+    model = u.get(model_field)
+    if not provider or (model and is_assigned(u, purpose, provider, model)):
+        return ""
+    if provider in (await _catalog_or_none(disabled_providers()) or set()):
+        return provider
+    pick_purpose = "apply_pack" if purpose == "job_chat" else purpose
+    if model and await _catalog_or_none(is_gone(provider, model, pick_purpose)):
+        return provider
+    return ""
+
+
 @trace("model.resolve_chain")
 async def resolve_model_chain(user: dict, purpose: Purpose) -> list[tuple[str, str]]:
     """[(provider, model)] in pick order, deduped. model "" = that provider's .env model.
     Order: user pick, admin default, admin backup, then .env only if there is no usable
-    admin default (emergency fallback)."""
+    admin default (emergency fallback). A user whose own pick is gone only ever gets
+    that same company: another one needs their yes first (an empty chain asks)."""
     provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
     off = await _catalog_or_none(disabled_providers()) or set()
     chain: list[tuple[str, str]] = []
@@ -600,6 +618,15 @@ async def resolve_model_chain(user: dict, purpose: Purpose) -> list[tuple[str, s
             model = await _usable_env(*env, purpose)
             if model is not None:
                 chain.append((env[0], model))
+    company = await lost_pick(user, purpose)
+    if company:  # same company first; never another one without asking
+        if not any(c[0] == company for c in chain) and company not in off:
+            other = await _catalog_or_none(
+                get_default_model_for_provider(company, purpose)
+            )
+            if other:
+                chain.insert(0, (company, other))
+        chain = [c for c in chain if c[0] == company]
     seen: set = set()
     return [c for c in chain if not (c in seen or seen.add(c))]
 
@@ -829,8 +856,9 @@ async def pick_llm(
     caller's factory (get_llm / get_rating_llm), passed in so each keeps its
     own temperature and retry settings."""
     chain = await resolve_model_chain(user or {}, purpose)
-    if not chain:  # nothing left: providers off, or every model off or deleted
-        raise ModelUnavailableError(purpose, none_left=True)
+    if not chain:  # nothing left, or only another company: ask the user to pick
+        lost = await lost_pick(user, purpose)
+        raise ModelUnavailableError(purpose, bool(lost), none_left=not lost)
     provider, model = chain[0]
     provider_field, model_field, _ = PURPOSE_USER_FIELDS[purpose]
     # False when the pick was dropped (switched off) and the default runs instead.

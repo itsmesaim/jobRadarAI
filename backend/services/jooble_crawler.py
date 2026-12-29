@@ -131,18 +131,24 @@ async def crawl_jobs_for_user_jooble(
         se.add_error(errors, "jooble", se.MISSING_KEY)
         return {"found": 0, "stored": 0, "skipped": 0, "errors": errors}
 
-    def _at_cap() -> bool:
-        return dead or (max_stored is not None and stored >= max_stored)
+    def _at_cap(limit: int | None) -> bool:
+        return dead or (limit is not None and stored >= limit)
 
     extras = search_plan.ExtraBudget()  # real calls beyond the primary role this run
     capped = False  # the month is used up: serve the cache, make no real call
 
     async with httpx.AsyncClient(timeout=15) as client:
         for term in search_terms:
-            if _at_cap():
+            if dead:
                 break
-            for raw_location in locations:
-                if _at_cap():
+            for i, raw_location in enumerate(locations):
+                if search_plan.is_extra(term, search_terms):
+                    limit = max_stored
+                else:  # the primary role: every location gets a share of the cap
+                    limit = search_plan.place_limit(
+                        max_stored, stored, len(locations) - i
+                    )
+                if _at_cap(limit):
                     break
                 jooble_loc = _jooble_location(raw_location)
 
@@ -198,7 +204,7 @@ async def crawl_jobs_for_user_jooble(
                     reverse=True,
                 )
                 for job in jobs:
-                    if _at_cap():
+                    if _at_cap(limit):
                         break
                     found += 1
                     url = job.get("link", "")

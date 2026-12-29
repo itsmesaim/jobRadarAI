@@ -322,6 +322,12 @@ def _safe_url(url: str | None) -> str | None:
     return url
 
 
+def _href(url: str, label: str) -> str:
+    """A link for a _safe_url address. # and % are escaped: a bare one breaks the compile
+    when the link sits inside another command (Slate's italic link line)."""
+    return f"\\href{{{url.replace('%', chr(92) + '%').replace('#', chr(92) + '#')}}}{{{label}}}"
+
+
 def _slug_part(text: str, max_len: int = 24) -> str:
     s = re.sub(r"[^A-Za-z0-9]+", "_", (text or "").strip())
     s = s.strip("_")
@@ -426,13 +432,13 @@ def _header_links_line(user: dict, job: dict | None = None) -> str:
     website = _safe_url(links.get("website"))
     if website:
         label = _latex_escape(_display_url(website, host_only=True))
-        parts.append(f"\\href{{{website}}}{{{label}}}")
+        parts.append(_href(website, label))
     linkedin = _safe_url(links.get("linkedin"))
     if linkedin:
-        parts.append(f"\\href{{{linkedin}}}{{LinkedIn}}")
+        parts.append(_href(linkedin, "LinkedIn"))
     github = _safe_url(links.get("github"))
     if github:
-        parts.append(f"\\href{{{github}}}{{GitHub}}")
+        parts.append(_href(github, "GitHub"))
     auth = _work_auth_line(user, job)
     if auth:
         parts.append(auth)
@@ -521,10 +527,10 @@ def _project_links_line(p: dict) -> str:
     links = []
     if live:
         label = _latex_escape(_display_url(live))
-        links.append(f"\\href{{{live}}}{{{label}}}")
+        links.append(_href(live, label))
     if repo:
         label = _latex_escape(_display_url(repo))
-        links.append(f"\\href{{{repo}}}{{{label}}}")
+        links.append(_href(repo, label))
     return _SEP.join(links)
 
 
@@ -542,6 +548,8 @@ def _role_head(title, company_tex: str, date_line: str) -> str:
     t = _latex_escape(str(title or "").strip())
     if not t:
         return f"\\textbf{{{company_tex}}}{date_line}"
+    if not company_tex:
+        return f"\\textbf{{{t}}}{date_line}"
     return f"\\textbf{{{t}}}{date_line}\\\\\n\\textit{{{company_tex}}}"
 
 
@@ -596,7 +604,7 @@ def personalize_boilerplate(
 
     exp_lines = []
     for exp in structured.get("experience", []):
-        company = _latex_escape(exp.get("company") or "Company")
+        company = _latex_escape(exp.get("company") or "")
         date_line = _date_range_line(exp.get("start"), exp.get("end"))
         exp_lines.append(
             _role_head(exp.get("title"), company, date_line) + "\n\n"
@@ -1098,5 +1106,13 @@ def warm_documents() -> list[tuple[str, str]]:
             "COVER_LETTER_LATEX_BOILERPLATE",
             assemble_cover_letter_tex(_warm_user("classic"), job, letter),
         ),
+    ]
+    # A user's own template may be a plain article: it loads fonts none of the above do.
+    docs += [
+        (
+            f"PLAIN_ARTICLE_{size}PT",
+            f"\\documentclass[{size}pt]{{article}}\\begin{{document}}\\end{{document}}",
+        )
+        for size in (10, 11, 12)
     ]
     return [(name, _with_shapes(tex)) for name, tex in docs]

@@ -29,3 +29,12 @@ class ExtraBudget:
 def is_extra(term: str, terms: list[str]) -> bool:
     """Every term after the first (the primary role) is an extra."""
     return bool(terms) and term != terms[0]
+
+
+def place_limit(max_stored: int | None, stored: int, places_left: int) -> int | None:
+    """The stored count the primary role may reach at this location: an even share of
+    what the run's cap still allows, and at least one, so no location is left out.
+    ponytail: with more locations than the cap, the run stores a few over it."""
+    if max_stored is None or max_stored <= 0:
+        return max_stored
+    return stored + max(1, -(-(max_stored - stored) // max(1, places_left)))

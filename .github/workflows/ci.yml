@@ -55,6 +55,27 @@ jobs:
           cache-dependency-glob: backend/uv.lock
       # Python 3.11 is the floor in backend/pyproject.toml (requires-python >=3.11).
       - run: uv sync --python 3.11 --extra dev --frozen
+      # The PDF engine, its sandbox and the fonts, as on the server. Without them every PDF
+      # test was skipped here.
+      - name: Install the PDF sandbox and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap fonts-lmodern fonts-dejavu fonts-noto-cjk
+          # Ubuntu 24.04 blocks the unprivileged namespaces bubblewrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install Tectonic
+        run: |
+          curl -fsSL -o /tmp/tectonic.tar.gz \
+            "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz"
+          echo "8533d07f9ccbd7a65824b9e0459041bca34af1eb33daba48f59215593753a3b7  /tmp/tectonic.tar.gz" | sha256sum -c
+          mkdir -p bin && tar -xzf /tmp/tectonic.tar.gz -C bin
+      - uses: actions/cache@v4
+        with:
+          path: backend/.tectonic_cache
+          key: tectonic-0.17.0-${{ hashFiles('backend/services/cv_latex_boilerplate.py') }}
+      # The sandbox has no network: fetch every TeX package the templates need first.
+      - run: uv run python scripts/warm_tex_cache.py
       - run: uv run pytest -q
 
   frontend:

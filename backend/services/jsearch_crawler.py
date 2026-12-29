@@ -122,13 +122,17 @@ async def crawl_jobs_for_user_jsearch(
     found = stored = skipped = 0
     errors: list[dict] = []
 
-    def _at_cap() -> bool:
-        return max_stored is not None and stored >= max_stored
+    def _at_cap(limit: int | None) -> bool:
+        return limit is not None and stored >= limit
 
     async with httpx.AsyncClient(timeout=20) as client:
-        for term, raw_location in pairs:
-            if _at_cap():
-                break
+        for i, (term, raw_location) in enumerate(pairs):
+            if search_plan.is_extra(term, terms):
+                limit = max_stored
+                if _at_cap(limit):
+                    break
+            else:  # the primary role: every location gets a share of the cap
+                limit = search_plan.place_limit(max_stored, stored, len(locations) - i)
             country = country_code(raw_location)
             query = _query(term, raw_location)
 
@@ -207,7 +211,7 @@ async def crawl_jobs_for_user_jsearch(
 
             stored_before = stored
             for job in _jobs_of(data):
-                if _at_cap():
+                if _at_cap(limit):
                     break
                 found += 1
                 url = job.get("job_apply_link") or ""

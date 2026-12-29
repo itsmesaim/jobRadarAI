@@ -284,3 +284,24 @@ describe("AI and credits", () => {
     );
   });
 });
+
+describe("a model that is gone", () => {
+  it.each([
+    ["nano", /We use GPT Nano now/],
+    ["", /without asking you/],
+  ])("tells the user what happens (now=%s)", async (now, text) => {
+    h.userApi.getPreferences.mockResolvedValue({
+      ...server,
+      rating_provider: "openai",
+      rating_model: "old",
+    });
+    h.userApi.getAiModels.mockImplementation((purpose: string) =>
+      Promise.resolve({
+        models: [{ id: "b", provider: "openai", model: "nano", label: "GPT Nano" }],
+        replaced: purpose === "rating" ? { now } : null,
+      }),
+    );
+    mount(<AiSection />);
+    expect((await screen.findByRole("status")).textContent).toMatch(text);
+  });
+});

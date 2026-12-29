@@ -146,10 +146,15 @@ async def test_a_switched_off_provider_is_skipped_everywhere(admin):
         "enabled"
     ] is False
     assert await ai_models.list_models("rating", active_only=True) == []
-    # default is unusable, so env (mistral) is the emergency fallback and the red item shows
-    assert await resolve_model_chain(
-        {"rating_provider": "openai", "rating_model": "gpt-a"}, "rating"
-    ) == [("mistral", "mistral-env-model")]
+    # default is unusable, so env (mistral) is the emergency fallback and the red item shows.
+    # Someone who picked OpenAI is asked first: nothing goes to another company (A7).
+    assert await resolve_model_chain({}, "rating") == [("mistral", "mistral-env-model")]
+    assert (
+        await resolve_model_chain(
+            {"rating_provider": "openai", "rating_model": "gpt-a"}, "rating"
+        )
+        == []
+    )
     assert await default_source("rating") == "env"
     await c.patch("/adm/ai-providers/openai", json={"enabled": True})
     assert await resolve_model_chain({}, "rating") == [("openai", "gpt-a")]
@@ -440,3 +445,59 @@ async def test_renaming_a_live_model_to_an_unpriced_one_is_refused(admin):
         r.status_code == 422 and "openai/gpt-b has no price yet" in r.json()["detail"]
     )
     assert (await db.rating_models.find_one({"_id": ObjectId(cid)}))["model"] == "gpt-a"
+
+
+# ── AUDIT A5, A6: a missing default model ───────────────────────────────────
+@pytest.mark.anyio
+async def test_the_default_model_cannot_be_switched_off_or_removed(admin):
+    c, db = admin
+    await _add(db, "openai", "gpt-a", "rating", default=True)
+    row = await db.rating_models.find_one({"model": "gpt-a"})
+    off = await c.patch(f"/adm/ai-models/{row['_id']}", json={"active": False})
+    gone = await c.delete(f"/adm/ai-models/{row['_id']}")
+    for r in (off, gone):
+        assert r.status_code == 422 and "another default" in r.json()["detail"]
+    assert await resolve_model_chain({}, "rating") == [("openai", "gpt-a")]
+
+
+@pytest.mark.anyio
+async def test_model_health_shows_a_lost_default_without_a_refresh(admin, monkeypatch):
+    from services import model_health as mh
+
+    c, db = admin
+    await _add(db, "openai", "gpt-a", "rating", default=True)
+    stored = {"purpose": "rating", "source": "catalog", "ok": True}
+    monkeypatch.setattr(mh, "HEALTH", {"checked_at": "then", "results": [stored]})
+    await c.patch("/adm/ai-providers/openai", json={"enabled": False})
+    body = (await c.get("/adm/model-health")).json()
+    assert body["results"][0]["source"] == "env"
+
+
+# ── AUDIT A7: a user's own model is never swapped for another company's ─────
+@pytest.mark.anyio
+async def test_a_lost_pick_stays_with_the_same_company_or_asks(admin):
+    from routes.users import get_available_ai_models
+
+    _, db = admin
+    mine = {"_id": "u", "rating_provider": "openai", "rating_model": "gpt-gone"}
+    await _add(db, "mistral", "m-a", "rating", default=True)
+    # no other OpenAI model: ask, do not send the CV to Mistral
+    assert await resolve_model_chain(mine, "rating") == []
+    with pytest.raises(ai_models.ModelUnavailableError) as e:
+        await ai_models.pick_llm(mine, "rating", lambda **k: None)
+    assert "Pick another" in str(e.value)
+    body = await get_available_ai_models("rating", user=mine)
+    assert body["replaced"] == {"now": ""}
+    # another OpenAI model exists: use it and say so
+    await _add(db, "openai", "gpt-b", "rating")
+    assert await resolve_model_chain(mine, "rating") == [("openai", "gpt-b")]
+    body = await get_available_ai_models("rating", user=mine)
+    assert body["replaced"] == {"now": "gpt-b"}
+    # the admin's assignment is not the user's own choice: falls back as before
+    assigned = {**mine, "rating_model_assigned": True, "rating_model": "gpt-gone"}
+    await db.deleted_models.insert_one(
+        {"provider": "openai", "model": "gpt-gone", "purpose": "rating"}
+    )
+    await db.rating_models.delete_many({"model": "gpt-b"})
+    assert await resolve_model_chain(assigned, "rating") == [("mistral", "m-a")]
+    assert (await get_available_ai_models("rating", user=assigned))["replaced"] is None
