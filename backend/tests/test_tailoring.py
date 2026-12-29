@@ -130,6 +130,7 @@ async def test_a_sentence_that_only_restates_the_posting_is_removed_with_its_fol
         [
             _cited(("l0", ["E1.1"]), ("l1", ["J1"]), ("l2", ["J1"])),
             cc.Verdicts(claims=[]),
+            None,
         ]
     )
     content = _content(
@@ -157,6 +158,7 @@ async def test_a_sentence_depending_on_a_removed_one_is_reworded_to_stand_alone(
             cc.Verdicts(claims=[]),
             cc.Rewrites(claims=[cc.Rewrite(claim_id="l1", text=fixed)]),
             cc.Verdicts(claims=[]),
+            None,
         ]
     )
     content = _content(
@@ -169,7 +171,7 @@ async def test_a_sentence_depending_on_a_removed_one_is_reworded_to_stand_alone(
 @pytest.mark.anyio
 async def test_the_report_gives_the_sources_of_each_checked_sentence():
     line = "I want to move towards AI features."
-    llm = FakeStructuredLLM([_cited(("l0", ["A"])), cc.Verdicts(claims=[])])
+    llm = FakeStructuredLLM([_cited(("l0", ["A"])), cc.Verdicts(claims=[]), None])
     _, report = await cc.ground(
         _content([E1[0]], letter={"close": line}), user=USER, job=JOB, ask=_ask(llm)
     )
@@ -248,6 +250,7 @@ async def test_the_letter_makes_each_point_once():
         [
             _cited(("l0", ["E1.1"]), ("l1", ["E1.1"]), ("l2", ["E1.1"])),
             cc.Verdicts(claims=[]),
+            None,
         ]
     )
     content = _content(
@@ -271,7 +274,7 @@ async def test_a_short_letter_with_an_opening_is_not_flagged_when_it_is_long_eno
     )
     content = _content([E1[0]], letter={"strongest_match": line})
     ids = [("l0", ["E1.1"])] + [(f"l{i}", ["A"]) for i in range(1, 15)]
-    llm = FakeStructuredLLM([_cited(*ids), cc.Verdicts(claims=[])])
+    llm = FakeStructuredLLM([_cited(*ids), cc.Verdicts(claims=[]), None])
     out, report = await cc.ground(content, user=USER, job=JOB, ask=_ask(llm))
     assert 90 <= report["letter"]["words"] < 180
     assert not report["letter"]["needs_edits"] and out.honest_notes == []

@@ -94,4 +94,6 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npx vitest run
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
       - run: npm run build

@@ -263,3 +263,5 @@ backend/evals/private/
 
 # local labelling notes
 job_labels.md
+frontend/test-results/
+frontend/playwright-report/

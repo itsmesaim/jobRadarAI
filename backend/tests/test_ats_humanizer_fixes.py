@@ -533,7 +533,7 @@ async def test_model_writing_a_skill_the_cv_lacks_is_stripped_and_the_gap_stays_
         ),
     )
     critique = _critique(["FastAPI"], ["SQL", "CI/CD"])
-    fake = FakeStructuredLLM([draft, critique, _pass(draft)])
+    fake = FakeStructuredLLM([draft, critique, _pass(draft), None])
 
     async def pick(user, purpose, make):
         return PickedModel(ModelFallbackLLM(fake, None, "apply_pack"), "fake", "fake")

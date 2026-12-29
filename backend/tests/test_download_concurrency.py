@@ -254,7 +254,8 @@ async def test_api_stays_responsive_during_compiles(app_client, monkeypatch):
 
 @pytest.mark.anyio
 async def test_other_threaded_work_is_not_starved_by_queued_compiles(monkeypatch):
-    monkeypatch.setattr(pdf_compile, "_compile", Counter(0.3))
+    finish = threading.Event()  # no compile ends before this, so no clock is needed
+    monkeypatch.setattr(pdf_compile, "_compile", lambda *a: finish.wait(30))
     monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
     jobs = [
         asyncio.create_task(
@@ -265,9 +266,10 @@ async def test_other_threaded_work_is_not_starved_by_queued_compiles(monkeypatch
         for i in range(40)
     ]
     await asyncio.sleep(0.1)  # every worker thread is now busy or waiting for a slot
-    t0 = time.perf_counter()
-    assert await asyncio.to_thread(lambda: 1) == 1  # e.g. a DNS check, an admin task
-    assert time.perf_counter() - t0 < 0.2
+    try:  # e.g. a DNS check, an admin task
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: 1), 10) == 1
+    finally:
+        finish.set()
     await asyncio.gather(*jobs)
 
 

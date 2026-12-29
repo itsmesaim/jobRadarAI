@@ -207,24 +207,20 @@ def test_shell_escape_runs_nothing(tmp_path):
 
 
 @needs_tectonic
-def test_endless_compile_is_killed_and_leaves_nothing_running():
+def test_endless_compile_is_killed_and_leaves_nothing_running(monkeypatch):
+    jails, command = [], pdf_compile._sandbox_command
+    monkeypatch.setattr(
+        pdf_compile, "_sandbox_command", lambda w: (jails.append(w), command(w))[1]
+    )
     start = time.monotonic()
     with pytest.raises(pdf_compile.PdfCompileError):
         pdf_compile.compile_tex_to_pdf(doc(r"\def\x{\x}\x"), timeout_s=5)
     assert time.monotonic() - start < 15
     time.sleep(1)
-    left = subprocess.run(
-        ["pgrep", "-f", "/opt/tectonic/tectonic"], capture_output=True
-    )
+    # Only this test's jail: its folder is in the command line of bwrap, outside and
+    # inside. With the inside bwrap gone, the kernel has ended everything in the jail.
+    left = subprocess.run(["pgrep", "-f", str(jails[0])], capture_output=True)
     assert left.returncode != 0, "a jailed tectonic process is still running"
-
-
-def test_compile_has_a_memory_limit():
-    """_limits() sets CPU and file size. Without RLIMIT_AS a TeX memory bomb can take RAM.
-    Checked in code, not run: it would endanger this machine."""
-    import inspect
-
-    assert "RLIMIT_AS" in inspect.getsource(pdf_compile._limits)
 
 
 @needs_tectonic

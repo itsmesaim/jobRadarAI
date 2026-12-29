@@ -11,10 +11,17 @@ const h = vi.hoisted(() => ({
   prefs: vi.fn(),
   cv: vi.fn(),
 }));
+const unfaked = vi.hoisted(() => [] as string[]);
 vi.mock("../api/index", () => {
   const api = (answers: Record<string, unknown>) =>
     new Proxy(answers, {
-      get: (t, m: string) => (m in t ? t[m] : async () => ({})),
+      get: (t, m: string) =>
+        m in t
+          ? t[m]
+          : async () => {
+              unfaked.push(m); // pages catch errors, so the test is failed after it ends
+              throw new Error(`the test does not fake ${m}()`);
+            },
       has: () => true,
     });
   return {
@@ -81,6 +88,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  expect(unfaked.splice(0)).toEqual([]);
 });
 
 describe("Dashboard job list", () => {

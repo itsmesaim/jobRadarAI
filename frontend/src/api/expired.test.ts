@@ -33,3 +33,39 @@ describe("a 401", () => {
     expect(await expired()).toBe("/login?next=%2Fjobs%2Fj1");
   });
 });
+
+describe("the API client", () => {
+  const call = async (status: number, body: object, path = "/jobs") => {
+    const location = { pathname: "/login", search: "", hash: "", href: "" };
+    const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }));
+    vi.stubGlobal("location", location);
+    vi.stubGlobal("fetch", fetch);
+    const { default: api, getErrorDetail } = await import("./client");
+    const error = await api.post(path, {}).then(
+      () => undefined,
+      (e) => e,
+    );
+    return { fetch, location, detail: getErrorDetail(error), status: error?.response?.status };
+  };
+
+  it("sends the saved token", async () => {
+    localStorage.setItem("token", "tok-1");
+    const { fetch } = await call(200, {});
+    expect(fetch).toHaveBeenCalledWith(
+      "http://api.test/jobs",
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: "Bearer tok-1" }),
+      }),
+    );
+  });
+
+  it("passes on the server's words for a 500", async () => {
+    const got = await call(500, { detail: "The search service is down." });
+    expect([got.status, got.detail]).toEqual([500, "The search service is down."]);
+  });
+
+  it("leaves a wrong password on the page instead of going to login", async () => {
+    const got = await call(401, { detail: "Invalid email or password." }, "/auth/login");
+    expect([got.location.href, got.detail]).toEqual(["", "Invalid email or password."]);
+  });
+});

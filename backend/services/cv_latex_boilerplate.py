@@ -377,7 +377,10 @@ def _display_url(url: str, *, host_only: bool = False) -> str:
     """Visible link text: hostname, or host/path for GitHub repos and project demos."""
     parsed = urlparse(url)
     host = (parsed.netloc or "").removeprefix("www.")
-    path = (parsed.path or "").rstrip("/")
+    path = parsed.path or ""
+    if parsed.fragment:  # "site.dev/#/project" is the project, not the home page
+        path += f"#{parsed.fragment}"
+    path = path.rstrip("/")
     if host_only or not path:
         return host or url
     return f"{host}{path}"
@@ -592,9 +595,12 @@ def personalize_boilerplate(
         summary = summary_override
     else:
         summary = (structured.get("summary") or "").strip()
-        if not summary:
-            summary = "% Replace with tailored summary from MASTER CV"
-        summary = _latex_escape(summary)
+        # A real LaTeX comment when there is none: escaped, it printed on the PDF.
+        summary = (
+            _latex_escape(summary)
+            if summary
+            else "% Replace with tailored summary from MASTER CV"
+        )
 
     skills = (
         skills_override

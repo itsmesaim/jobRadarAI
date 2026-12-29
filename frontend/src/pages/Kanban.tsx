@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -600,8 +600,11 @@ export function KanbanPage() {
 
   const [rerating, setRerating] = useState(false);
   const [rejectPrompt, setRejectPrompt] = useState<{ jobId: string; title: string } | null>(null);
+  const quoting = useRef(false);
   const handleRerateSaved = async () => {
-    setRerating(true);
+    // Not `rerating` yet: a disabled button loses focus, and the popup could not give it back.
+    if (quoting.current) return;
+    quoting.current = true;
     try {
       const quote = await jobsApi.rerateQuote();
       if (!quote.jobs) {
@@ -617,11 +620,13 @@ export function KanbanPage() {
         yes: "Score them",
       });
       if (!ok) return;
+      setRerating(true);
       const res = await jobsApi.rateAllSaved();
       toast.success(res.message || `Re-rating ${res.queued} jobs`);
     } catch (err: any) {
       toast.error(err?.response?.data?.detail || "Failed to start re-rate");
     } finally {
+      quoting.current = false;
       setRerating(false);
     }
   };

@@ -312,7 +312,7 @@ async def test_humanizer_timeout_keeps_draft():
 
 @pytest.mark.anyio
 async def test_draft_failure_raises_for_the_ui():
-    llm = FakeStructuredLLM([None])
+    llm = FakeStructuredLLM([None, None])
     with pytest.raises(ValueError, match="Could not generate apply pack"):
         await _run(llm)
 

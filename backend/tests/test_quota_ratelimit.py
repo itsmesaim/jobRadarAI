@@ -16,7 +16,6 @@ from deps import get_current_user
 from routes import jobs as jobs_routes
 from services import limits
 
-MONTH = datetime.now(timezone.utc).strftime("%Y-%m")
 LATER_TODAY = datetime.now(timezone.utc) + timedelta(hours=1)  # "already reset today"
 
 
@@ -51,7 +50,9 @@ async def test_daily_token_cap(mongo_db, caps):
 
 @pytest.mark.anyio
 async def test_monthly_token_cap_and_rollover(mongo_db, caps):
-    full = await _user(mongo_db, ai_month={"month": MONTH, "total_tokens": 5000})
+    full = await _user(
+        mongo_db, ai_month={"month": limits._current_month_key(), "total_tokens": 5000}
+    )
     ok, msg = await limits.check_ai_token_quota(full)
     assert not ok and "AI credits this month" in msg
     last_month = await _user(
@@ -89,7 +90,7 @@ async def test_quota_view_remaining(mongo_db, caps):
     u = await _user(
         mongo_db,
         ai_daily={"total_tokens": 400},
-        ai_month={"month": MONTH, "total_tokens": 4900},
+        ai_month={"month": limits._current_month_key(), "total_tokens": 4900},
     )
     q = await limits.get_ai_token_quota(u)
     assert q["daily_tokens_remaining"] == 600 and q["monthly_tokens_remaining"] == 100

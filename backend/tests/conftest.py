@@ -106,6 +106,19 @@ class FakeEmbeddings(Embeddings):
         return self.embed_query(text)
 
 
+_UNANSWERED: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _every_model_call_was_answered():
+    # Tests import this file as tests.conftest, a second copy with its own list.
+    from tests.conftest import _UNANSWERED as asked
+
+    asked.clear()
+    yield
+    assert not asked, asked[0] + ". Queue None for no answer."
+
+
 class FakeStructuredLLM:
     """responses: list of pydantic objects, None (= no tool call) or Exception."""
 
@@ -113,6 +126,7 @@ class FakeStructuredLLM:
 
     def __init__(self, responses):
         self.responses = list(responses)
+        self.silent = not self.responses  # [] means "the model never answers"
         self.calls: list[list] = []
 
     def with_structured_output(self, schema, **kwargs):
@@ -122,6 +136,7 @@ class FakeStructuredLLM:
             "JobKeywords",
             "Attribution",
             "Verdicts",
+            "GroundingVerdict",
             "Rewrites",
             "LetterRewrite",
             "Ranking",
@@ -131,6 +146,11 @@ class FakeStructuredLLM:
 
     async def ainvoke(self, messages):
         self.calls.append(messages)
+        if not self.responses and not self.silent:
+            # Code that catches errors would hide a raise, so the test is failed at the end.
+            _UNANSWERED.append(
+                "FakeStructuredLLM was asked once more than it had answers"
+            )
         item = self.responses.pop(0) if self.responses else None
         if isinstance(item, Exception):
             raise item

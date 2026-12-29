@@ -93,9 +93,3 @@ def test_job_terms_the_bullet_now_shows_are_listed():
         ]
     )
     assert out["bullets"][0]["jd_terms"] == ["FastAPI"]
-
-
-def test_stream_result_carries_bullet_review():
-    import inspect
-
-    assert "bullet_review" in inspect.getsource(ap.generate_apply_pack_stream)

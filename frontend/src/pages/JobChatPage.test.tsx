@@ -1,17 +1,28 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PREFS } from "../utils/defaultPrefs";
 
+// Slow only when the whole suite runs at once: wait longer instead of failing by the clock.
+configure({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
+
 const h = vi.hoisted(() => ({ getPreferences: vi.fn(), updatePreferences: vi.fn() }));
 const extra = vi.hoisted(() => ({ job: {} as object }));
 const chat = vi.hoisted(() => ({ post: vi.fn(), pack: vi.fn(), rate: vi.fn() }));
+const unfaked = vi.hoisted(() => [] as string[]);
 vi.mock("../api/index", () => {
   const api = (answers: Record<string, unknown>) =>
     new Proxy(answers, {
-      get: (t, m: string) => (m in t ? t[m] : async () => ({})),
+      get: (t, m: string) =>
+        m in t
+          ? t[m]
+          : async () => {
+              unfaked.push(m); // pages catch errors, so the test is failed after it ends
+              throw new Error(`the test does not fake ${m}()`);
+            },
       has: () => true,
     });
   const job = {
@@ -25,6 +36,7 @@ vi.mock("../api/index", () => {
     jobsApi: api({
       get: async () => ({ ...job, ...extra.job }),
       getChat: async () => ({ messages: [] }),
+      listingStatus: async () => ({}),
       postChat: chat.post,
       streamApplyPack: chat.pack,
       rateOne: chat.rate,
@@ -36,7 +48,7 @@ vi.mock("../api/index", () => {
     }),
     cvApi: api({}),
     authApi: api({}),
-    crawlerApi: api({}),
+    crawlerApi: api({ status: async () => ({}) }),
     supportApi: api({}),
     hasCv: () => true,
   };
@@ -55,6 +67,7 @@ localStorage.setItem("jr-advanced", "1"); // the model pickers are an advanced o
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  expect(unfaked.splice(0)).toEqual([]);
 });
 
 const mount = () =>

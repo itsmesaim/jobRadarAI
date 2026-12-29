@@ -696,7 +696,7 @@ async def add_master_cv_project(
             {
                 "name": name,
                 "description": description,
-                "technologies": techs,
+                "tech": techs,  # the name every reader of the CV uses
                 "added_via": "chat_confirm",
             }
         )

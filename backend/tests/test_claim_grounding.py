@@ -187,6 +187,7 @@ async def test_one_rewrite_then_original_text_or_dropped():
             cc.Rewrites(
                 claims=[cc.Rewrite(claim_id=i, text=BAD) for i in ("b0", "s1", "l0")]
             ),
+            None,
         ]
     )
     out, report = await cc.ground(content, user=USER, job=JOB, ask=_ask(llm))

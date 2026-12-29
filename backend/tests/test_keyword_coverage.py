@@ -182,7 +182,7 @@ async def test_stream_reports_measured_coverage_and_restores_dropped_skill(monke
     )
     # PostgreSQL is in your CV but not in the draft: that triggers the one revise pass.
     revision = ap.ApplyPackRevision(**draft.model_dump(), ats_fixes=[])
-    fake = FakeStructuredLLM([draft, critique, revision, humanized])
+    fake = FakeStructuredLLM([draft, critique, revision, humanized, None])
 
     async def pick(user, purpose, make):
         return PickedModel(ModelFallbackLLM(fake, None, "apply_pack"), "fake", "fake")

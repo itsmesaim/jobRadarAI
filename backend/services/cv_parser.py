@@ -632,3 +632,19 @@ async def process_cv(
     if wrong := cv_truth.unsupported(structured, raw_text):
         structured["parse_warnings"] = structured.get("parse_warnings", []) + wrong
     return raw_text, structured
+
+
+async def backfill_project_tech(db) -> int:
+    """Projects added from chat were saved with `technologies`, which nothing reads (#97)."""
+    done = 0
+    query = {"cv.structured.projects.technologies": {"$exists": True}}
+    async for user in db.users.find(query, {"cv.structured.projects": 1}):
+        projects = user["cv"]["structured"]["projects"]
+        for project in projects:
+            if "technologies" in project:
+                project["tech"] = project.pop("technologies")
+        await db.users.update_one(
+            {"_id": user["_id"]}, {"$set": {"cv.structured.projects": projects}}
+        )
+        done += 1
+    return done

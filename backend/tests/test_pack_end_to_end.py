@@ -338,3 +338,10 @@ def test_the_title_rule_catches_titles_the_cv_does_not_list(text):
     facts = cc.fact_sheet({"cv": {"structured": CV}}, JOB)
     problems = cc.code_problems(text, "letter", ["E1", "E1.1", "J1"], facts)
     assert [p for p in problems if "job title" in p], problems
+
+
+@pytest.mark.anyio
+async def test_the_result_carries_the_bullet_review(build):
+    done = await build()
+    checked = done["ats"]["bullet_review"]["bullets"]
+    assert [b["text"] for b in checked] == CV["experience"][0]["bullets"]

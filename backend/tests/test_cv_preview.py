@@ -359,16 +359,22 @@ async def test_the_route_answers_400_for_a_hostile_saved_template_and_never_comp
 
 
 @needs_tectonic
-def test_a_clean_saved_template_previews_and_the_compiler_runs_without_shell_escape():
+def test_a_clean_saved_template_previews_and_the_compiler_runs_without_shell_escape(
+    monkeypatch,
+):
+    from services import pdf_compile
+
+    ran, run = [], pdf_compile.subprocess.run
+
+    def record(cmd, **kwargs):
+        ran.append(cmd)
+        return run(cmd, **kwargs)
+
+    monkeypatch.setattr(pdf_compile.subprocess, "run", record)
     png, sample = cv_preview.render_preview(
         {**USER, "cv_latex_template": GOOD_TEX}, "custom"
     )
     assert png[:4] == b"\x89PNG" and sample is False
-    import inspect
-    from services import pdf_compile
-
-    src = inspect.getsource(pdf_compile._sandbox_command) + inspect.getsource(
-        pdf_compile._compile
-    )
-    assert not re.search(r"""["'](-Z|--shell|-shell|--untrusted)""", src)
-    assert "--unshare-all" in src and "doc.tex" in src
+    (cmd,) = [c for c in ran if "doc.tex" in c]
+    assert "--unshare-all" in cmd and cmd[-2:] == ["/opt/tectonic/tectonic", "doc.tex"]
+    assert not {"-Z", "--shell", "-shell", "--untrusted"} & set(cmd)

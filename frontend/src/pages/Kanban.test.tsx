@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import toast from "react-hot-toast";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -106,5 +107,33 @@ describe("the board with a keyboard", () => {
     fireEvent.change(menu, { target: { value: "APPLIED" } });
     await waitFor(() => expect(h.updateStatus).toHaveBeenCalledWith("j1", "APPLIED"));
     expect(screen.queryByText("job page")).toBeNull();
+  });
+});
+
+describe("moving a card", () => {
+  const move = async () => {
+    h.list.mockResolvedValue({ jobs: [job] });
+    mount();
+    const menu = (await screen.findByRole("combobox", {
+      name: "Stage of Data Engineer",
+    })) as HTMLSelectElement;
+    fireEvent.change(menu, { target: { value: "APPLIED" } });
+  };
+  const stage = () =>
+    (screen.getByRole("combobox", { name: "Stage of Data Engineer" }) as HTMLSelectElement).value;
+
+  it("saves the new stage and keeps the card there", async () => {
+    h.updateStatus.mockResolvedValue({});
+    await move();
+    await waitFor(() => expect(h.updateStatus).toHaveBeenCalledWith("j1", "APPLIED"));
+    expect(stage()).toBe("APPLIED");
+    expect(toast.success).toHaveBeenCalledWith("Moved to APPLIED");
+  });
+
+  it("goes back when saving fails, and says so", async () => {
+    h.updateStatus.mockRejectedValue(new Error("500"));
+    await move();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Failed to update, reverting"));
+    await waitFor(() => expect(stage()).toBe("SAVED"));
   });
 });

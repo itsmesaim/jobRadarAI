@@ -54,21 +54,6 @@ async def lifespan(app: FastAPI):
     # enforce one account per email at the DB level
     await db.users.create_index("email", unique=True)
 
-    # Per-user job isolation + dedup (never share listings across accounts)
-    try:
-        await db.jobs.create_index(
-            [("crawled_by", 1), ("url_hash", 1)],
-            unique=True,
-            name="uniq_user_url_hash",
-        )
-        await db.jobs.create_index(
-            [("crawled_by", 1), ("content_fingerprint", 1)],
-            name="user_content_fingerprint",
-        )
-        await db.jobs.create_index([("crawled_by", 1), ("crawled_at", -1)])
-    except Exception as exc:
-        print(f"[startup] WARNING: job index setup failed: {exc}")
-
     from services.ai_models import (
         backfill_admin_assigned,
         seed_default_rating_models,
@@ -98,6 +83,13 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         print(f"[startup] WARNING: low-balance line migration failed: {exc}")
 
+    from services.cv_parser import backfill_project_tech
+
+    try:
+        await backfill_project_tech(db)
+    except Exception as exc:
+        print(f"[startup] WARNING: project technologies backfill failed: {exc}")
+
     orphan_result = await db.jobs.delete_many(
         {
             "$or": [
@@ -113,7 +105,7 @@ async def lifespan(app: FastAPI):
             "without a user owner"
         )
 
-    # Drop older duplicate rows (same user + url_hash) before unique index
+    # Drop older duplicate rows (same user + url_hash) so the unique index can be built
     dup_groups = await db.jobs.aggregate(
         [
             {"$match": {"crawled_by": {"$exists": True, "$ne": ""}}},
@@ -137,6 +129,22 @@ async def lifespan(app: FastAPI):
             dup_removed += result.deleted_count
     if dup_removed:
         print(f"[startup] Removed {dup_removed} duplicate job(s) per user/url")
+
+    # Per-user job isolation + dedup (never share listings across accounts). After the
+    # clean-up above: the unique index cannot be built while copies exist.
+    try:
+        await db.jobs.create_index(
+            [("crawled_by", 1), ("url_hash", 1)],
+            unique=True,
+            name="uniq_user_url_hash",
+        )
+        await db.jobs.create_index(
+            [("crawled_by", 1), ("content_fingerprint", 1)],
+            name="user_content_fingerprint",
+        )
+        await db.jobs.create_index([("crawled_by", 1), ("crawled_at", -1)])
+    except Exception as exc:
+        print(f"[startup] WARNING: job index setup failed: {exc}")
 
     if is_weak_jwt_secret(settings.jwt_secret):
         print(
