@@ -203,9 +203,9 @@ async def test_broken_upload_gets_a_plain_answer_not_a_500(api, name):
         c, name, BROKEN[name] if BROKEN[name] is not None else encrypted_pdf()
     )
     # agreed mark: a 4xx or a plain message, never a 500; nothing sent to the model
-    assert r.status_code != 500 and r.json().get("detail"), (
-        f"{r.status_code} {r.text[:200]}"
-    )
+    assert r.status_code != 500 and r.json().get(
+        "detail"
+    ), f"{r.status_code} {r.text[:200]}"
 
 
 @pytest.mark.anyio

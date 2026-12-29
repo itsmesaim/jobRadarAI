@@ -321,6 +321,7 @@ export const jobsApi = {
       fixes: string[];
       unaudited?: boolean;
       user_questions?: string[];
+      warnings?: string[];
       humanizer_fallback?: string | null;
     } | null;
     cached: boolean;
@@ -362,6 +363,7 @@ export const jobsApi = {
         fixes: string[];
         unaudited?: boolean;
         user_questions?: string[];
+        warnings?: string[];
         humanizer_fallback?: string | null;
       } | null;
       cached: boolean;
@@ -473,6 +475,10 @@ export const cvApi = {
   get: async () => {
     const res = await api.get("/cv/me");
     return hasCv(res.data) ? (res.data as CVData) : null;
+  },
+
+  reviewed: async () => {
+    await api.post("/cv/reviewed");
   },
 
   delete: async () => {

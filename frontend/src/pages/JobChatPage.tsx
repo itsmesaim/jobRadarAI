@@ -1068,6 +1068,8 @@ export function JobChatPage() {
         toast("Apply pack ready, ATS screen timed out (unaudited)", {
           duration: 7000,
         });
+      } else if ((ats?.warnings || []).length > 0) {
+        toast("Apply pack ready, read the warnings before you send it", { duration: 8000 });
       } else if (needsInput) {
         toast("Apply pack ready, some items need your input", {
           duration: 6000,
@@ -1087,6 +1089,7 @@ export function JobChatPage() {
           (unaudited
             ? "**CV + cover letter are ready (ATS unaudited).** The screen timed out, so treat alignment as unchecked.\n\n"
             : "**CV + cover letter are ready.**\n\n") +
+          (ats?.warnings || []).map((w) => `**Check before sending:** ${w}\n\n`).join("") +
           (qLines ? `**Needs your input:**\n${qLines}\n\n` : "") +
           "Download below (same files stay in **Tools** whenever you need them).\n\n" +
           "**Next:** Apply here when you are happy with the pack.",
@@ -1621,6 +1624,13 @@ export function JobChatPage() {
           </div>
           {advanced && (
             <div className="job-chat-models job-chat-models--drawer">{modelsFields}</div>
+          )}
+          {(packAts?.warnings || []).length > 0 && (
+            <div className="job-chat-ats-panel is-unaudited" role="alert">
+              {packAts!.warnings!.map((w) => (
+                <p key={w}>{w}</p>
+              ))}
+            </div>
           )}
           {packAts && <KeywordCoverage ats={packAts} />}
           {packAts && <GapsPrep ats={packAts} />}

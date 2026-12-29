@@ -63,7 +63,8 @@ export function CvRow() {
       queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
       if (autofilled_fields?.length) setAutofilled(autofilled_fields);
       toast.success("CV uploaded and parsed");
-      for (const w of structured?.parse_warnings ?? []) toast(w, { duration: 8000 });
+      if (structured?.parse_warnings?.length)
+        toast("Check what we read from your CV", { duration: 8000 });
     } catch (err) {
       const detail =
         (err as { response?: { data?: { detail?: string } } }).response?.data?.detail ||
@@ -75,6 +76,13 @@ export function CvRow() {
       e.target.value = "";
     }
   };
+
+  const warnings: string[] = cv?.structured?.parse_warnings ?? [];
+  const reviewed = useMutation({
+    mutationFn: cvApi.reviewed,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["cv"] }),
+    onError: () => void toast.error("Could not save that. Try again."),
+  });
 
   const counts = cv?.structured
     ? `${skillCount(cv.structured.skills)}, ${cv.structured.projects?.length ?? 0} projects, ${cv.structured.experience?.length ?? 0} roles`
@@ -117,6 +125,28 @@ export function CvRow() {
           onChange={onFile}
         />
       </div>
+      {!uploading && warnings.length > 0 && (
+        <div
+          className="s2-banner"
+          role="alert"
+          style={{ flexDirection: "column", alignItems: "flex-start" }}
+        >
+          Check what we read from your CV. If something is wrong, fix your file and upload it again.
+          <ul>
+            {warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={reviewed.isPending}
+            onClick={() => reviewed.mutate()}
+          >
+            I have checked these
+          </button>
+        </div>
+      )}
       {autofilled && (
         <div className="s2-banner" role="status">
           We updated {autofilled.map((f) => AUTOFILL_LABELS[f] || f).join(", ")} from your CV. Role

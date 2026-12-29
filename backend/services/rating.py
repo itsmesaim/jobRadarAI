@@ -188,6 +188,9 @@ _NEGATIVE_STRENGTH = re.compile(
 )
 
 
+_PREFERRED_GAP = re.compile(r"\W*\[(?:preferred|nice|bonus|desirable)", re.I)
+
+
 def _clean_rating_lists(
     strengths: list[str],
     gaps: list[str],
@@ -450,6 +453,9 @@ Before writing the `gaps` list, apply all four rules below:
        Qualifications", "Core ... (Required)" → prefix "[Essential]"
      - Heading contains "Preferred", "Desirable", "Nice-to-have", "Bonus"
        → prefix "[Preferred]"
+   With no heading, go by the wording: "you need", "must" and "required" are
+   "[Essential]"; "bonus", "ideally" and "nice to have" are "[Preferred]". Every
+   gap carries one of the two tags.
    Example: "[Essential] UI/API test automation framework experience
    (Selenium/Playwright/Cypress/TestCafe/Karate/RestAssured) not evidenced".
 
@@ -692,7 +698,8 @@ def _build_calibration_notes_block(user: dict) -> str:
 def feedback_stance(feedback: dict) -> str:
     """What the candidate's feedback says about that job's score: "" (no feedback),
     "agreed", "high", "low", or "disputed" (unhappy, direction unknown). The score panel
-    starts its comment with a fixed sentence; it is read before the comment is tidied."""
+    starts its comment with a fixed sentence; it is read before the comment is tidied.
+    """
     comment = (feedback.get("comment") or "").strip()
     stars = feedback.get("stars")
     stance = feedback.get("stance") or stance_of_comment(comment)
@@ -805,6 +812,19 @@ def is_billable_rating(rating: dict) -> bool:
     if not verdict:
         return False
     return not any(verdict.startswith(p) for p in _NON_BILLABLE_VERDICT_PREFIXES)
+
+
+_FAILED_VERDICT_PREFIXES = ("Rating failed", "No CV uploaded")
+
+
+def keeps_old_rating(old: dict | None, new: dict) -> bool:
+    """A failed attempt must not replace a finished rating."""
+    was = str((old or {}).get("verdict") or "").strip()
+    return (
+        was not in ("", RATING_IN_PROGRESS)
+        and not was.startswith(_FAILED_VERDICT_PREFIXES)
+        and str(new.get("verdict") or "").startswith(_FAILED_VERDICT_PREFIXES)
+    )
 
 
 # ── Rate-all query helpers ────────────────────────────────────────────────────
@@ -983,7 +1003,17 @@ Education: {json.dumps(structured.get("education", []))}
     if similar_block:
         sections += ["", similar_block]
 
-    sections += ["", fence("JOB DESCRIPTION", jd_context)]
+    # The title and location rules need these, and the text often repeats neither.
+    header = "\n".join(
+        f"{label}: {job[key]}"
+        for label, key in (
+            ("Title", "title"),
+            ("Company", "company"),
+            ("Location", "location"),
+        )
+        if job.get(key)
+    )
+    sections += ["", fence("JOB", header), "", fence("JOB DESCRIPTION", jd_context)]
 
     human_message_content = "\n".join(sections)
 
@@ -1121,10 +1151,10 @@ Education: {json.dumps(structured.get("education", []))}
         # gaps means the candidate is missing multiple must-haves, that should knock a
         # job below apply-pack eligibility (MIN_APPLY_PACK_SCORE = 6), not just nudge
         # the score down by whatever weight the LLM felt like applying this time.
+        # Only a gap marked Preferred is not a must-have: the model often drops the tag
+        # when the post has no headings.
         essential_gaps = sum(
-            1
-            for g in rating_dict.get("gaps", [])
-            if g.strip().startswith("[Essential]")
+            not _PREFERRED_GAP.match(g) for g in rating_dict.get("gaps", [])
         )
         if essential_gaps >= 2 and rating_dict.get("score") is not None:
             rating_dict["score"] = min(rating_dict["score"], 6)
@@ -1752,21 +1782,29 @@ async def rate_all_jobs_for_user(
 
             old_rating = (claimed.get("ratings") or {}).get(user_id)
 
+            async def put_back():
+                """Runs on every way out. A no-op once a new rating was stored."""
+                await db.jobs.update_one(
+                    {
+                        "_id": ObjectId(job["_id"]),
+                        f"ratings.{user_id}.verdict": RATING_IN_PROGRESS,
+                    },
+                    (
+                        {"$set": {f"ratings.{user_id}": old_rating}}
+                        if old_rating
+                        else {"$unset": {f"ratings.{user_id}": ""}}
+                    ),
+                )
+
+            stack.push_async_callback(put_back)
+
             fresh_user = await _get_fresh_user(user_id)
             if not fresh_user:
-                await db.jobs.update_one(
-                    {"_id": ObjectId(job["_id"])},
-                    {"$unset": {f"ratings.{user_id}": ""}},
-                )
                 return 0
 
             hold = await stack.enter_async_context(credit_hold(fresh_user, "rating"))
             if not hold.ok:
                 print(f"[rating] Token cap hit mid-batch for {user_id}: {hold.message}")
-                await db.jobs.update_one(
-                    {"_id": ObjectId(job["_id"])},
-                    {"$unset": {f"ratings.{user_id}": ""}},
-                )
                 return 0
 
             allowed, quota_msg, _ = await check_and_increment_rating(
@@ -1774,10 +1812,6 @@ async def rate_all_jobs_for_user(
             )
             if not allowed:
                 print(f"[rating] Rating quota exhausted for {user_id}: {quota_msg}")
-                await db.jobs.update_one(
-                    {"_id": ObjectId(job["_id"])},
-                    {"$unset": {f"ratings.{user_id}": ""}},
-                )
                 return 0
             # Embedding fast-path: skip LLM for clear non-matches
             sim: float | None = None
@@ -1814,11 +1848,12 @@ async def rate_all_jobs_for_user(
             try:
                 rating = await rate_job_for_user(job, fresh_user)
                 rating["rated_at"] = datetime.now(timezone.utc)
-                log_rating_drift(job_id, old_rating, rating)
-                await db.jobs.update_one(
-                    {"_id": ObjectId(job["_id"])},
-                    {"$set": {f"ratings.{user_id}": rating}},
-                )
+                if not keeps_old_rating(old_rating, rating):
+                    log_rating_drift(job_id, old_rating, rating)
+                    await db.jobs.update_one(
+                        {"_id": ObjectId(job["_id"])},
+                        {"$set": {f"ratings.{user_id}": rating}},
+                    )
                 if not is_billable_rating(rating):
                     hold.failed = True
                     await refund_rating(user_id, 1)
@@ -1832,10 +1867,6 @@ async def rate_all_jobs_for_user(
             except Exception as e:
                 hold.failed = True
                 await refund_rating(user_id, 1)
-                await db.jobs.update_one(
-                    {"_id": ObjectId(job["_id"])},
-                    {"$unset": {f"ratings.{user_id}": ""}},
-                )
                 error_count += 1
                 print(f"[rating] [{job_id}] UNEXPECTED ERROR during rating: {e}")
                 await ai_events.log_event(

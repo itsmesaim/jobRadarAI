@@ -8,7 +8,9 @@ const show = (text: string) => render(<FaqRichText text={text} />).container;
 
 describe("unsafe model output in chat", () => {
   it("renders HTML and scripts as text", () => {
-    const c = show('<script>alert(1)</script><img src=x onerror=alert(1)> <a href="javascript:1">x</a>');
+    const c = show(
+      '<script>alert(1)</script><img src=x onerror=alert(1)> <a href="javascript:1">x</a>',
+    );
     expect(c.querySelector("script, img, a, iframe")).toBeNull();
   });
 

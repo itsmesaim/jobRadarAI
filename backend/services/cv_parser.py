@@ -22,6 +22,7 @@ from odf.text import A as OdfLink
 from langchain_core.messages import HumanMessage, SystemMessage
 from langsmith import traceable
 
+from services import cv_truth
 from services.ai_models import ModelUnavailableError, pick_llm
 from services.ai_usage import record_from_llm_response
 from services.llm import get_llm
@@ -118,7 +119,8 @@ def _on(element) -> bool:
 
 def _drop_hidden_runs(doc) -> None:
     """Remove the runs of a Word file that a person cannot see: marked hidden, under 3pt,
-    or the colour of what is behind them. As in PDFs, light text on a dark fill stays."""
+    or the colour of what is behind them. As in PDFs, light text on a dark fill stays.
+    """
     styles = doc.styles.element
     by_id = {s.get(qn("w:styleId")): s for s in styles.findall(qn("w:style"))}
     defaults = styles.find(f"{qn('w:docDefaults')}/{qn('w:rPrDefault')}/{qn('w:rPr')}")
@@ -421,26 +423,38 @@ def search_skills_from_cv(skills: list) -> list[str]:
     return picked[:_SEARCH_SKILL_CAP]
 
 
-_PHONE_RE = re.compile(r"(\+?\d[\d\-.\s()]{7,}\d)")
+# One line only: a match across lines glued a date range to the number below it.
+_PHONE_RE = re.compile(r"\+?\d(?:[\d\-.()]|[^\S\r\n]){7,}\d")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _MINOR_HONOURS_RE = re.compile(
     r"\b(minor|honours|honors|concentration)\b", re.IGNORECASE
 )
 
 
+def _is_phone(candidate: str) -> bool:
+    """False for dates such as "2018 - 2022" or "03.2009 - 11.2011": a year plus
+    nothing but years, months and days. A leading + is always a phone."""
+    if candidate.startswith("+"):
+        return True
+    groups = re.findall(r"\d+", candidate)
+    years = [g for g in groups if re.fullmatch(r"(?:19|20)\d\d", g)]
+    return not years or any(len(g) > 2 and g not in years for g in groups)
+
+
 def _redact_contact_details(text: str) -> str:
     """Mask phone numbers and emails before the text leaves the server."""
     text = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
-    text = _PHONE_RE.sub("[REDACTED_PHONE]", text)
-    return text
+    return _PHONE_RE.sub(
+        lambda m: "[REDACTED_PHONE]" if _is_phone(m.group()) else m.group(), text
+    )
 
 
 def _extract_contact_details(text: str) -> tuple[str | None, str | None]:
     """Pull the real phone/email locally, never sent to the LLM."""
     email_match = _EMAIL_RE.search(text)
-    phone_match = _PHONE_RE.search(text)
+    phones = (m.group() for m in _PHONE_RE.finditer(text) if _is_phone(m.group()))
     return (
-        phone_match.group(0).strip() if phone_match else None,
+        next(phones, None),
         email_match.group(0) if email_match else None,
     )
 
@@ -499,6 +513,7 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
     # line, this can't recover the text, but it can at least flag the CV for review
     # instead of the gap staying invisible (surfaced via Settings' existing CV review
     # banner for auto-filled fields).
+    parsed.pop("parse_warnings", None)  # ours to fill, never the model's
     education = parsed.get("education") or []
     has_specialization = any((edu or {}).get("specialization") for edu in education)
     if education and not has_specialization and _MINOR_HONOURS_RE.search(raw_text):
@@ -569,4 +584,6 @@ async def process_cv(
     raw_text = extract_text(file_bytes, extension)[:MAX_CV_CHARS]
     structured = await parse_cv_with_llm(raw_text, user=user)
     fill_missing_dates(structured, raw_text)
+    if wrong := cv_truth.unsupported(structured, raw_text):
+        structured["parse_warnings"] = structured.get("parse_warnings", []) + wrong
     return raw_text, structured

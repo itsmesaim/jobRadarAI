@@ -45,6 +45,7 @@ from services.rating import (
     RATING_IN_PROGRESS,
     generate_job_brief,
     is_billable_rating,
+    keeps_old_rating,
     log_rating_drift,
     rate_all_jobs_for_user,
     rateable_jobs,
@@ -1171,8 +1172,15 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
     finally:
         await release_task(user_id, task)
 
+    old_rating = (job_doc.get("ratings") or {}).get(user_id)
+    if keeps_old_rating(old_rating, rating):
+        await refund_rating(user_id, 1)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"{rating['verdict']} Your old score is kept.",
+        )
     rating["rated_at"] = datetime.now(timezone.utc)
-    log_rating_drift(job_id, (job_doc.get("ratings") or {}).get(user_id), rating)
+    log_rating_drift(job_id, old_rating, rating)
     await db.jobs.update_one(
         {"_id": ObjectId(job_id)}, {"$set": {f"ratings.{user_id}": rating}}
     )

@@ -104,6 +104,8 @@ export type ApplyPackAts = {
   fixes: string[];
   unaudited?: boolean;
   user_questions?: string[];
+  /** What to read before sending: unchecked claims, letter faults. */
+  warnings?: string[];
   /** Private notes for the candidate, never part of the letter. */
   gaps_and_prep?: string[];
   /** Set when humanizer was skipped: "integrity" | "timeout" */
@@ -246,6 +248,8 @@ export interface CVData {
   filename: string;
   uploaded_at: string;
   structured: {
+    /** What did not match the CV text, for the user to check. */
+    parse_warnings?: string[];
     name: string;
     email: string;
     summary: string;

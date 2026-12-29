@@ -118,7 +118,9 @@ class Settings(BaseSettings):
     # Lets you mix providers, e.g. parse CV with OpenAI, rate jobs with fast Grok.
     # Control everything via .env (RATING_MODEL, RATING_PROVIDER, etc.)
     rating_model: str = ""
-    rating_provider: str = ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
+    rating_provider: str = (
+        ""  # ollama | xai | anthropic | mistral | openai | deepseek (empty = llm_provider)
+    )
     # Max concurrent LLM calls during bulk rating. Every call now uses the
     # full-length prompt (see rating.py), so this directly controls tokens/min
     # sent to your rating provider - lower it if you hit 429 TPM rate limits

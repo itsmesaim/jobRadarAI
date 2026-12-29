@@ -478,10 +478,12 @@ class ModelUnavailableError(ValueError):
         super().__init__(
             f"No AI model is available for {label} right now. Please contact support."
             if none_left
-            else f"The AI model for {label} isn't available right now. "
-            f"Pick another {label} model in Settings, then try again."
-            if user_picked
-            else BUSY_MESSAGE
+            else (
+                f"The AI model for {label} isn't available right now. "
+                f"Pick another {label} model in Settings, then try again."
+                if user_picked
+                else BUSY_MESSAGE
+            )
         )
         self.purpose = purpose
         self.user_picked = user_picked

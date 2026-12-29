@@ -97,3 +97,15 @@ describe("job page with not enough information", () => {
     extra.job = {};
   });
 });
+
+describe("job page with a pack that needs reading", () => {
+  it("shows the pack warnings", async () => {
+    localStorage.setItem("jr-advanced", "0");
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    const warning = "We could not fact-check this pack. Read it before you send it.";
+    extra.job = { apply_pack_ready: true, apply_pack_ats: { warnings: [warning] } };
+    mount();
+    expect((await screen.findAllByText(warning))[0]).toBeTruthy();
+    extra.job = {};
+  });
+});

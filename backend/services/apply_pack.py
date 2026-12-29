@@ -1006,9 +1006,7 @@ def build_one_shot_instructions(user: dict, job: dict, rating: dict) -> str:
         f"FIT SCORE is {score}/10, below 7, so lead Key Projects with the single most directly "
         "relevant Production-tier project rather than spreading emphasis evenly across several."
         if isinstance(score, (int, float)) and score < 7
-        else f"FIT SCORE is {score}/10."
-        if score is not None
-        else ""
+        else f"FIT SCORE is {score}/10." if score is not None else ""
     )
     return f"""
 ══════════════════════════════════════════════════════════════
@@ -1321,6 +1319,37 @@ async def _quality_gate(
     except Exception as exc:  # the gate must never block a pack
         _ap_log(f"quality gate error, shipping as built: {exc!r}")
         return content, info
+
+
+# What a letter fault means to the user. Length has its own note from the claim check.
+_FAULT_WORDS = {
+    "cliche": "a stock phrase",
+    "gap statement in letter": "a sentence that admits a gap",
+    "invented (letter)": "something your CV does not show",
+    "internal word in letter": "a word from the app's own instructions",
+    "ai tell (letter)": "AI-sounding wording",
+}
+
+
+def _letter_faults_to_report(fails: list[str]) -> list[str]:
+    return [f for f in fails if f.split(":", 1)[0] in _FAULT_WORDS]
+
+
+def _pack_warnings(claim_report: dict, faults: list[str]) -> list[str]:
+    """Plain sentences about what the user must read before sending."""
+    out = []
+    if claim_report.get("mode") == "code_only":
+        out.append("We could not fact-check this pack. Read it before you send it.")
+    elif claim_report.get("unchecked"):
+        quoted = " ".join(f'"{t}"' for t in claim_report["unchecked"])
+        out.append(f"These sentences were not fact-checked, read them first: {quoted}")
+    if faults:
+        found = "; ".join(
+            f"{_FAULT_WORDS[f.split(':', 1)[0]]} ({f.rsplit(': ', 1)[-1]})"
+            for f in faults
+        )
+        out.append(f"Check your cover letter before you send it. It still has {found}.")
+    return out
 
 
 @trace("apply_pack.llm_step", "chain")
@@ -1862,7 +1891,28 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
     _mark("after_quality_gate", parsed)
     parsed = tailoring_rules.keep_source_wording(parsed, structured_cv, reword_terms)
     _mark("after_source_wording", parsed)
-    parsed, claim_report = await claim_check.ground(parsed, user=user, job=job, ask=ask)
+
+    def sent_faults(content) -> list[str]:
+        try:
+            return _letter_faults_to_report(
+                check_pack(
+                    content,
+                    master_text=master_cv,
+                    structured=structured_cv,
+                    jd_text=jd_text,
+                    company=job.get("company") or "",
+                    title=job.get("title") or "",
+                )
+            )
+        except Exception as exc:  # the gate must never block a pack
+            _ap_log(f"quality check of the sent letter failed: {exc!r}")
+            return []
+
+    parsed, claim_report = await claim_check.ground(
+        parsed, user=user, job=job, ask=ask, faults=sent_faults
+    )
+    # The claim check may have rewritten the letter: clean and check what really ships.
+    parsed = ApplyPackContent(**_strip_emdashes(parsed.model_dump()))
     _mark("after_claim_check", parsed)
     parsed, ranked = await tailoring_rules.rank(
         parsed, structured_cv, jd_text, user.get("showcase_projects") or [], ask
@@ -1905,6 +1955,8 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             )["combined_pct"]
         except Exception:
             pass
+    warnings = _pack_warnings(claim_report, sent_faults(parsed))
+    parsed.honest_notes = list(parsed.honest_notes) + warnings
     bullet_review_result = bullet_review.review(
         parsed.tailored_experience, structured_cv, master_cv, kw_terms
     )
@@ -1957,6 +2009,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
                 "humanizer_reverted_fields": pack_reverted_fields,
                 "quality": quality,
                 "claim_check": claim_report,
+                "warnings": warnings,
                 "skills_stripped": skills_stripped,
                 "summary_terms_stripped": summary_stripped,
             },

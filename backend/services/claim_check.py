@@ -34,7 +34,8 @@ CHECK_SYSTEM = (
     "work. A job's or project's listed technologies were used in it, each in the part "
     "that kind of tool serves. A sentence about the job, or about what the candidate "
     "wants or offers to do, is fine if it adds no experience. Titles and dates in the "
-    "sources may be stated as they are. Empty list when supported.\n"
+    "sources may be stated as they are. Return one entry for every claim, with an empty "
+    "problems list when it is supported.\n"
     "duties: for every duty or requirement of the job that the claim says or implies the "
     "candidate has done, meets or overlaps with, give the duty and the ID of the CV fact "
     "that shows it. J and A facts describe the job and wishes, so they never show it. "
@@ -63,6 +64,9 @@ LETTER_SYSTEM = (
     "asks for. Keep what the job asks and what you did in separate sentences, and "
     "never sum up that your work covers it all."
     " Work from a job that has ended is in the past tense; present tense is only for a role that runs to Present."
+    " Never mention a gap, a missing skill or something you are still learning. No stock "
+    "phrases (excited to apply, team player, passionate about, great fit, proven track "
+    "record, look forward to). No dashes between clauses."
 )
 
 
@@ -197,6 +201,52 @@ def _named(tool: str, text: str) -> bool:
     return bool(re.search(rf"(?<!\w){re.escape(tool)}(?!\w)", text, re.I))
 
 
+_ROLE = (
+    r"(?:engineer|developer|architect|manager|lead|director|analyst|consultant|designer"
+    r"|scientist|administrator|officer|specialist|head|nurse|teacher|accountant)"
+)
+_RANKS = {
+    "senior",
+    "lead",
+    "principal",
+    "staff",
+    "chief",
+    "head",
+    "manager",
+    "director",
+}
+_TITLE = rf"((?:(?!(?:of|to|for|with|on|in|and|by)\b)[\w+#./-]+\s+){{0,3}}?{_ROLE})\b"
+# Only wording that says the candidate holds or held the title.
+_HELD = re.compile(
+    rf"(?:^as|\bI (?:was|am|(?:have )?(?:worked|served|joined) as)"
+    rf"|\bmy (?:role|time|job|work|position) as)\s+(?:(?:an?|the)\s+)?{_TITLE}",
+    re.I,
+)
+_HEADLINE = re.compile(rf"^{_TITLE}\s+(?:with|who)\b", re.I)  # a summary's opening
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z]+", text.lower().replace("developer", "engineer")))
+
+
+def _unlisted_titles(text: str, kind: str, facts: dict) -> list[str]:
+    """Job titles the sentence gives the candidate that no CV title covers."""
+    listed = [
+        _words(v.split(" at ")[0]) for k, v in facts.items() if re.fullmatch(r"E\d+", k)
+    ]
+    listed += [_words(v) for k, v in facts.items() if k[0] in "SADC"]
+    found = _HELD.findall(text)
+    if kind == "summary":
+        found += _HEADLINE.findall(text)
+    out = []
+    for title in found:
+        said = _words(title)
+        noun = _words(title.split()[-1])
+        if not any(noun <= t and said & _RANKS <= t for t in listed):
+            out.append(f"gives a job title the CV does not list: {title}")
+    return out
+
+
 def code_problems(text: str, kind: str, ids: list[str], facts: dict) -> list[str]:
     if not ids:
         return ["no source ID"]
@@ -238,6 +288,8 @@ def code_problems(text: str, kind: str, ids: list[str], facts: dict) -> list[str
     new = _numbers(low) - _numbers(numbered)
     if new:
         problems.append(f"adds number {', '.join(sorted(new))}")
+    if kind != "bullet":
+        problems += _unlisted_titles(text, kind, facts)
     if _LEAKED.search(low):
         problems.append("talks about the checking, not about the candidate")
     if kind == "bullet":  # a skills list does not say what was done in this job
@@ -329,9 +381,10 @@ def _listing(claims: list[dict], facts: dict, texts: dict, why: dict | None = No
     return fence("CLAIMS AND SOURCES", "\n\n".join(out))
 
 
-async def ground(content, *, user: dict, job: dict, ask):
+async def ground(content, *, user: dict, job: dict, ask, faults=None):
     """(content with only supported claims, report). `ask(schema, system, human, step)`
-    returns the parsed object or None."""
+    returns the parsed object or None. `faults(content)` lists what the quality gate
+    finds in the letter: a rewrite with more of them is not used."""
     started = time.monotonic()
     facts = fact_sheet(user, job)
     claims = _claims(content, user)
@@ -360,23 +413,31 @@ async def ground(content, *, user: dict, job: dict, ask):
     texts = {c["id"]: c["text"] for c in claims}
     listing = "\n".join(f"{k}: {v}" for k, v in facts.items())
 
+    unchecked: set[str] = set()  # texts the checker never answered for
+
     async def judge(batch, step, texts):
         nonlocal mode
-        if not batch or mode == "code_only":
-            return {}
-        out = await call(Verdicts, CHECK_SYSTEM, _listing(batch, facts, texts), step)
-        if out is None:
-            mode = "code_only"
-            return {}
         found = {}
-        for v in out.claims:
-            unshown = [
-                f"claims the job duty '{d.duty}' with no CV source"
-                for d in v.duties
-                if d.source_id not in facts or d.source_id[0] in "JA"
-            ]
-            if v.problems or unshown:
-                found[v.claim_id] = v.problems + unshown
+        for _ in range(2):  # a claim left out of the answer is asked about once more
+            if not batch or mode == "code_only":
+                return found
+            out = await call(
+                Verdicts, CHECK_SYSTEM, _listing(batch, facts, texts), step
+            )
+            if out is None:
+                mode = "code_only"
+                return found
+            for v in out.claims:
+                unshown = [
+                    f"claims the job duty '{d.duty}' with no CV source"
+                    for d in v.duties
+                    if d.source_id not in facts or d.source_id[0] in "JA"
+                ]
+                if v.problems or unshown:
+                    found[v.claim_id] = v.problems + unshown
+            answered = {v.claim_id for v in out.claims}
+            batch = [c for c in batch if c["id"] not in answered]
+        unchecked.update(texts[c["id"]] for c in batch)
         return found
 
     async def check(batch, texts, step=""):
@@ -548,8 +609,8 @@ async def ground(content, *, user: dict, job: dict, ask):
             for c in batch:
                 source = exact.get(_norm(c["text"]))
                 c["ids"] = [source] if source else []
-            unchecked = [c for c in batch if not c["ids"]]
-            bad = await check(unchecked, {c["id"]: c["text"] for c in batch}, "letter_")
+            to_check = [c for c in batch if not c["ids"]]
+            bad = await check(to_check, {c["id"]: c["text"] for c in batch}, "letter_")
             # No second rewrite: what fails now is dropped.
             kept = {c["slot"]: None if c["id"] in bad else c["text"] for c in batch}
             before = len(report)
@@ -579,7 +640,8 @@ async def ground(content, *, user: dict, job: dict, ask):
                 if text := kept.get(c["slot"]):
                     sources[_norm(text)] = c.get("ids", [])
             score = lambda cl: (bool(cl.strongest_match), letter_words(cl))
-            if score(draft.cover_letter) > score(out.cover_letter):
+            worse = faults is not None and len(faults(draft)) > len(faults(out))
+            if score(draft.cover_letter) > score(out.cover_letter) and not worse:
                 out, letter["rewritten"] = draft, True
     for c in claims:
         text = final.get(c["slot"])
@@ -600,6 +662,7 @@ async def ground(content, *, user: dict, job: dict, ask):
             ]
 
     return out, {
+        "unchecked": [c["text"] for c in _claims(out, user) if c["text"] in unchecked],
         "mode": mode,
         "checked": len(claims),
         "rejected": report,

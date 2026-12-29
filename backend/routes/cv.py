@@ -208,6 +208,14 @@ async def get_my_cv(user=Depends(get_current_user)):
     }
 
 
+@router.post("/reviewed", status_code=status.HTTP_204_NO_CONTENT)
+async def mark_cv_reviewed(user=Depends(get_current_user)):
+    """The user checked what did not match their CV text: stop showing the list."""
+    await get_database().users.update_one(
+        {"_id": user["_id"]}, {"$unset": {"cv.structured.parse_warnings": ""}}
+    )
+
+
 @router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_my_cv(user=Depends(get_current_user)):
     await erase_cv(get_database(), str(user["_id"]))
