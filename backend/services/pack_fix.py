@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from services.roles import originals_for
 from services import bullet_review
 from services import keyword_coverage as kc
 from services.apply_pack_backstops import EM_DASH, EN_DASH, _DATE_EN
@@ -92,13 +93,8 @@ def autofix(content, fails: list[str], *, master_cv: str, structured: dict):
     """Return (fixed content, list of what was changed). Never adds a fact."""
     c = content.model_copy(deep=True)
     applied: list[str] = []
-    by_company = {
-        (e.get("company") or "")
-        .strip()
-        .lower(): [b for b in e.get("bullets") or [] if b]
-        for e in structured.get("experience", [])
-    }
-    all_master = [b for pool in by_company.values() for b in pool]
+    jobs = structured.get("experience", [])
+    all_master = [b for e in jobs for b in e.get("bullets") or [] if b]
     bad_terms = [
         f.split(": ", 2)[-1].replace("new term: ", "").replace("new number: ", "")
         for f in fails
@@ -142,8 +138,10 @@ def autofix(content, fails: list[str], *, master_cv: str, structured: dict):
                 return cand
         return None
 
-    for role in c.tailored_experience:
-        pool = by_company.get(role.company.strip().lower()) or all_master
+    for role, job in zip(
+        c.tailored_experience, originals_for(c.tailored_experience, jobs)
+    ):
+        pool = [b for b in job.get("bullets") or [] if b] or all_master
         minimum = min(EXPERIENCE_MIN_BULLETS, len(pool)) if pool else 0
         out, seen = [], set()
         for idx, b in enumerate(role.bullets):

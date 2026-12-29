@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import re
+
 from config import settings
 
 MIN_JD_LENGTH = 200
+# A preview is a few hundred characters that stop mid-sentence. Longer text that happens to
+# end in "..." is a writer's style.
+MAX_PREVIEW_LENGTH = 1500
+_CUT_END = re.compile(
+    r"(?:\.\.\.|\u2026)\]?\s*(?:(?:read|see|view|show)\s+more\W*)?$", re.I
+)
+
+
+def is_cut_off(text: str) -> bool:
+    """True for a preview of a job post: short and ending where it was cut."""
+    text = (text or "").strip()
+    return len(text) < MAX_PREVIEW_LENGTH and bool(_CUT_END.search(text))
 
 
 def is_incomplete_jd(text: str) -> bool:

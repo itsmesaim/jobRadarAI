@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 
 from database import get_database
-from services.jd_text import no_short_previews
+from services.jd_text import is_cut_off, no_short_previews
 from services.markets import market_for_job, salary_text
 from services.job_age import age_bucket, age_prefs, engaged_clause
 from config import settings
@@ -752,6 +752,11 @@ def _build_own_feedback_block(job: dict, user_id: str) -> str:
 
 # No model call, so not billed (see _NON_BILLABLE_VERDICT_PREFIXES).
 TOO_SHORT_VERDICT = "JD text too short to judge. Open the job, paste the full description and score it again."
+# Starts like TOO_SHORT_VERDICT so it is not billed either.
+CUT_OFF_VERDICT = (
+    "JD text too short to judge: only a cut-off preview was saved. Open the job, "
+    "paste the full description and score it again."
+)
 NOT_ENOUGH_VERDICT = (
     "Not enough information to judge: the post names no stack, requirements or "
     "responsibilities. Paste the full description and score it again."
@@ -951,6 +956,8 @@ Education: {json.dumps(structured.get("education", []))}
     jd_text = job.get("full_text") or job.get("snippet", "")
     if is_incomplete_jd(jd_text):
         return _not_enough_info(TOO_SHORT_VERDICT)
+    if is_cut_off(jd_text):
+        return _not_enough_info(CUT_OFF_VERDICT)
 
     user_id = str(user.get("_id", ""))
 
@@ -1817,7 +1824,8 @@ async def rate_all_jobs_for_user(
             sim: float | None = None
             from services.jd_text import is_incomplete_jd
 
-            thin = is_incomplete_jd(job.get("full_text") or job.get("snippet", ""))
+            text = job.get("full_text") or job.get("snippet", "")
+            thin = is_incomplete_jd(text) or is_cut_off(text)
             if cv_embedding and embeddings and not thin:
                 jd_emb = await _get_jd_embedding(job, embeddings, user_id=user_id)
                 if jd_emb:
@@ -2018,9 +2026,7 @@ async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
             "via 'Paste JD' or open the URL and re-rate.\n\n"
         )
 
-    if not jd_warning and (
-        len(jd_body.strip()) < 800 or jd_body.rstrip().endswith(("...", "…"))
-    ):
+    if not jd_warning and (len(jd_body.strip()) < 800 or is_cut_off(jd_body)):
         jd_warning = (
             "⚠️  JD SNIPPET (partial): the stored description looks like a truncated preview. "
             "Fit score, structural mismatch, and location/work-authorization are UNVERIFIED "

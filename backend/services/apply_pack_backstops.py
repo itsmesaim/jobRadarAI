@@ -241,14 +241,14 @@ def _roles_by_company(exp: list) -> dict[str, list[str]]:
             else (lambda k, d=None, r=role: getattr(r, k, d))
         )
         company = (get("company") or "role").strip() or "role"
-        out[company] = [
+        out.setdefault(company, []).extend(
             (
                 (b.get("text") or "")
                 if isinstance(b, dict)
                 else (getattr(b, "text", None) or str(b))
             )
             for b in (get("bullets") or [])
-        ]
+        )
     return out
 
 

@@ -31,6 +31,7 @@ from services.limits import revise_rounds_allowed
 from services.apply_pack_backstops import validate_notes
 from services.pack_fix import autofix, cv_tells, letter_faults
 from services.pack_quality import check_pack
+from services.roles import labels, match_roles, originals_for
 from services.ai_usage import record_from_llm_response
 from services.jd_text import is_incomplete_jd
 from services.llm import get_rating_llm, structured_output_kwargs
@@ -297,6 +298,11 @@ class TailoredBullet(BaseModel):
 class TailoredRole(BaseModel):
     company: str = Field(
         description="Must exactly match a MASTER CV experience entry's company, never invented"
+    )
+    # Tells two jobs at one employer apart. Code overwrites both with the CV's own values.
+    title: str = Field(default="", description="That entry's job title, copied exactly")
+    start: str = Field(
+        default="", description="That entry's start date, copied exactly"
     )
     bullets: list[TailoredBullet] = Field(
         min_length=1,
@@ -886,7 +892,7 @@ def _draft_dump(draft: ApplyPackDraft) -> str:
     roles = []
     for r in draft.tailored_experience:
         bullets = "\n".join(f"    - {b.text}" for b in r.bullets)
-        roles.append(f"  {r.company}:\n{bullets}")
+        roles.append(f"  {r.company} {r.title}".rstrip() + f":\n{bullets}")
     projects = []
     for p in draft.selected_projects:
         bullets = "\n".join(f"    - {b}" for b in p.bullets)
@@ -964,8 +970,10 @@ def format_apply_pack(
         "",
         "TAILORED EXPERIENCE (rephrase MASTER CV only, drop any line with facts not in MASTER CV):",
     ]
-    for role in content.tailored_experience:
-        lines.append(f"  {role.company}:")
+    for role, name in zip(
+        content.tailored_experience, labels(content.tailored_experience)
+    ):
+        lines.append(f"  {name}:")
         lines.extend(f"    • {_clean_bullet(b)}" for b in role.bullets)
     cl = content.cover_letter
     lines += [
@@ -1006,7 +1014,9 @@ def build_one_shot_instructions(user: dict, job: dict, rating: dict) -> str:
         f"FIT SCORE is {score}/10, below 7, so lead Key Projects with the single most directly "
         "relevant Production-tier project rather than spreading emphasis evenly across several."
         if isinstance(score, (int, float)) and score < 7
-        else f"FIT SCORE is {score}/10." if score is not None else ""
+        else f"FIT SCORE is {score}/10."
+        if score is not None
+        else ""
     )
     return f"""
 ══════════════════════════════════════════════════════════════
@@ -1230,16 +1240,16 @@ async def _quality_gate(
                 cand = best.model_copy(deep=True)
                 if "summary" not in bad:
                     cand.tailored_summary = pass_.tailored_summary
-                by_co = {r.company: r for r in pass_.tailored_experience}
+                new_roles = originals_for(
+                    cand.tailored_experience, pass_.tailored_experience
+                )
                 cand.tailored_experience = [
                     (
-                        by_co[r.company]
-                        if f"exp:{r.company}" not in bad
-                        and "exp:*" not in bad
-                        and r.company in by_co
+                        r.model_copy(update={"bullets": new.bullets})
+                        if new and f"exp:{r.company}" not in bad and "exp:*" not in bad
                         else r
                     )
-                    for r in cand.tailored_experience
+                    for r, new in zip(cand.tailored_experience, new_roles)
                 ]
                 by_pr = {p.name: p for p in pass_.selected_projects}
                 cand.selected_projects = [
@@ -1350,6 +1360,42 @@ def _pack_warnings(claim_report: dict, faults: list[str]) -> list[str]:
         )
         out.append(f"Check your cover letter before you send it. It still has {found}.")
     return out
+
+
+def _one_entry_per_job(roles: list, jobs: list[dict]) -> list:
+    """One entry per CV job, in CV order, stamped with that job's title and start. A job
+    the model left out comes back with the CV's own bullets."""
+    found: dict[int, TailoredRole] = {}
+    unknown = []
+    for role, j in zip(roles, match_roles(roles, jobs)):
+        if j is None:
+            unknown.append(role)
+        elif j in found:  # the model split one job over two entries
+            found[j] = found[j].model_copy(
+                update={"bullets": [*found[j].bullets, *role.bullets]}
+            )
+        else:
+            found[j] = role
+    out = []
+    for j, job in enumerate(jobs):
+        role = found.get(j) or TailoredRole(
+            company=job["company"],
+            # has_real_metric=True: verbatim MASTER CV bullets, nothing to strip.
+            bullets=[
+                TailoredBullet(text=b, has_real_metric=True)
+                for b in (job.get("bullets") or ["(see MASTER CV)"])[:5]
+            ],
+        )
+        out.append(
+            role.model_copy(
+                update={
+                    "company": job["company"].strip(),
+                    "title": str(job.get("title") or ""),
+                    "start": str(job.get("start") or ""),
+                }
+            )
+        )
+    return out + unknown
 
 
 @trace("apply_pack.llm_step", "chain")
@@ -1665,11 +1711,6 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             )
 
     structured_cv = (user.get("cv") or {}).get("structured") or {}
-    real_companies = {
-        (e.get("company") or "").strip().lower()
-        for e in structured_cv.get("experience", [])
-        if e.get("company")
-    }
 
     def _kw_terms(raw: list[str]) -> tuple[list[str], list[list[str]]]:
         """The job terms coverage is measured on, and their alternative groups."""
@@ -1743,29 +1784,10 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
     if unbacked:
         _ap_log(f"unbacked summary terms (kept, logged): {unbacked}")
 
-    final_covered = {r.company.strip().lower() for r in final_experience}
-    still_missing = real_companies - final_covered
-    if still_missing:
-        real_experience_by_company = {
-            (e.get("company") or "").strip().lower(): e
-            for e in structured_cv.get("experience", [])
-            if e.get("company")
-        }
-        for company_key in still_missing:
-            real_role = real_experience_by_company.get(company_key)
-            if not real_role:
-                continue
-            final_experience = final_experience + [
-                TailoredRole(
-                    company=real_role["company"],
-                    # has_real_metric=True: these are verbatim MASTER CV bullets, not
-                    # LLM-rephrased, nothing invented to strip a claimed metric out of.
-                    bullets=[
-                        TailoredBullet(text=b, has_real_metric=True)
-                        for b in (real_role.get("bullets") or ["(see MASTER CV)"])[:5]
-                    ],
-                )
-            ]
+    final_experience = _one_entry_per_job(
+        final_experience,
+        [e for e in structured_cv.get("experience", []) if e.get("company")],
+    )
 
     # Never show a bullet with no source line in the master CV, one per source line.
     final_experience, padded = bullet_review.enforce(final_experience, structured_cv)

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 import services.apply_pack as ap
 from services import bullet_review, keyword_coverage
+from services.roles import originals_for
 from services.apply_pack_backstops import humanizer_field_failures, split_ats_issues
 from services.prompt_safety import fence
 from services.skill_prompts import ats_system_prompt, humanizer_system_prompt
@@ -448,20 +449,22 @@ No em dashes. No invented experience. Cover letter: first person, plain gaps, sp
         }
         fails = humanizer_field_failures(pre, after, keep_terms)
         bad_all_exp = "exp:*" in fails
-        after_by_company = {r["company"]: r for r in after["tailored_experience"]}
+        new_roles = originals_for(
+            pre["tailored_experience"], after["tailored_experience"]
+        )
         accepted = 0
         if "summary" in fails:
             reverted_fields.append("summary")
         else:
             final_summary, accepted = after["tailored_summary"], accepted + 1
         merged = []
-        for role in pre["tailored_experience"]:
+        for role, new in zip(pre["tailored_experience"], new_roles):
             key = f"exp:{role['company']}"
-            if bad_all_exp or key in fails or role["company"] not in after_by_company:
+            if bad_all_exp or key in fails or not new:
                 reverted_fields.append(key)
                 merged.append(role)
             else:
-                merged.append(after_by_company[role["company"]])
+                merged.append({**role, "bullets": new["bullets"]})
                 accepted += 1
         final_experience = merged
         after_proj = {p["name"]: p for p in after["selected_projects"]}

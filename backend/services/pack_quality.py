@@ -8,6 +8,7 @@ and by scripts/pack_eval.py to score live runs after a prompt or model change.
 from __future__ import annotations
 
 import re
+from services.roles import match_roles
 from services.tracing import trace
 
 from services import keyword_coverage as kc
@@ -172,9 +173,10 @@ def check_pack(
                 fails.append(f"unflagged number in bullet: {b.text[:50]}")
 
     # 4. Every real employer still appears.
-    have = {r.company.strip().lower() for r in content.tailored_experience}
-    for e in structured.get("experience", []):
-        if e.get("company") and e["company"].strip().lower() not in have:
+    jobs = structured.get("experience", [])
+    have = set(match_roles(content.tailored_experience, jobs))
+    for j, e in enumerate(jobs):
+        if e.get("company") and j not in have:
             fails.append(f"employer dropped: {e['company']}")
 
     # 5. House style: no dashes, no clichés, sane lengths.

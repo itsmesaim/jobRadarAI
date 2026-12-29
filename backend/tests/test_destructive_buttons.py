@@ -85,11 +85,79 @@ async def test_cleanup_by_status_and_unrated_only_touch_my_jobs(world):
     assert (await jobs_routes.execute_user_cleanup(req, user=user))["deleted"] == 1
     assert await _titles(db, me) == {"saved"}
     assert await _titles(db, other) == {"their rejected"}
+    await _job(db, me, "untouched")
     out = await jobs_routes.execute_user_cleanup(
         jobs_routes.UserCleanupRequest(filter_type="unrated"), user=user
     )
-    assert out["deleted"] == 1 and await _titles(db, me) == set()
+    assert out["deleted"] == 1 and await _titles(db, me) == {"saved"}
     assert await _titles(db, other) == {"their rejected"}
+
+
+# Unrated jobs the user did something with, as the app stores them.
+def _worked_on(me):
+    return {
+        "applied": {f"status_{me}": "APPLIED", f"status_at_{me}": NOW},
+        "saved": {f"status_{me}": "SAVED"},
+        "interviewing": {f"status_{me}": "INTERVIEWING"},
+        "offer": {f"status_{me}": "OFFER"},
+        "moved and moved back": {f"status_{me}": "NEW", f"status_at_{me}": NOW},
+        "has chat": {"job_threads": {me: [{"role": "user", "content": "hi"}]}},
+        "has pack": {"apply_pack_cache": {me: {"content": {}}}},
+    }
+
+
+async def _seed_board(db, me):
+    for title, extra in _worked_on(me).items():
+        await _job(db, me, title, **extra)
+    await _job(db, me, "untouched")
+    await _job(db, me, "status new", job_threads={me: []}, **{f"status_{me}": "NEW"})
+    await _job(db, me, "rejected", **{f"status_{me}": "REJECTED", f"status_at_{me}": NOW})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "req,gone",
+    [
+        ({"filter_type": "unrated"}, {"untouched", "status new"}),
+        ({"filter_type": "old"}, {"untouched", "status new"}),
+        (
+            {"filter_type": "by_status", "statuses": ["APPLIED", "OFFER", "REJECTED"]},
+            {"rejected"},
+        ),
+        ({"filter_type": "by_status", "statuses": ["APPLIED", "SAVED"]}, set()),
+        ({"filter_type": "by_status"}, {"rejected"}),  # the server's own default
+    ],
+)
+async def test_no_cleanup_deletes_a_job_the_user_worked_on(world, req, gone):
+    me, _, db = world
+    await _seed_board(db, me)
+    before = await _titles(db, me)
+    user = await db.users.find_one({"_id": ObjectId(me)})
+    req = jobs_routes.UserCleanupRequest(**req)
+    preview = await jobs_routes.preview_user_cleanup(req, user=user)
+    out = await jobs_routes.execute_user_cleanup(req, user=user)
+    assert preview["count"] == out["deleted"] == len(gone)
+    assert before - await _titles(db, me) == gone
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "filter_type,extra",
+    [
+        ("all", {}),
+        ("unrated", {}),
+        ("old", {}),
+        ("by_status", {"statuses": ["APPLIED", "REJECTED"]}),
+    ],
+)
+async def test_admin_cleanup_keeps_worked_on_jobs_too(world, admin, filter_type, extra):
+    me, _, db = world
+    await _seed_board(db, me)
+    req = admin_routes.JobCleanupRequest(
+        user_id=me, filter_type=filter_type, dry_run=False, **extra
+    )
+    await admin_routes.cleanup_user_jobs(req, user=admin)
+    assert set(_worked_on(me)) <= await _titles(db, me)
 
 
 # ── Delete CV ────────────────────────────────────────────────────────────────

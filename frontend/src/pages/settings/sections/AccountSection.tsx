@@ -170,7 +170,7 @@ export function AccountSection() {
           <div className="s2-k">
             Clean up jobs<small>Remove old or unwanted jobs from your list</small>
           </div>
-          <div className="s2-v">Worked-on jobs are never removed by the old-listings filter.</div>
+          <div className="s2-v">Jobs you saved, applied to or moved are never removed.</div>
           <button type="button" className="btn btn-secondary" onClick={() => setCleanup((v) => !v)}>
             {cleanup ? "Close" : "Open"}
           </button>

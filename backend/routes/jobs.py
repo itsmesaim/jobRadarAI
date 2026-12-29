@@ -28,6 +28,7 @@ from services.job_age import (
     age_prefs,
     check_listing,
     effective_dt,
+    cleanup_keeps,
     engaged_clause,
     listing_age,
     needs_followup,
@@ -2007,13 +2008,13 @@ def _build_user_cleanup_query(user_id: str, req: UserCleanupRequest) -> dict:
     if req.filter_type == "old":
         days = max(1, req.older_than_days or 30)
         query["crawled_at"] = {"$lt": datetime.now(timezone.utc) - timedelta(days=days)}
-        # Never delete a job you have worked on: saved or applied, a chat, or a pack.
-        query["$nor"] = engaged_clause(user_id)["$or"]
     elif req.filter_type == "by_status":
-        statuses = req.statuses or ["REJECTED", "APPLIED", "OFFER"]
-        query[f"status_{user_id}"] = {"$in": statuses}
+        # Only Rejected jobs can be picked: applied, saved and offers are never deleted.
+        picked = set(req.statuses or ["REJECTED"]) & {"REJECTED"}
+        query[f"status_{user_id}"] = {"$in": list(picked)}
     elif req.filter_type == "unrated":
         query[f"ratings.{user_id}"] = {"$exists": False}
+    query["$nor"] = cleanup_keeps(user_id, req.filter_type == "by_status")
     return query
 
 

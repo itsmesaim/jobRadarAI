@@ -13,6 +13,7 @@ import time
 
 from pydantic import BaseModel
 
+from services.roles import match_roles
 from services.prompt_safety import fence
 from services import keyword_coverage
 
@@ -336,8 +337,15 @@ def _claims(content, user: dict) -> list[dict]:
             {"id": f"{letter}{n}", "kind": kind, "slot": slot, "text": text, "own": own}
         )
 
-    for r, role in enumerate(content.tailored_experience):
-        own = ids_of("E", cv.get("experience"), "company", role.company)
+    jobs = cv.get("experience") or []
+    matched = match_roles(content.tailored_experience, jobs)
+    for r, (role, j) in enumerate(zip(content.tailored_experience, matched)):
+        own = (
+            []
+            if j is None
+            else [f"E{j + 1}"]
+            + [f"E{j + 1}.{i}" for i in range(1, len(jobs[j].get("bullets") or []) + 1)]
+        )
         for i, b in enumerate(role.bullets):
             add("b", "bullet", ("role", r, i), b.text, own)
     for p, project in enumerate(content.selected_projects):
@@ -743,14 +751,9 @@ def _rebuild(content, user: dict, final: dict):
             for old, text in kept("role", r, role.bullets)
         ]
         if not bullets:  # a real job is never left empty
-            real = next(
-                (
-                    e.get("bullets") or []
-                    for e in cv.get("experience") or []
-                    if (e.get("company") or "").lower() == role.company.lower()
-                ),
-                [],
-            )
+            jobs = cv.get("experience") or []
+            j = match_roles(out.tailored_experience, jobs)[r]
+            real = [] if j is None else jobs[j].get("bullets") or []
             bullets = [
                 role.bullets[0].model_copy(update={"text": t}) for t in real[:3]
             ] or role.bullets[:0]

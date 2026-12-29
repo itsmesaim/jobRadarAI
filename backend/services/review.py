@@ -8,6 +8,7 @@ import copy
 import hashlib
 import re
 
+from services.roles import labels
 from services import claim_check
 from services.bullet_review import _best_source
 
@@ -56,7 +57,7 @@ def build(content, *, user: dict, job: dict, sources: dict) -> dict:
             if claim_check._norm(text) in cv_lines:
                 continue
             owner = (
-                content.tailored_experience[slot[1]].company
+                labels(content.tailored_experience)[slot[1]]
                 if slot[0] == "role"
                 else content.selected_projects[slot[1]].name
             )

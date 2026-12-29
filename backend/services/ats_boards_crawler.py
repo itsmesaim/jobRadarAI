@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import html
 import re
 from datetime import datetime, timezone
 
@@ -264,6 +265,44 @@ async def _board_listings(client, ats: str, slug: str, max_age: int) -> list[dic
     return await search_cache.cached_fetch("ats", (ats, slug), fetch, max_age)
 
 
+_INLINE_TAG = re.compile(
+    r"</?(?:a|b|i|u|em|strong|span|sup|sub|font|code)\b[^>]*>", re.I
+)
+
+
+def board_text(markup: str) -> str:
+    """Plain text from a board's HTML, one line per paragraph or list item. A bare "<"
+    that is not a tag ("teams of < 10") stays."""
+    text = re.sub(r"\s+", " ", markup or "")  # the source's own breaks mean nothing
+    text = re.sub(r"<li\b[^>]*>\s*", "\n- ", text, flags=re.I)
+    text = re.sub(r"<br\b[^>]*>|</(?:ul|ol)>", "\n", text, flags=re.I)
+    text = re.sub(r"</(?:p|div|h[1-6]|tr|section)>", "\n\n", text, flags=re.I)
+    text = re.sub(r"<(?:p|div|h[1-6]|ul|ol)\b[^>]*>", "\n", text, flags=re.I)
+    text = _INLINE_TAG.sub("", text)
+    text = re.sub(r"</?[a-zA-Z!][^>]*>", " ", text)
+    return _tidy(html.unescape(text))
+
+
+def _tidy(text: str) -> str:
+    """Spaces collapsed inside each line, never more than one empty line."""
+    lines = (re.sub(r"[^\S\n]+", " ", line).strip() for line in text.splitlines())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _lever_text(posting: dict) -> str:
+    """The intro, every list (requirements, duties) and the closing text."""
+    parts = [
+        posting.get("descriptionPlain") or board_text(posting.get("description") or "")
+    ]
+    for block in posting.get("lists") or []:
+        heading = board_text(block.get("text") or "")
+        body = board_text(block.get("content") or "")
+        parts.append("\n".join(p for p in (heading, body) if p))
+    for key in ("additional", "salaryDescription"):
+        parts.append(posting.get(f"{key}Plain") or board_text(posting.get(key) or ""))
+    return _tidy("\n\n".join(p for p in parts if p))
+
+
 async def _fetch_greenhouse(client: httpx.AsyncClient, slug: str) -> list[dict]:
     url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
     resp = await client.get(url)
@@ -274,8 +313,8 @@ async def _fetch_greenhouse(client: httpx.AsyncClient, slug: str) -> list[dict]:
     for j in resp.json().get("jobs") or []:
         loc = j.get("location") or {}
         loc_name = loc.get("name") if isinstance(loc, dict) else str(loc or "")
-        html = j.get("content") or ""
-        text = _clean_html(html)
+        # Greenhouse sends the HTML escaped, so it is decoded once before reading it.
+        text = board_text(html.unescape(j.get("content") or ""))
         jobs.append(
             {
                 "title": j.get("title") or "Unknown Role",
@@ -310,11 +349,7 @@ async def _fetch_lever(client: httpx.AsyncClient, slug: str) -> list[dict]:
         for j in data:
             cats = j.get("categories") or {}
             loc = cats.get("location") or j.get("country") or ""
-            text = (
-                j.get("descriptionPlain")
-                or _clean_html(j.get("description") or "")
-                or ""
-            )
+            text = _lever_text(j)
             jobs.append(
                 {
                     "title": j.get("text") or "Unknown Role",

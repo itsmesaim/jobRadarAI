@@ -1365,16 +1365,8 @@ function UserDetailModal({
   );
 }
 
-const JOB_STATUSES = [
-  "NEW",
-  "SAVED",
-  "APPLIED",
-  "HALF_APPLIED",
-  "INTERVIEWING",
-  "FOLLOWUP",
-  "OFFER",
-  "REJECTED",
-] as const;
+// Cleanup never deletes applied, saved or offer jobs, so only Rejected can be picked.
+const JOB_STATUSES = ["REJECTED"] as const;
 
 type FilterType =
   "all" | "old" | "unrated" | "low_score" | "below_score" | "by_status" | "auto_rejected";
@@ -1407,8 +1399,8 @@ const FILTER_OPTIONS: {
   },
   {
     value: "by_status",
-    label: "By status",
-    desc: "Jobs in specific pipeline stages",
+    label: "Rejected",
+    desc: "Jobs the user moved to Rejected",
     icon: <Layers size={18} />,
   },
   {
@@ -1420,7 +1412,7 @@ const FILTER_OPTIONS: {
   {
     value: "all",
     label: "All jobs",
-    desc: "Every job crawled by this user",
+    desc: "Every job the user has not worked on",
     icon: <Database size={18} />,
     danger: true,
   },

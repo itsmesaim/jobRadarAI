@@ -34,6 +34,7 @@ from services.email import (
     send_model_granted_email,
     smtp_configured,
 )
+from services.job_age import cleanup_keeps
 from services.limits import admin_list_users, admin_update_user_limits, get_user_usage
 from services.ai_models import (
     probe_model,
@@ -666,12 +667,14 @@ async def cleanup_user_jobs(payload: JobCleanupRequest, user=Depends(get_current
                 status_code=400,
                 detail="statuses list is required for by_status filter.",
             )
-        query[f"status_{uid}"] = {"$in": payload.statuses}
+        picked = set(payload.statuses) & {"REJECTED"}
+        query[f"status_{uid}"] = {"$in": list(picked)}
 
     elif payload.filter_type == "auto_rejected":
         query[f"ratings.{uid}.auto_reject"] = True
 
-    # "all" keeps only the crawled_by scope - deletes every job for this user
+    # "all" is every job except worked-on ones. Deleting the user erases those.
+    query["$nor"] = cleanup_keeps(uid, payload.filter_type == "by_status")
 
     count = await db.jobs.count_documents(query)
 

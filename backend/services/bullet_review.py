@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 
 from services import keyword_coverage as kc
+from services.roles import originals_for
 from services.apply_pack_backstops import _NUM, new_facts
 
 _TOK = re.compile(r"[a-z0-9+#.]+")
@@ -51,17 +52,12 @@ def _best_source(text: str, pool: list[str]) -> tuple[str | None, float]:
 
 
 def review(roles, structured: dict, master_text: str, jd_terms: list[str]) -> dict:
-    by_company = {
-        (e.get("company") or "")
-        .strip()
-        .lower(): [b for b in e.get("bullets") or [] if b]
-        for e in structured.get("experience", [])
-    }
-    everything = [b for pool in by_company.values() for b in pool]
+    jobs = structured.get("experience", [])
+    everything = [b for e in jobs for b in e.get("bullets") or [] if b]
     master_nums = set(_NUM.findall(master_text))
     out, verbatim, reworded, flagged = [], 0, 0, 0
-    for role in roles:
-        pool = by_company.get(role.company.strip().lower()) or everything
+    for role, job in zip(roles, originals_for(roles, jobs)):
+        pool = [b for b in job.get("bullets") or [] if b] or everything
         for b in role.bullets:
             source, score = _best_source(b.text, pool)
             flags: list[str] = []
@@ -122,22 +118,16 @@ def enforce(roles, structured: dict):
     A role left with nothing falls back to its master bullets, word for word."""
     from services.apply_pack import (
         TailoredBullet,
-        TailoredRole,
     )  # late: apply_pack imports this module
 
-    by_company = {
-        (e.get("company") or "")
-        .strip()
-        .lower(): [b for b in e.get("bullets") or [] if b]
-        for e in structured.get("experience", [])
-    }
-    everything = [b for pool in by_company.values() for b in pool]
+    jobs = structured.get("experience", [])
+    everything = [b for e in jobs for b in e.get("bullets") or [] if b]
     out, dropped = [], []
-    for role in roles:
-        pool = by_company.get(role.company.strip().lower()) or everything
-        best: dict[str, tuple[float, int]] = (
-            {}
-        )  # source -> (score, index) of its best bullet
+    for role, job in zip(roles, originals_for(roles, jobs)):
+        pool = [b for b in job.get("bullets") or [] if b] or everything
+        best: dict[
+            str, tuple[float, int]
+        ] = {}  # source -> (score, index) of its best bullet
         scored = []
         for i, b in enumerate(role.bullets):
             src, score = _best_source(b.text, pool)
@@ -149,5 +139,5 @@ def enforce(roles, structured: dict):
         dropped += [b.text for i, b in enumerate(role.bullets) if i not in keep]
         if not kept and pool:
             kept = [TailoredBullet(text=p, has_real_metric=True) for p in pool[:3]]
-        out.append(TailoredRole(company=role.company, bullets=kept or role.bullets))
+        out.append(role.model_copy(update={"bullets": kept or role.bullets}))
     return out, dropped

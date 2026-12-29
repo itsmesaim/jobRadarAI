@@ -21,8 +21,8 @@ const USER_CLEANUP_OPTIONS: {
   },
   {
     value: "by_status",
-    label: "Terminal stages",
-    desc: "REJECTED, OFFER, or APPLIED jobs you're done with",
+    label: "Rejected jobs",
+    desc: "Jobs you moved to Rejected, unless they have a chat or pack",
     icon: <FolderX size={18} />,
   },
   {
@@ -33,13 +33,10 @@ const USER_CLEANUP_OPTIONS: {
   },
 ];
 
-const TERMINAL_STATUSES = ["REJECTED", "OFFER", "APPLIED"] as const;
-
 export function JobCleanupSection() {
   const queryClient = useQueryClient();
   const [filterType, setFilterType] = useState<UserFilterType>("old");
   const [olderThanDays, setOlderThanDays] = useState<number | "">(30);
-  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(["REJECTED"]);
   const [preview, setPreview] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -49,19 +46,13 @@ export function JobCleanupSection() {
     setConfirmed(false);
   };
 
-  const toggleStatus = (s: string) =>
-    setSelectedStatuses((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]));
-
   const buildReq = () => ({
     filter_type: filterType,
     older_than_days: filterType === "old" ? olderThanDays || 1 : undefined,
-    statuses: filterType === "by_status" ? selectedStatuses : undefined,
+    statuses: filterType === "by_status" ? ["REJECTED"] : undefined,
   });
 
   const handlePreview = async () => {
-    if (filterType === "by_status" && selectedStatuses.length === 0) {
-      return toast.error("Select at least one status");
-    }
     setLoading(true);
     resetPreview();
     try {
@@ -95,7 +86,7 @@ export function JobCleanupSection() {
   return (
     <Section
       title="Clean up jobs"
-      subtitle="Remove old or irrelevant jobs from your list. The auto-crawler may re-add them in the next scheduled run."
+      subtitle="Remove old or irrelevant jobs from your list. Jobs you saved, applied to or moved on your board are kept. The auto-crawler may re-add them in the next scheduled run."
     >
       {/* Re-crawl warning */}
       <div
@@ -211,48 +202,6 @@ export function JobCleanupSection() {
             style={{ maxWidth: 80, textAlign: "center" }}
           />
           <span style={{ fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>days</span>
-        </div>
-      )}
-
-      {filterType === "by_status" && (
-        <div style={{ marginBottom: "var(--space-4)" }}>
-          <p
-            style={{
-              margin: "0 0 8px",
-              fontSize: "var(--text-xs)",
-              color: "var(--text-muted)",
-            }}
-          >
-            Include these stages:
-          </p>
-          <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
-            {TERMINAL_STATUSES.map((s) => {
-              const checked = selectedStatuses.includes(s);
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => {
-                    toggleStatus(s);
-                    resetPreview();
-                  }}
-                  style={{
-                    padding: "5px 14px",
-                    borderRadius: "var(--radius-pill)",
-                    border: checked ? "1.5px solid var(--accent)" : "1px solid var(--border)",
-                    background: checked ? "var(--accent-light)" : "var(--bg-secondary)",
-                    color: checked ? "var(--accent)" : "var(--text-secondary)",
-                    fontSize: "var(--text-xs)",
-                    fontWeight: checked ? 600 : 400,
-                    cursor: "pointer",
-                    transition: "all 0.15s",
-                  }}
-                >
-                  {s}
-                </button>
-              );
-            })}
-          </div>
         </div>
       )}
 

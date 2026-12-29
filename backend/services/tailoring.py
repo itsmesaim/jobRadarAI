@@ -8,6 +8,7 @@ import re
 
 from pydantic import BaseModel
 
+from services.roles import originals_for
 from services.prompt_safety import fence
 from services.bullet_review import MIN_SOURCE_OVERLAP, _best_source
 
@@ -50,8 +51,9 @@ def _settle(texts: list[str], pool: list[str], terms: list[str]) -> list[str | N
 
 def keep_source_wording(content, cv: dict, terms: list[str]):
     out = content.model_copy(deep=True)
-    for role in out.tailored_experience:
-        pool = _sources(cv.get("experience"), "company", role.company)
+    jobs = originals_for(out.tailored_experience, cv.get("experience") or [])
+    for role, job in zip(out.tailored_experience, jobs):
+        pool = [b for b in job.get("bullets") or [] if b]
         settled = _settle([b.text for b in role.bullets], pool, terms)
         role.bullets = [
             b.model_copy(update={"text": t}) for b, t in zip(role.bullets, settled) if t
@@ -84,8 +86,9 @@ def _cv_order(content, cv: dict):
         source, _ = _best_source(text, pool)
         return pool.index(source) if source else len(pool)
 
-    for role in out.tailored_experience:
-        pool = _sources(cv.get("experience"), "company", role.company)
+    jobs = originals_for(out.tailored_experience, cv.get("experience") or [])
+    for role, job in zip(out.tailored_experience, jobs):
+        pool = [b for b in job.get("bullets") or [] if b]
         role.bullets.sort(key=lambda b: position(b.text, pool))
     for project in out.selected_projects:
         pool = _sources(cv.get("projects"), "name", project.name)

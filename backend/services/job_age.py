@@ -137,6 +137,20 @@ def engaged_clause(user_id: str) -> dict:
     }
 
 
+def cleanup_keeps(user_id: str, rejected_can_go: bool = False) -> list[dict]:
+    """Mongo clauses for jobs no cleanup may delete (use as $nor): applied, saved or ever
+    moved on the board, chatted about, or with a pack. `rejected_can_go` is for the one
+    cleanup where the user picks their Rejected jobs."""
+    clauses = engaged_clause(user_id)["$or"]
+    if rejected_can_go:
+        clauses[0] = {
+            f"status_{user_id}": {"$exists": True, "$nin": ["NEW", None, "REJECTED"]}
+        }
+        return clauses
+    # Moved and moved back to New: the move date stays.
+    return clauses + [{f"status_at_{user_id}": {"$exists": True}}]
+
+
 def age_bucket(
     job: dict, user_id: str, *, prefs: dict, now: datetime | None = None
 ) -> str:

@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
+from services.roles import originals_for
 from services.markets import work_market
 from services import keyword_coverage
 
@@ -793,17 +794,13 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
         for p in structured.get("projects", [])
         if p.get("name")
     }
-    real_experience_by_company = {
-        (e.get("company") or "").strip().lower(): e
-        for e in structured.get("experience", [])
-        if e.get("company")
-    }
-
     dropped: list[str] = []
 
     exp_lines = []
-    for role in parsed.tailored_experience:
-        real_role = real_experience_by_company.get(role.company.strip().lower())
+    real_roles = originals_for(
+        parsed.tailored_experience, structured.get("experience", [])
+    )
+    for role, real_role in zip(parsed.tailored_experience, real_roles):
         if not real_role:
             dropped.append(role.company)
             continue
