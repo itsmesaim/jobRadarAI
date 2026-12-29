@@ -99,6 +99,7 @@ class UserAccessUpdate(BaseModel):
     notes: str | None = None
     full_access: bool | None = None
     full_access_duration_hours: int | None = None
+    reset_limits: bool = False  # back to the normal free tier: drop the private limits
 
     @field_validator("daily_token_limit", "monthly_token_limit")
     @classmethod

@@ -330,21 +330,9 @@ function UserEditForm({
   onCancel: () => void;
 }) {
   const handleAccessLevelChange = (level: AccessLevel) => {
-    const next = { ...form, access_level: level };
-    // Full and temporary access do not send limits, so their values are left alone.
-    if (level === "free") {
-      next.search_limit = 3;
-      next.rating_limit = 10;
-      next.daily_token_limit = DEFAULT_DAILY_TOKEN_LIMIT;
-      next.monthly_token_limit = 0;
-    }
-    setForm(next);
+    // The limits stay as they are: only "Custom limits" sends them.
+    setForm({ ...form, access_level: level });
   };
-
-  const limitsDisabled =
-    form.access_level === "full" ||
-    form.access_level === "temp_12h" ||
-    form.access_level === "temp_1d";
 
   return (
     <div
@@ -407,7 +395,13 @@ function UserEditForm({
         />
       </div>
 
-      {(form.access_level === "limited" || form.access_level === "free") && (
+      {form.access_level === "free" && (
+        <p style={{ fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>
+          Removes this user's private limits. They get the normal free tier.
+        </p>
+      )}
+
+      {form.access_level === "limited" && (
         <div
           style={{
             display: "grid",
@@ -416,26 +410,21 @@ function UserEditForm({
             marginBottom: "var(--space-4)",
           }}
         >
-          {form.access_level === "limited" && (
-            <>
-              <div>
-                <label className="label">Search limit</label>
-                <input
-                  type="number"
-                  value={form.search_limit}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      search_limit: e.target.value === "" ? "" : parseInt(e.target.value, 10),
-                    })
-                  }
-                  onBlur={() => form.search_limit === "" && setForm({ ...form, search_limit: 0 })}
-                  className="input"
-                  disabled={limitsDisabled}
-                />
-              </div>
-            </>
-          )}
+          <div>
+            <label className="label">Search limit</label>
+            <input
+              type="number"
+              value={form.search_limit}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  search_limit: e.target.value === "" ? "" : parseInt(e.target.value, 10),
+                })
+              }
+              onBlur={() => form.search_limit === "" && setForm({ ...form, search_limit: 0 })}
+              className="input"
+            />
+          </div>
           <div>
             <label className="label">Free credits per day</label>
             <input
@@ -449,7 +438,6 @@ function UserEditForm({
                 })
               }
               className="input"
-              disabled={limitsDisabled}
               placeholder="0 = unlimited"
             />
           </div>
@@ -468,7 +456,6 @@ function UserEditForm({
                 })
               }
               className="input"
-              disabled={limitsDisabled}
               placeholder="0 = unlimited"
             />
           </div>
@@ -763,11 +750,13 @@ export function buildAccessPayload(form: EditForm, before: EditForm): Record<str
     if (levelChanged) payload.full_access_duration_hours = level === "temp_12h" ? 12 : 24;
   } else {
     if (levelChanged) payload.full_access = false;
-    for (const key of LIMIT_KEYS) {
-      // Picking "free" is a reset, so it sends all four. An empty field is never sent as 0.
-      if (form[key] !== "" && (level === "free" || form[key] !== before[key]))
-        payload[key] = form[key];
-    }
+    // The server drops the private limits, so no number here can pin or unlimit the user.
+    if (level === "free") payload.reset_limits = true;
+    else
+      for (const key of LIMIT_KEYS) {
+        // An empty field is never sent as 0.
+        if (form[key] !== "" && form[key] !== before[key]) payload[key] = form[key];
+      }
   }
   return payload;
 }
@@ -827,7 +816,7 @@ function UserDetailModal({
   }, [user.id]);
 
   const saveAccess = async () => {
-    const limited = form.access_level === "limited" || form.access_level === "free";
+    const limited = form.access_level === "limited";
     if (limited && (form.daily_token_limit === "" || form.monthly_token_limit === "")) {
       toast.error("Enter free credits per day and per month.");
       return;

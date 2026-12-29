@@ -990,6 +990,7 @@ async def admin_update_user_limits(
     notes: str = None,
     full_access: bool = None,
     full_access_duration_hours: int = None,  # e.g. 12 or 24 for temporary
+    reset_limits: bool = False,
 ):
     """Admin manually sets access for a user (freemium control).
     full_access_duration_hours: grant temporary full access for N hours.
@@ -1022,8 +1023,23 @@ async def admin_update_user_limits(
     if notes is not None:
         updates["admin_notes"] = notes
 
-    if updates:
-        await db.users.update_one({"_id": ObjectId(user_id)}, {"$set": updates})
+    unset = {}
+    if (
+        reset_limits
+    ):  # no override stored means the free tier, also when it changes later
+        for name in (
+            "search_limit",
+            "rating_limit",
+            "apply_pack_limit",
+            "daily_token_limit",
+            "monthly_token_limit",
+        ):
+            updates.pop(f"admin_overrides.{name}", None)
+            unset[f"admin_overrides.{name}"] = ""
+
+    change = {k: v for k, v in (("$set", updates), ("$unset", unset)) if v}
+    if change:
+        await db.users.update_one({"_id": ObjectId(user_id)}, change)
     return await get_user_usage(user_id)
 
 

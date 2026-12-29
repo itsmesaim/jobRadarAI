@@ -853,6 +853,7 @@ export const adminApi = {
       notes?: string;
       full_access?: boolean;
       full_access_duration_hours?: number;
+      reset_limits?: boolean;
     },
   ) => {
     const res = await api.patch(`${basePath}/users/${userId}/access`, data);
