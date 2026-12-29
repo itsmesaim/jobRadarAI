@@ -111,7 +111,9 @@ async def _seed_board(db, me):
         await _job(db, me, title, **extra)
     await _job(db, me, "untouched")
     await _job(db, me, "status new", job_threads={me: []}, **{f"status_{me}": "NEW"})
-    await _job(db, me, "rejected", **{f"status_{me}": "REJECTED", f"status_at_{me}": NOW})
+    await _job(
+        db, me, "rejected", **{f"status_{me}": "REJECTED", f"status_at_{me}": NOW}
+    )
 
 
 @pytest.mark.anyio

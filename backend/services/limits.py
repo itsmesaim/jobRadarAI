@@ -237,6 +237,9 @@ async def add_topup(user_id: str, tokens: int, months: int | None = None) -> dic
     db = get_database()
     user = await db.users.find_one({"_id": ObjectId(user_id)}, {"credits_topup": 1})
     top = (user or {}).get("credits_topup") or {}
+    # Expired (or used up) with an end date: nothing is carried over. Expired credits
+    # must not come back with the next recharge.
+    finished = bool(top.get("expires_at")) and topup_remaining(user) == 0
     expires = None
     if months:
         base = datetime.now(timezone.utc)
@@ -256,13 +259,12 @@ async def add_topup(user_id: str, tokens: int, months: int | None = None) -> dic
         )
     elif topup_remaining(user) > 0 and top.get("expires_at"):
         expires = None  # lifetime grant removes the expiry
-    await db.users.update_one(
-        {"_id": ObjectId(user_id)},
-        {
-            "$inc": {"credits_topup.tokens": tokens},
-            "$set": {"credits_topup.expires_at": expires},
-        },
-    )
+    change = {"$set": {"credits_topup.expires_at": expires}}
+    if finished:
+        change["$set"] |= {"credits_topup.tokens": tokens, "credits_topup.used": 0}
+    else:
+        change["$inc"] = {"credits_topup.tokens": tokens}
+    await db.users.update_one({"_id": ObjectId(user_id)}, change)
     return await get_user_usage(user_id)
 
 

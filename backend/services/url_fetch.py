@@ -235,6 +235,17 @@ async def get_page(
         return resp.status_code, data.decode("utf-8", errors="replace")
 
 
+def page_text(html: str) -> tuple[str, str]:
+    """(title, readable text) of a fetched page."""
+    parser = _TextExtractor()
+    parser.feed(html)
+    title = parser.title
+    if not title:
+        match = re.search(r"<title[^<>]{0,200}>([^<]{1,500})</title>", html, re.I)
+        title = match.group(1).strip() if match else ""
+    return title, parser.text
+
+
 async def fetch_job_page_text(url: str) -> dict[str, str]:
     async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
         try:
@@ -273,18 +284,11 @@ async def fetch_job_page_text(url: str) -> dict[str, str]:
         except LookupError:
             html = content.decode("utf-8", errors="replace")
 
-    parser = _TextExtractor()
-    parser.feed(html)
-    text = parser.text
+    title, text = page_text(html)
     if len(text) < 80:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Page had too little text. Paste the job description manually.",
         )
-
-    title = parser.title
-    if not title:
-        match = re.search(r"<title[^>]*>([^<]+)</title>", html, re.I)
-        title = match.group(1).strip() if match else ""
 
     return {"title": title, "text": text}

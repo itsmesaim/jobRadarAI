@@ -107,6 +107,8 @@ async function downloadFile(
   const PDF_WARN_LABELS: Record<string, string> = {
     custom_template_skipped:
       "Your own .tex template was not used (it has a command we block). See Settings.",
+    extras_not_in_template:
+      "Your own .tex template has no place for your certifications or languages, so they are not on this CV.",
     pdf_missing: "PDF missing",
     page_overflow: "CV ran over 1 page",
     pdftotext_failed: "Could not extract PDF text",

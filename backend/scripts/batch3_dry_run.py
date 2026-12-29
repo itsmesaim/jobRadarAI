@@ -43,9 +43,9 @@ async def counts(db) -> dict[str, int]:
                 out["#4 of them missing a job (rebuild the pack)"] += 1
 
     # #10: what Lever jobs lost cannot be seen in the stored text.
-    out[
-        "#10 stored Lever jobs (sections may be missing)"
-    ] = await db.jobs.count_documents({"source": "lever"})
+    out["#10 stored Lever jobs (sections may be missing)"] = (
+        await db.jobs.count_documents({"source": "lever"})
+    )
 
     # #53
     gh = {"source": "greenhouse"}

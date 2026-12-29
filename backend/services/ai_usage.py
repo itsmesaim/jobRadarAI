@@ -120,8 +120,9 @@ async def refund_ai_usage(user_id: str, ledger: list) -> int:
         "embedding_calls",
     ):
         inc[f"usage.ai.{k}"] = -total[k]
-        inc[f"usage.ai_daily.{k}"] = -min(total[k], int(day.get(k, 0) or 0))
-        inc[f"usage.ai_month.{k}"] = -min(total[k], int(month.get(k, 0) or 0))
+        back = total["counted" if k == "total_tokens" else k]
+        inc[f"usage.ai_daily.{k}"] = -min(back, int(day.get(k, 0) or 0))
+        inc[f"usage.ai_month.{k}"] = -min(back, int(month.get(k, 0) or 0))
     inc["usage.ai.estimated_cost_usd"] = -total["cost"]
     if total["topup"]:
         inc["credits_topup.used"] = -total["topup"]
@@ -199,7 +200,6 @@ async def record_ai_usage(
         f"usage.ai.by_operation.{operation}.cost_usd": cost,
         "usage.ai_daily.prompt_tokens": prompt_tokens,
         "usage.ai_daily.completion_tokens": completion_tokens,
-        "usage.ai_daily.total_tokens": total_tokens,
         "usage.ai_daily.embedding_tokens": embedding_tokens,
         "usage.ai_daily.llm_calls": llm_calls,
         "usage.ai_daily.embedding_calls": embedding_calls,
@@ -212,11 +212,21 @@ async def record_ai_usage(
             "usage.ai_daily": 1,
             "admin_overrides": 1,
             "credits_topup": 1,
+            "email": 1,
         },
     )
     ai_month = (user or {}).get("usage", {}).get("ai_month", {})
+    from services.limits import (
+        _has_unlimited_access,
+    )  # lazy: limits imports this module
+
+    # Free access: the cost is logged, but no credit, allowance or top-up is used.
+    free = bool(user) and _has_unlimited_access(user)
+    if free:
+        credits, absorbed, units = 0, wanted, 0
+    counted = 0 if free else total_tokens  # what the daily and monthly caps count
     charged = 0
-    if user and user.get("credits_topup"):
+    if not free and user and user.get("credits_topup"):
         from services.limits import topup_charge  # lazy: limits imports this module
 
         from services.limits import _free_units
@@ -255,6 +265,7 @@ async def record_ai_usage(
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "total_tokens": total_tokens,
+                "counted": counted,
                 "embedding_tokens": embedding_tokens,
                 "llm_calls": llm_calls,
                 "embedding_calls": embedding_calls,
@@ -264,6 +275,7 @@ async def record_ai_usage(
                 "_log": inserted.inserted_id,
             }
         )
+    inc["usage.ai_daily.total_tokens"] = counted
     if ai_month.get("month") != month:
         await db.users.update_one(
             {"_id": ObjectId(user_id)},
@@ -286,7 +298,7 @@ async def record_ai_usage(
     month_inc = {
         "usage.ai_month.prompt_tokens": prompt_tokens,
         "usage.ai_month.completion_tokens": completion_tokens,
-        "usage.ai_month.total_tokens": total_tokens,
+        "usage.ai_month.total_tokens": counted,
         "usage.ai_month.embedding_tokens": embedding_tokens,
         "usage.ai_month.llm_calls": llm_calls,
         "usage.ai_month.embedding_calls": embedding_calls,

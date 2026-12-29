@@ -7,6 +7,9 @@ import re
 from config import settings
 
 MIN_JD_LENGTH = 200
+# How much of a job post a model is shown. One number, so the rating, chat, pack, claim
+# check and brief all judge the same text.
+JD_PROMPT_CHARS = 12000
 # $unset this wherever a job's text is replaced: both were made from the old text.
 MADE_FROM_TEXT = {"jd_embedding": "", "jd_chunks": ""}
 # A preview is a few hundred characters that stop mid-sentence. Longer text that happens to

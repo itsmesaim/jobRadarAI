@@ -13,17 +13,49 @@ import re
 ANSWERS = ("yes", "no", "complicated")
 LABELS = {"yes": "Yes", "no": "No", "complicated": "It's complicated"}
 
-_NEG = r"(?:unable|not able|cannot|can't|can not|will not|won't|do not|does not|don't|doesn't|not)"
+# Every gap stops at a comma or a full stop, so a "not" in one clause cannot reach the
+# "sponsorship" of the next ("we don't just offer pay, we also sponsor").
+_NEG = (
+    r"\b(?:unable to|not able to|not in a position to|cannot|can't|can not|will not|won't|"
+    r"do not|does not|don't|doesn't)\b(?!\s+(?:just|only|merely|worry|hesitate))"
+)
+_VISA = (
+    r"(?:visas?|sponsorship|work permits?|employment permits?|work authori[sz]ation)"
+)
+_ADVERB = r"(?:(?:currently|presently|unfortunately|also|at this time)\s+)?"
 _NO_SPONSOR = [
-    re.compile(r"\bno\s+(?:visa\s+)?sponsorship\b", re.I),
-    re.compile(
-        rf"\b{_NEG}\b[^.]{{0,40}}?\b(?:offer|provide|support|sponsor)\w*[^.]{{0,30}}?\b(?:visa|sponsorship|work permit|employment permit|work authori[sz]ation)",
-        re.I,
-    ),
-    re.compile(r"\bsponsorship\s+(?:is|are)\s+(?:not|unavailable)\b", re.I),
-    re.compile(r"\bwithout\s+(?:requiring\s+)?(?:visa\s+)?sponsorship\b", re.I),
-    re.compile(r"\bnot\s+require\s+(?:visa\s+)?sponsorship\b", re.I),
+    re.compile(p, re.I)
+    for p in (
+        r"\bno\s+(?:visa\s+)?sponsorship\b"
+        r"(?!\s+(?:is\s+)?(?:needed|required|necessary|experience))",
+        rf"{_NEG}[^.,;:!?\n]{{0,40}}?\b(?:offer|provide|support|sponsor)\w*"
+        rf"[^.,;:!?\n]{{0,30}}?\b{_VISA}",
+        # "sponsor" with no visa word after it
+        rf"{_NEG}\s+{_ADVERB}(?:be able to\s+)?sponsor\b"
+        r"(?=\s*(?:$|[.,;:!)\n]|or\b|at this|for this|any (?:visa|applicant|candidate)|"
+        r"applicants?\b|candidates?\b|visas?\b|work\b|employment\b|new\b|international\b))",
+        r"\b(?:not eligible for|does not qualify for|doesn't qualify for|ineligible for|"
+        r"not open to)\s+(?:\w+\s+){0,2}?sponsorship\b",
+        r"\bsponsorship[^\S\n]*(?:[:\u2013-][^\S\n]*(?:no\b|none\b)|"
+        rf"(?:[:\u2013-]\s*)?(?:(?:is|are)\s+)?{_ADVERB}(?:unavailable\b|"
+        r"not\s+(?:be\s+)?(?:available|offered|provided|possible|an option))|"
+        r"(?:cannot|can't|can not|will not|won't)\s+be\s+(?:offered|provided))",
+        r"\b(?:requiring|who require|in need of)\s+(?:visa\s+)?sponsorship\s+"
+        r"(?:will not|cannot|won't)\s+be\s+considered",
+        r"\bwithout\s+(?:requiring\s+)?(?:visa\s+)?sponsorship\b",
+        r"\bnot\s+require\s+(?:visa\s+)?sponsorship\b",
+    )
 ]
+# A plain offer in the same post: the two disagree, so the user checks instead.
+_OFFER = [
+    re.compile(p, re.I)
+    for p in (
+        r"\bwe\s+(?:(?:can|will|do|also|happily)\s+){0,2}(?:offer|provide|sponsor|support)\b"
+        rf"(?:[^.,;:!?\n]{{0,30}}?\b{_VISA}|\s+everyone\b)",
+        r"(?<!no )\b(?:visa\s+)?sponsorship\s+(?:is\s+)?(?:available|offered|provided)\b",
+    )
+]
+
 
 # Country answers are matched against the job's location text. Small on purpose:
 # an unknown location is treated as "not the same country" and only gets a note.
@@ -94,13 +126,17 @@ def has_word(text: str, word: str) -> bool:
     return bool(re.search(rf"{skip}\b{re.escape(word)}\b", text, re.I))
 
 
+def _find(patterns: list, text: str) -> str | None:
+    text = (text or "").replace("\u2019", "'")
+    for rx in patterns:
+        if m := rx.search(text):
+            return " ".join(m.group(0).split())
+    return None
+
+
 def says_no_sponsorship(text: str) -> str | None:
     """The sentence fragment that explicitly rules sponsorship out, or None."""
-    for rx in _NO_SPONSOR:
-        m = rx.search(text or "")
-        if m:
-            return m.group(0).strip()
-    return None
+    return _find(_NO_SPONSOR, text)
 
 
 def normalize_answer(value) -> str:
@@ -159,6 +195,11 @@ def apply(rating: dict, job: dict, user: dict, jd_text: str) -> dict:
         return rating
     _, ans, applies = _answer(user, job)
     if ans == "yes":
+        return rating
+    if offer := _find(_OFFER, jd_text):
+        rating["work_rights_note"] = (
+            f'The posting says "{phrase}" but also "{offer}". Check which applies to this role.'
+        )
         return rating
     if ans == "no" and applies:
         rating["auto_reject"] = True

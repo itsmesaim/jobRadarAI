@@ -9,9 +9,11 @@ The structured JSON is what gets stored in MongoDB and used
 for rating + CV tailoring in Week 2.
 """
 
+import io
 import json
 import logging
 import re
+import zipfile
 
 import fitz  # PyMuPDF
 from docx import Document as DocxDocument
@@ -23,6 +25,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langsmith import traceable
 
 from services import cv_truth
+from services.sandbox import run_limited
 from services.ai_models import ModelUnavailableError, pick_llm
 from services.ai_usage import record_from_llm_response
 from services.llm import get_llm
@@ -35,6 +38,13 @@ log = logging.getLogger(__name__)
 _MIN_FONT_PT = 3  # smaller than this nobody can read
 _MIN_CONTRAST = 24  # of 255: below this the text cannot be told from what is behind it
 _DPI = 100
+# Limits on what a file may ask for. A CV is a few A4 pages (595 x 842 points).
+_MAX_PAGES = 40
+_MAX_PAGE_AREA = 4_000_000  # points squared: eight A4 pages' worth on one sheet
+_MAX_XML_BYTES = 5 * 1024 * 1024  # the unpacked text of a Word or ODT file
+_TOO_BIG = (
+    "This file is far larger inside than a CV. Save it as a normal PDF and upload that."
+)
 
 
 def _visible_text(page) -> str:
@@ -74,7 +84,9 @@ def extract_text_from_pdf(pdf_bytes: bytes) -> str:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     pages = []
     link_notes = []
-    for page in doc:
+    for page in doc.pages(0, min(len(doc), _MAX_PAGES)):
+        if page.rect.width * page.rect.height > _MAX_PAGE_AREA:
+            raise ValueError(_TOO_BIG)
         pages.append(_visible_text(page))
         # get_text() only returns visible text, a hyperlinked label like "LinkedIn"
         # carries its URL as a link annotation, not in the text stream, so the LLM
@@ -206,9 +218,17 @@ def _drop_hidden_runs(doc) -> None:
                 run.getparent().remove(run)
 
 
-def extract_text_from_docx(file_bytes: bytes) -> str:
-    import io
+def _check_unpacked_size(file_bytes: bytes) -> None:
+    """Refuse a Word or ODT file whose XML unpacks to far more than any CV. zipfile
+    stops at the size a file declares, so a false size cannot get past this."""
+    with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
+        xml = sum(i.file_size for i in z.infolist() if i.filename.endswith(".xml"))
+    if xml > _MAX_XML_BYTES:
+        raise ValueError(_TOO_BIG)
 
+
+def extract_text_from_docx(file_bytes: bytes) -> str:
+    _check_unpacked_size(file_bytes)
     doc = DocxDocument(io.BytesIO(file_bytes))
     _drop_hidden_runs(doc)
     paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
@@ -233,8 +253,7 @@ def extract_text_from_docx(file_bytes: bytes) -> str:
 
 
 def extract_text_from_odt(file_bytes: bytes) -> str:
-    import io
-
+    _check_unpacked_size(file_bytes)
     doc = load_odf(io.BytesIO(file_bytes))
     raw = teletype.extractText(doc.text).strip()
     if not raw:
@@ -581,7 +600,8 @@ async def process_cv(
     Returns (raw_text, structured_json).
     We store both, raw_text for embedding later, structured for display.
     """
-    raw_text = extract_text(file_bytes, extension)[:MAX_CV_CHARS]
+    # Its own process: one heavy file must not stop the app for everyone.
+    raw_text = (await run_limited(extract_text, file_bytes, extension))[:MAX_CV_CHARS]
     structured = await parse_cv_with_llm(raw_text, user=user)
     fill_missing_dates(structured, raw_text)
     if wrong := cv_truth.unsupported(structured, raw_text):

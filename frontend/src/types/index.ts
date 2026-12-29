@@ -209,6 +209,8 @@ export interface UserPreferences {
     experience?: boolean;
     projects?: boolean;
     education?: boolean;
+    certifications?: boolean;
+    languages?: boolean;
     order?: string[];
   };
   /** Company ATS boards: careers URLs or greenhouse:slug / ashby:slug / lever:slug */

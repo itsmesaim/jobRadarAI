@@ -32,6 +32,8 @@ _DEFAULT_SECTIONS = (
     "experience",
     "projects",
     "education",
+    "certifications",
+    "languages",
 )
 _SECTION_TITLES = {
     "summary": "Summary",
@@ -39,6 +41,8 @@ _SECTION_TITLES = {
     "experience": "Professional Experience",
     "projects": "Key Projects",
     "education": "Education",
+    "certifications": "Certifications",
+    "languages": "Languages",
 }
 _SECTION_PLACEHOLDERS = {
     "summary": "{{{SUMMARY_PLACEHOLDER}}}",
@@ -46,6 +50,8 @@ _SECTION_PLACEHOLDERS = {
     "experience": "{{{EXPERIENCE_PLACEHOLDER}}}",
     "projects": "{{{PROJECTS_PLACEHOLDER}}}",
     "education": "{{{EDUCATION_PLACEHOLDER}}}",
+    "certifications": "{{{CERTIFICATIONS_PLACEHOLDER}}}",
+    "languages": "{{{LANGUAGES_PLACEHOLDER}}}",
 }
 
 # Default structure, external LLM tailors body sections from MASTER CV; keep preamble intact.
@@ -137,7 +143,7 @@ def _normalize_template_prefs(user: dict) -> tuple[str, list[str]]:
     raw = user.get("cv_sections") or {}
     # Technical defaults to skills-forward unless user set an order.
     if preset == "technical":
-        order = ("skills", "summary", "experience", "projects", "education")
+        order = ["skills", *(s for s in _DEFAULT_SECTIONS if s != "skills")]
     else:
         order = list(_DEFAULT_SECTIONS)
     if isinstance(raw, dict) and isinstance(raw.get("order"), list) and raw["order"]:
@@ -642,11 +648,26 @@ def personalize_boilerplate(
         grade_part = f" \\textbar{{}} {grade}" if grade else ""
         # "2020" alone is a finish year; never print a dangling "2020--".
         when = f"{start}--{end}" if start and end else (end or start)
+        specialization = _latex_escape(edu.get("specialization") or "")
+        if specialization and specialization.lower() not in degree.lower():
+            degree = f"{degree}, {specialization}"
         edu_lines.append(
             f"\\textbf{{{degree}}} \\hfill {when}\\\\\n"
             f"{inst}{grade_part}\n\n\\vspace{{3pt}}"
         )
     education = "\n".join(edu_lines) if edu_lines else "% Add education from MASTER CV"
+
+    certs = [_latex_escape(c) for c in structured.get("certifications") or [] if c]
+    certifications = (
+        "\\begin{itemize}\n"
+        + "\n".join(f"  \\item {c}" for c in certs)
+        + "\n\\end{itemize}"
+        if certs
+        else ""
+    )
+    languages = ", ".join(
+        _latex_escape(x) for x in structured.get("languages") or [] if x
+    )
 
     tex = _boilerplate_for_user(user)
     replacements = {
@@ -658,6 +679,8 @@ def personalize_boilerplate(
         "{{{EXPERIENCE_PLACEHOLDER}}}": experience,
         "{{{PROJECTS_PLACEHOLDER}}}": projects,
         "{{{EDUCATION_PLACEHOLDER}}}": education,
+        "{{{CERTIFICATIONS_PLACEHOLDER}}}": certifications,
+        "{{{LANGUAGES_PLACEHOLDER}}}": languages,
     }
     return _drop_empty_sections(_strip_empty_items(_fill(tex, replacements)))
 
@@ -901,6 +924,18 @@ def _trim_one_bullet(tailored_experience: list) -> tuple[list, bool]:
     return new_list, True
 
 
+def _extras_left_out(user: dict) -> bool:
+    """The user's own template has no place for certifications or languages they have."""
+    custom = (user.get("cv_latex_template") or "").strip()
+    if not custom or custom_template_error(user):
+        return False
+    structured = (user.get("cv") or {}).get("structured") or {}
+    return any(
+        structured.get(key) and _SECTION_PLACEHOLDERS[key] not in custom
+        for key in ("certifications", "languages")
+    )
+
+
 def compile_apply_pack_cv_pdf(
     user: dict, job: dict, parsed
 ) -> tuple[bytes, bool, list[str], list[str]]:
@@ -946,6 +981,8 @@ def compile_apply_pack_cv_pdf(
     pdf_warns = check_pdf_bytes(pdf_bytes, page_count=page_count, expect=expect)
     latex_warns = find_bare_pipes(tex) + find_source_issues(tex)
     warns = pdf_warns + latex_warns
+    if _extras_left_out(user):
+        warns.append("extras_not_in_template")
     if custom_template_error(user):
         warns.insert(0, "custom_template_skipped")
     if warns:

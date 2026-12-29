@@ -125,9 +125,9 @@ def enforce(roles, structured: dict):
     out, dropped = [], []
     for role, job in zip(roles, originals_for(roles, jobs)):
         pool = [b for b in job.get("bullets") or [] if b] or everything
-        best: dict[
-            str, tuple[float, int]
-        ] = {}  # source -> (score, index) of its best bullet
+        best: dict[str, tuple[float, int]] = (
+            {}
+        )  # source -> (score, index) of its best bullet
         scored = []
         for i, b in enumerate(role.bullets):
             src, score = _best_source(b.text, pool)

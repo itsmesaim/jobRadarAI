@@ -13,6 +13,7 @@ import time
 
 from pydantic import BaseModel
 
+from services.jd_text import JD_PROMPT_CHARS
 from services.roles import match_roles
 from services.prompt_safety import fence
 from services import keyword_coverage
@@ -144,7 +145,7 @@ def fact_sheet(user: dict, job: dict) -> dict[str, str]:
     if (user.get("about_me") or "").strip():
         facts["A"] = user["about_me"].strip()
     lines = [job.get("title"), job.get("company"), job.get("location")]
-    lines += (job.get("full_text") or "")[:5000].split("\n")
+    lines += (job.get("full_text") or "")[:JD_PROMPT_CHARS].split("\n")
     for n, line in enumerate((x.strip() for x in lines if x and x.strip()), 1):
         facts[f"J{n}"] = line
     return facts

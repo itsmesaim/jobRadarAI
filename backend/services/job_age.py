@@ -309,15 +309,30 @@ DEAD_LISTING_MARKERS = (
 )
 
 
-_HIDDEN_HTML = re.compile(
-    r"<(script|style|noscript|template)\b.*?</\1\s*>|<!--.*?-->", re.I | re.S
-)
-_TAGS = re.compile(r"<[^>]+>")
+_HIDDEN_OPEN = re.compile(r"<(script|style|noscript|template)\b|<!--", re.I)
+_HIDDEN_CLOSE = {
+    tag: re.compile(rf"</{tag}\s{{0,20}}>", re.I)
+    for tag in ("script", "style", "noscript", "template")
+} | {None: re.compile("-->")}
+# "<" is excluded so a page of "<<<<" is read once, not once per "<".
+_TAGS = re.compile(r"<[^<>]+>")
 
 
 def _visible_text(html: str) -> str:
-    """Page text a person would read: no scripts, styles or comments, no tags."""
-    return _TAGS.sub(" ", _HIDDEN_HTML.sub(" ", html))
+    """Page text a person would read: no scripts, styles or comments, no tags.
+    One pass: a block that is never closed stays, and is not searched for again."""
+    out, done, at, unclosed = [], 0, 0, set()
+    while found := _HIDDEN_OPEN.search(html, at):
+        tag = found[1].lower() if found[1] else None
+        end = None if tag in unclosed else _HIDDEN_CLOSE[tag].search(html, found.end())
+        if end is None:
+            unclosed.add(tag)
+            at = found.start() + 1
+            continue
+        out.append(html[done : found.start()])
+        done = at = end.end()
+    out.append(html[done:])
+    return _TAGS.sub(" ", " ".join(out))
 
 
 async def check_listing(url: str, *, client=None) -> str:

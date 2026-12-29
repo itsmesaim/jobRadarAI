@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 
 from database import get_database
-from services.jd_text import is_cut_off, no_short_previews
+from services.jd_text import JD_PROMPT_CHARS, is_cut_off, no_short_previews
 from services.markets import market_for_job, salary_text
 from services.job_age import age_bucket, age_prefs, engaged_clause
 from config import settings
@@ -899,6 +899,17 @@ def _should_skip_rating(job: dict, user_id: str) -> bool:
 # ── Main rating function ──────────────────────────────────────────────────────
 
 
+def _languages_and_certs(structured: dict) -> str:
+    """The two CV sections a job often makes a must-have."""
+    return "\n".join(
+        f"{label}: {', '.join(str(x) for x in structured.get(key) or []) or '(none listed)'}"
+        for label, key in (
+            ("Languages", "languages"),
+            ("Certifications", "certifications"),
+        )
+    )
+
+
 @traceable(name="rate_job_for_user", run_type="chain")
 async def _current_calibration(job: dict, user: dict) -> tuple[dict, dict]:
     """The rules and this job's feedback as they are now: a caller (the "rate all" queue)
@@ -948,6 +959,7 @@ Skills: {", ".join(flatten_skills(structured.get("skills", [])))}
 Experience: {json.dumps(structured.get("experience", []))}
 Projects: {json.dumps(structured.get("projects", []))}
 Education: {json.dumps(structured.get("education", []))}
+{_languages_and_certs(structured)}
 """.strip()
 
     # Build all context blocks
@@ -976,7 +988,9 @@ Education: {json.dumps(structured.get("education", []))}
     # being shown to the model. A large budget means most JDs fit in full,
     # so retrieval only trims the rare oversized JD instead of driving
     # everyday CV-edit-triggered re-rates.
-    jd_context = await _retrieve_relevant_jd_context(job, cv_text, char_budget=12000)
+    jd_context = await _retrieve_relevant_jd_context(
+        job, cv_text, char_budget=JD_PROMPT_CHARS
+    )
 
     # Calibrate against the user's own rating history on similar jobs
     # (reuses jd_embedding if already cached from the prefilter step).
@@ -1930,6 +1944,7 @@ Name: {structured.get("name")}
 Summary: {structured.get("summary")}
 Skills: {", ".join(flatten_skills(structured.get("skills", [])))}
 Experience: {json.dumps(structured.get("experience", []))}
+{_languages_and_certs(structured)}
 """.strip()
 
     jd_context = await _retrieve_relevant_jd_context(
@@ -2008,6 +2023,7 @@ async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
         education_lines.append(
             f"  {edu.get('degree')}, {edu.get('institution')} "
             f"({edu.get('start')} - {edu.get('end')})"
+            + (f", {edu['specialization']}" if edu.get("specialization") else "")
         )
     education_text = "\n".join(education_lines) or "  (none listed)"
 
@@ -2023,7 +2039,7 @@ async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
 
     from services.jd_text import is_incomplete_jd
 
-    jd_body = job.get("full_text", "")[:6000]
+    jd_body = job.get("full_text", "")[:JD_PROMPT_CHARS]
     jd_warning = ""
     jd_label = "FULL JOB DESCRIPTION"
     if is_incomplete_jd(jd_body):
@@ -2113,6 +2129,8 @@ PROJECTS:
 
 EDUCATION:
 {education_text}
+
+{_languages_and_certs(structured)}
 
 ==============================
 {jd_label}

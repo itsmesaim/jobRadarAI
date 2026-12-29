@@ -8,6 +8,7 @@ Allowlist beats a model refuse-flag on on-topic asks; do not roast on LLM errors
 from __future__ import annotations
 
 import logging
+from services.jd_text import JD_PROMPT_CHARS
 from services.markets import market_for_job, salary_text
 from services.tracing import trace
 import re
@@ -38,7 +39,7 @@ log = logging.getLogger(__name__)
 
 _MAX_MSG = 4000
 _MAX_HISTORY = 40
-JOB_CHAT_JD_CHARS = 12000  # whole JD for nearly every posting; was 5000
+JOB_CHAT_JD_CHARS = JD_PROMPT_CHARS
 
 _HELP_MENU = (
     "Here is what I can help with for **this role**:\n"

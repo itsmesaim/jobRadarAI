@@ -33,7 +33,7 @@ from services.pack_fix import autofix, cv_tells, letter_faults
 from services.pack_quality import check_pack
 from services.roles import labels, match_roles, originals_for
 from services.ai_usage import record_from_llm_response
-from services.jd_text import is_incomplete_jd
+from services.jd_text import JD_PROMPT_CHARS, is_incomplete_jd
 from services.llm import get_rating_llm, structured_output_kwargs
 from services.ai_models import pick_llm
 from services.cv_latex_boilerplate import (
@@ -1014,9 +1014,7 @@ def build_one_shot_instructions(user: dict, job: dict, rating: dict) -> str:
         f"FIT SCORE is {score}/10, below 7, so lead Key Projects with the single most directly "
         "relevant Production-tier project rather than spreading emphasis evenly across several."
         if isinstance(score, (int, float)) and score < 7
-        else f"FIT SCORE is {score}/10."
-        if score is not None
-        else ""
+        else f"FIT SCORE is {score}/10." if score is not None else ""
     )
     return f"""
 ══════════════════════════════════════════════════════════════
@@ -1491,7 +1489,7 @@ async def generate_apply_pack_stream(
 
     yield "stage", {"stage": "gathering", "messages": STAGE_FLAVOR["gathering"]}
 
-    jd_text = (job.get("full_text") or "")[:5000]
+    jd_text = (job.get("full_text") or "")[:JD_PROMPT_CHARS]
     user_id = str(user.get("_id", ""))
     _ap_log(
         f"stream start job={job.get('_id')} title={str(job.get('title', ''))[:60]!r} "

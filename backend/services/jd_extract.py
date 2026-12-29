@@ -32,19 +32,21 @@ _NOISE = re.compile(
 )
 _LABELS = {
     "title": re.compile(
-        r"^\s*(?:job\s*title|position|role)\s*[:\-]\s*(.{3,100})$", re.I | re.M
+        r"^[^\S\n]*(?:job\s*title|position|role)\s*[:\-]\s*(.{3,100})$", re.I | re.M
     ),
     "company": re.compile(
-        r"^\s*(?:company(?:\s*name)?|employer|hiring\s*organi[sz]ation)\s*[:\-]\s*(.{2,80})$",
+        r"^[^\S\n]*(?:company(?:\s*name)?|employer|hiring\s*organi[sz]ation)\s*[:\-]\s*(.{2,80})$",
         re.I | re.M,
     ),
     "location": re.compile(
-        r"^\s*(?:work\s*)?location\s*[:\-]\s*(.{2,80})$", re.I | re.M
+        r"^[^\S\n]*(?:work\s*)?location\s*[:\-]\s*(.{2,80})$", re.I | re.M
     ),
 }
-_ABOUT = re.compile(r"^\s*(?i:about|join)\s+([A-Z][\w&.'\- ]{1,60}?)\s*$", re.M)
+_ABOUT = re.compile(
+    r"^[^\S\n]*(?i:about|join)\s{1,20}([A-Z][\w&.'\- ]{1,60}?)[^\S\n]*$", re.M
+)
 _IS_A = re.compile(
-    r"\b([A-Z][\w&.'\-]+(?: [A-Z][\w&.'\-]+){0,3}) (?:is|are) "
+    r"\b([A-Z][\w&.'\-]{1,40}(?: [A-Z][\w&.'\-]{1,40}){0,3}) (?:is|are) "
     r"(?:a|an|the|looking|hiring|seeking|one of)\b"
 )
 # First words of a sentence that look like a company in "<Word> is a ..." but are not one.

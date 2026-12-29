@@ -279,7 +279,7 @@ def board_text(markup: str) -> str:
     text = re.sub(r"</(?:p|div|h[1-6]|tr|section)>", "\n\n", text, flags=re.I)
     text = re.sub(r"<(?:p|div|h[1-6]|ul|ol)\b[^>]*>", "\n", text, flags=re.I)
     text = _INLINE_TAG.sub("", text)
-    text = re.sub(r"</?[a-zA-Z!][^>]*>", " ", text)
+    text = re.sub(r"</?[a-zA-Z!][^<>]*>", " ", text)
     return _tidy(html.unescape(text))
 
 

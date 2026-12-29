@@ -60,8 +60,10 @@ def labels(roles: list) -> list[str]:
     """The company, with the title added only where one company appears twice."""
     companies = [_norm(_get(r, "company")) for r in roles]
     return [
-        f"{_get(r, 'company')}, {_get(r, 'title')}"
-        if companies.count(c) > 1 and _get(r, "title")
-        else str(_get(r, "company"))
+        (
+            f"{_get(r, 'company')}, {_get(r, 'title')}"
+            if companies.count(c) > 1 and _get(r, "title")
+            else str(_get(r, "company"))
+        )
         for r, c in zip(roles, companies)
     ]
