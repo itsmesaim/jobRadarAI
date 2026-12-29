@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ list: vi.fn(), search: vi.fn(), status: vi.fn() }));
+const h = vi.hoisted(() => ({
+  list: vi.fn(),
+  search: vi.fn(),
+  status: vi.fn(),
+  prefs: vi.fn(),
+  cv: vi.fn(),
+}));
 vi.mock("../api/index", () => {
   const api = (answers: Record<string, unknown>) =>
     new Proxy(answers, {
@@ -13,9 +19,9 @@ vi.mock("../api/index", () => {
     });
   return {
     jobsApi: api({ list: h.list }),
-    cvApi: api({}),
+    cvApi: api({ get: () => h.cv() }),
     // Never answers, so the "finish setup first" gate stays out of the way.
-    userApi: api({ getPreferences: () => new Promise(() => {}) }),
+    userApi: api({ getPreferences: () => h.prefs() }),
     authApi: api({}),
     crawlerApi: api({ search: h.search, status: h.status }),
     supportApi: api({}),
@@ -27,6 +33,7 @@ vi.mock("react-hot-toast", () => ({
 }));
 
 import toast from "react-hot-toast";
+import { DEFAULT_PREFS } from "../utils/defaultPrefs";
 import { useAuthStore } from "../hooks/useStores";
 import { Dashboard } from "./Dashboard";
 
@@ -63,6 +70,8 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   h.list.mockReset();
   h.search.mockReset();
+  h.prefs.mockReset().mockReturnValue(new Promise(() => {}));
+  h.cv.mockReset().mockResolvedValue({});
   h.status.mockReset().mockResolvedValue({});
   vi.mocked(toast).mockClear();
   vi.mocked(toast.success).mockClear();
@@ -189,4 +198,28 @@ describe("Dashboard search for new jobs", () => {
       ready();
     },
   );
+});
+
+describe("a new account on a phone", () => {
+  it("goes to the page with the upload button, not the settings menu", async () => {
+    h.list.mockResolvedValue(page([]));
+    h.prefs.mockResolvedValue({ ...DEFAULT_PREFS });
+    h.cv.mockResolvedValue(null);
+    let at = "";
+    const Where = () => {
+      const l = useLocation();
+      at = l.pathname + l.search;
+      return null;
+    };
+    render(
+      <QueryClientProvider client={client()}>
+        <MemoryRouter>
+          <Dashboard />
+          <Where />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Upload your CV" }));
+    expect(at).toBe("/settings?section=profile");
+  });
 });

@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { Overlay } from "./Modal";
 
 export type HideReason = "too_senior" | "location" | "salary" | "other";
@@ -23,11 +22,6 @@ export function HideReasonModal({
   onSubmit: (reason: HideReason | null) => void;
   onCancel: () => void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onCancel]);
   return (
     <Overlay
       role="dialog"
@@ -37,6 +31,7 @@ export function HideReasonModal({
         e.stopPropagation(); // the card behind opens the job on click
         onCancel();
       }}
+      onEscape={onCancel}
       zIndex={150}
       padding={16}
     >

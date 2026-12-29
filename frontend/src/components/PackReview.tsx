@@ -235,6 +235,7 @@ function PackReview({
       aria-modal="true"
       aria-labelledby="pack-review-title"
       zIndex={2000}
+      onEscape={onClose}
       onClick={(e) => e.stopPropagation()}
     >
       {data && (

@@ -15,13 +15,10 @@ export function askConfirm(opts: {
     document.body.appendChild(host);
     const root = createRoot(host);
     const done = (answer: boolean) => {
-      document.removeEventListener("keydown", onKey);
       root.unmount();
       host.remove();
       resolve(answer);
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && done(false);
-    document.addEventListener("keydown", onKey);
     root.render(
       <Modal
         titleId="ask-confirm-title"

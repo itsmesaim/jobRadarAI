@@ -4,6 +4,7 @@ import pytest
 
 from services.job_chat import (
     _SYSTEM,
+    route_free_reply,
     stated_fact,
     strip_unsupported_learning,
 )
@@ -82,3 +83,31 @@ def test_the_prompts_say_nosql_is_not_sql():
 
 def test_the_chat_prompt_forbids_nosql_as_a_stand_in():
     assert "never\nsuggest NoSQL work as a stand-in or comparison" in _SYSTEM
+
+
+# AUDIT #32: each of these offered a "skill" for the CV.
+@pytest.mark.parametrize(
+    "message",
+    [
+        "I have 2 months notice period.",
+        "I have 3 years left on my visa.",
+        "I have a 6 months gap.",
+        "I have 6 months gap in my CV.",
+        "I have 4 years as a developer.",
+        "I know AWS is a gap for me.",
+        "I know SQL is a gap for me.",
+        "I have 2 years of gap after college.",
+        "I know Kubernetes is required.",
+    ],
+)
+def test_notice_visa_and_gap_sentences_offer_no_skill(message):
+    assert stated_fact(message, CV) is None
+    assert route_free_reply(message) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["I have 2 years with Terraform.", "I have 3 years of hands-on Terraform."],
+)
+def test_years_with_a_skill_are_still_offered(message):
+    assert stated_fact(message, CV)["skill"] == "Terraform"

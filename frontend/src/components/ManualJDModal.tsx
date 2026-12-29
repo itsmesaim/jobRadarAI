@@ -57,13 +57,6 @@ export function ManualJDModal({
   }>({ location: "", salary_text: "", visa: "" });
   const lastRead = useRef("");
 
-  // Escape closes it, like a click outside the card.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   // Fill title/company/etc. from the pasted page. Once per distinct text, and only
   // empty fields, so nothing the user typed gets overwritten.
   const readPasted = async (text: string) => {
@@ -187,6 +180,7 @@ export function ManualJDModal({
       aria-modal="true"
       aria-labelledby="mj-title"
       onClick={onClose}
+      onEscape={onClose}
     >
       <div className="mj" onClick={(e) => e.stopPropagation()}>
         <header className="mj-head">

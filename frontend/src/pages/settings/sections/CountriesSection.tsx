@@ -403,6 +403,7 @@ export function CountriesSection() {
         {advanced && (
           <EditableRow
             id="visa-notes"
+            keepDraft
             label="Visa notes"
             hint="Optional, in your own words. Sent to the rater. Not required"
             summary={

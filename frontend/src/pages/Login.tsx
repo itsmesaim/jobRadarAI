@@ -5,6 +5,7 @@ import { authApi } from "../api/index";
 import { AuthPageShell } from "../components/AuthPageShell";
 import { useAuthStore } from "../hooks/useStores";
 import { clearUserScopedCache } from "../queryClient";
+import { dropDrafts } from "../utils/drafts";
 import { safeNextPath } from "../utils/safeRedirect";
 import { IS_ADMIN_APP } from "../config";
 
@@ -44,6 +45,7 @@ export function LoginPage() {
     try {
       const me = await authApi.me();
       useAuthStore.getState().setUser(me);
+      dropDrafts(me.id);
     } catch {}
     // Back to the page that sent them here (e.g. a job link in an email).
     navigate(firstTime ? "/welcome" : safeNextPath(searchParams.get("next")), { replace: true });
@@ -141,6 +143,11 @@ export function LoginPage() {
   return (
     <AuthPageShell>
       <div className="card" style={{ padding: "var(--space-6)" }}>
+        {searchParams.get("reason") === "expired" && (
+          <p role="status" style={{ margin: "0 0 var(--space-4)", fontSize: "var(--text-sm)" }}>
+            Your session ended. Sign in again.
+          </p>
+        )}
         {/* Mode toggle: the admin site has no sign-up */}
         <div
           style={{

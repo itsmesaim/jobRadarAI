@@ -16,6 +16,7 @@ export function EditableRow<T extends object>({
   onSave,
   editLabel = "Edit",
   validate,
+  keepDraft,
   children,
 }: {
   id: string;
@@ -30,9 +31,11 @@ export function EditableRow<T extends object>({
   editLabel?: string;
   /** A problem with the edited values, shown under the form. Save stays off while there is one. */
   validate?: (draft: T) => string | null;
+  /** For free text only, never passwords: keeps an unsaved edit in this tab. */
+  keepDraft?: boolean;
   children: (edit: { draft: T; update: (patch: Partial<T>) => void }) => ReactNode;
 }) {
-  const row = useRowDraft(source, onSave);
+  const row = useRowDraft(source, onSave, keepDraft ? `row:${id}` : undefined);
   useReportDirty(`row:${id}`, row.changed);
   const problem = row.draft && validate ? validate(row.draft) : null;
   const empty = summary === null || summary === undefined || summary === "";

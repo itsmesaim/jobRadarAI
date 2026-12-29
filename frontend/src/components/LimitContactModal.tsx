@@ -59,8 +59,8 @@ const COPY: Record<LimitKind, Copy> = {
 
 export function parseLimitKindFromDetail(detail: string): LimitKind {
   const lower = detail.toLowerCase();
-  if (lower.includes("token")) {
-    return lower.includes("/month") || lower.includes("monthly") ? "token_monthly" : "token_daily";
+  if (lower.includes("token") || lower.includes("credit")) {
+    return /\/month|monthly|this month/.test(lower) ? "token_monthly" : "token_daily";
   }
   if (lower.includes("apply pack") || lower.includes("premium feature")) {
     return "apply_pack";
@@ -69,6 +69,16 @@ export function parseLimitKindFromDetail(detail: string): LimitKind {
   if (lower.includes("chat limit")) return "chat";
   if (lower.includes("search")) return "search";
   return "rating";
+}
+
+// These 429s only need a short wait, so no window for them.
+const JUST_WAIT = /too many requests|in use by another request/i;
+
+/** Which "you are out" window a failed request should open, if any. Decided by the
+ * 429 status, so new server wording still opens it. */
+export function limitKindFor(status: number | undefined, detail: string): LimitKind | null {
+  if (status !== 429 || JUST_WAIT.test(detail)) return null;
+  return parseLimitKindFromDetail(detail);
 }
 
 export function LimitContactModal({ kind, onClose }: { kind: LimitKind; onClose: () => void }) {
@@ -98,6 +108,7 @@ ${text.trim() || "I would like more access."}`,
       role="dialog"
       aria-modal="true"
       aria-labelledby="limit-modal-title"
+      onEscape={onClose}
       onClick={onClose}
       dim={0.72}
       blur

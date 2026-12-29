@@ -134,3 +134,71 @@ def test_jd_wording_is_plain():
         _jc.plain_cv_words("JDs vary, tie it to JD themes")
         == "job descriptions vary, tie it to job description themes"
     )
+
+
+# AUDIT #29: each of these got a canned reply instead of an answer.
+@_pytest.mark.parametrize(
+    "msg",
+    [
+        "Give me feedback on my CV",
+        "Give me 3 tips to improve my CV",
+        "Give me some ideas for the cover letter",
+        "What should I write in the cover letter",
+        "Tell me what to write about AWS in my cover letter",
+        "Draft an email to the recruiter, I already sent my CV",
+        "Generate interview questions about my CV",
+        "Create a list of questions they may ask about my resume",
+        "Make a table comparing my CV to the job",
+        "Write a LinkedIn message instead of a cover letter",
+        "Should I put this on my CV?",
+        "Should I include my hobbies on my CV?",
+        "How do I add this to my CV without lying?",
+        "I worked as a cashier at Tesco, write my answer for question 2",
+        "At my last job the app was slow and I fixed it with caching. Write my answer "
+        "for: Describe a problem you solved.",
+        "How do I describe that I had to report a critical bug to the client?",
+        "I built the app when the old one was broken, how do I say that in the form?",
+        "Have you ever got a complaint from a customer? Describe it",
+        "Should I remove my profile summary from the CV?",
+        "Should I delete my data entry job from the CV?",
+        "Does this team use kanban?",
+        "How much kanban experience do they want?",
+        "Which model do they follow, hybrid or remote?",
+        "How many days a week at this site?",
+        "Is this site easy to reach from Dublin?",
+        "What in my master CV is most relevant to this job?",
+    ],
+)
+def test_requests_about_the_job_are_not_answered_from_a_script(msg):
+    assert _route(msg) == LLM
+
+
+@_pytest.mark.parametrize("msg", ["sure", "ok", "Okay."])
+def test_yes_to_a_question_reaches_the_model(msg):
+    assert route_free_reply(msg, has_prior_reply=True, asked=True) is None
+    assert route_free_reply(msg, has_prior_reply=True)["source"] == "local_match"
+
+
+def test_asked_reads_the_last_reply_only():
+    said = lambda text: {"role": "assistant", "content": text}  # noqa: E731
+    assert _jc.asked_a_question([said("Want me to draft it?")])
+    assert not _jc.asked_a_question([said("Ready?"), said("Done. Next: apply.")])
+    assert not _jc.asked_a_question([])
+
+
+@_pytest.mark.parametrize(
+    "msg,expected",
+    [
+        ("make my CV", "confirm_pack"),
+        ("Can you make me a cover letter?", "confirm_pack"),
+        ("add Docker as a skill", "propose_master_cv"),
+        ("contact support", "local_match"),
+        ("delete my account", "local_match"),
+        ("What is a master CV?", "faq"),
+        ("Which model do you use?", "faq"),
+        ("How do I use the kanban board?", "faq"),
+        ("Who built this app?", "faq"),
+    ],
+)
+def test_plain_commands_still_answer_for_free(msg, expected):
+    assert _route(msg) == expected

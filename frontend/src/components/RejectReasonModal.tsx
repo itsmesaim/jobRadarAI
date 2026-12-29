@@ -14,7 +14,12 @@ export function RejectReasonModal({
   const [reason, setReason] = useState("");
 
   return (
-    <Overlay onClick={() => onSubmit(null)} zIndex={150} padding={16}>
+    <Overlay
+      onClick={() => onSubmit(null)}
+      onEscape={() => onSubmit(null)}
+      zIndex={150}
+      padding={16}
+    >
       <div
         onClick={(e) => e.stopPropagation()}
         className="card"

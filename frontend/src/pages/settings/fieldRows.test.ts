@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import typesSource from "../../types/index.ts?raw";
 import { PENDING_FIELDS, PORTED_FIELDS } from "./fieldRows";

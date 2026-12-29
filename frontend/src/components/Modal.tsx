@@ -1,5 +1,45 @@
-import type { HTMLAttributes, ReactNode } from "react";
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
+
+const FOCUSABLE =
+  "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), " +
+  'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+/** Open popups, newest last: only the newest answers Escape and Tab. */
+const openPopups: HTMLElement[] = [];
+
+/** Focus moves into the popup, stays there, and goes back to where it was.
+ * ponytail: not native <dialog>, whose top layer would hide the error toasts behind it */
+function usePopupKeys(onEscape: () => void) {
+  const box = useRef<HTMLDivElement>(null);
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  const escape = useRef(onEscape);
+  escape.current = onEscape;
+
+  useEffect(() => {
+    const el = box.current!;
+    // a popup drawn inside this one is above it, though its effect ran first
+    const inside = openPopups.findIndex((p) => el.contains(p));
+    openPopups.splice(inside < 0 ? openPopups.length : inside, 0, el);
+    if (!el.contains(document.activeElement)) el.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (openPopups[openPopups.length - 1] !== el) return;
+      if (e.key === "Escape") return escape.current();
+      if (e.key !== "Tab") return;
+      const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      const next = at < 0 ? (e.shiftKey ? items.length - 1 : 0) : at + (e.shiftKey ? -1 : 1);
+      e.preventDefault();
+      (items[(next + items.length) % items.length] ?? el).focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      openPopups.splice(openPopups.indexOf(el), 1);
+      opener?.focus();
+    };
+  }, [opener]);
+  return box;
+}
 
 /**
  * Shared fixed-position backdrop every modal in this app sits on. Each modal
@@ -14,8 +54,10 @@ export function Overlay({
   blur = false,
   children,
   style,
+  onEscape,
   ...rest
 }: {
+  onEscape: () => void;
   zIndex?: number;
   padding?: string | number;
   align?: "center" | "flex-end";
@@ -23,9 +65,12 @@ export function Overlay({
   blur?: boolean;
   children: ReactNode;
 } & HTMLAttributes<HTMLDivElement>) {
+  const box = usePopupKeys(onEscape);
   return (
     <div
       {...rest}
+      ref={box}
+      tabIndex={-1}
       style={{
         position: "fixed",
         inset: 0,
@@ -36,6 +81,7 @@ export function Overlay({
         justifyContent: "center",
         zIndex,
         padding,
+        outline: "none",
         ...style,
       }}
     >
@@ -67,6 +113,7 @@ export function Modal({
       aria-modal="true"
       aria-labelledby={titleId}
       onClick={onCancel}
+      onEscape={onCancel}
       zIndex={zIndex}
       dim={0.72}
       blur

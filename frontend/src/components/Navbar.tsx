@@ -2,6 +2,7 @@ import { Link, useLocation } from "react-router-dom";
 import { LogOut, LayoutGrid, Kanban, Settings, Shield, HelpCircle } from "lucide-react";
 import { useAuthStore } from "../hooks/useStores";
 import { clearUserScopedCache } from "../queryClient";
+import { dropDrafts } from "../utils/drafts";
 import { Logo } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 import { NotificationBell } from "./NotificationBell";
@@ -103,6 +104,7 @@ export function Navbar({ onHelpClick }: Props = {}) {
             <button
               onClick={() => {
                 clearUserScopedCache();
+                dropDrafts();
                 logout();
                 window.location.href = "/";
               }}

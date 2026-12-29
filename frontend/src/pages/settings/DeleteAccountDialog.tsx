@@ -25,7 +25,7 @@ export function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
       ),
   });
   return (
-    <Overlay onClick={onClose}>
+    <Overlay onClick={onClose} onEscape={onClose}>
       <div
         role="dialog"
         aria-modal="true"

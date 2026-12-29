@@ -20,11 +20,7 @@ import { JobCard, FitSegments, shortWhy } from "../components/JobCard";
 import { timeAgo } from "../utils/time";
 import { CREDITS_REFETCH, creditGate, fmtCredits, scoreRestLabel } from "../utils/credits";
 import { ManualJDModal } from "../components/ManualJDModal";
-import {
-  LimitContactModal,
-  parseLimitKindFromDetail,
-  type LimitKind,
-} from "../components/LimitContactModal";
+import { LimitContactModal, limitKindFor, type LimitKind } from "../components/LimitContactModal";
 import { jobsApi, crawlerApi, cvApi, userApi } from "../api/index";
 import { useAuthStore } from "../hooks/useStores";
 import { getReadyGaps } from "../utils/profileCompleteness";
@@ -341,12 +337,9 @@ export function Dashboard() {
     },
     onError: (err: any) => {
       const detail = err.response?.data?.detail || "Rating failed";
-      if (detail.toLowerCase().includes("limit")) {
-        toast.error(detail, { duration: 6000 });
-        openLimitModal(parseLimitKindFromDetail(detail));
-      } else {
-        toast.error(detail);
-      }
+      const kind = limitKindFor(err.response?.status, detail);
+      if (kind) openLimitModal(kind);
+      toast.error(detail, { duration: kind ? 6000 : undefined });
     },
   });
 
@@ -482,11 +475,12 @@ export function Dashboard() {
         }
       } catch (err: any) {
         const detail = err.response?.data?.detail || "Could not rate new jobs";
-        if (detail.toLowerCase().includes("limit")) {
+        const kind = limitKindFor(err.response?.status, detail);
+        if (kind) {
           toast.error(`${detail} New jobs were saved but not rated.`, {
             duration: 6000,
           });
-          openLimitModal(parseLimitKindFromDetail(detail));
+          openLimitModal(kind);
         } else {
           toast.error(detail);
         }
@@ -497,12 +491,9 @@ export function Dashboard() {
     onError: (err: any) => {
       if (err.message === "already_crawling") return;
       const detail = err.response?.data?.detail || "Search failed";
-      if (detail.toLowerCase().includes("limit")) {
-        toast.error(detail, { duration: 6000 });
-        openLimitModal(parseLimitKindFromDetail(detail));
-      } else {
-        toast.error(detail);
-      }
+      const kind = limitKindFor(err.response?.status, detail);
+      if (kind) openLimitModal(kind);
+      toast.error(detail, { duration: kind ? 6000 : undefined });
     },
   });
 
@@ -677,7 +668,7 @@ export function Dashboard() {
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={() => navigate("/settings")}
+                    onClick={() => navigate("/settings?section=profile")}
                   >
                     Upload your CV
                   </button>

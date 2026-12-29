@@ -39,6 +39,9 @@ log = logging.getLogger(__name__)
 
 _MAX_MSG = 4000
 _MAX_HISTORY = 40
+_MAX_REPLY = 2500
+_MAX_ANSWER = 2000
+_CUT_NOTE = " [Cut here: too long. Ask for a shorter one.]"
 JOB_CHAT_JD_CHARS = JD_PROMPT_CHARS
 
 _HELP_MENU = (
@@ -112,6 +115,7 @@ ON-TOPIC reply format (plain text, use **bold** for labels):
 2) Blank line, then bullets starting with "- "
 3) End with **Next:** and one concrete action
 If answering form questions: fill answers[] (one per question) and keep reply short.
+Each answer in answers[] must be at most 2,000 characters; longer text is cut.
 For expected salary use only EXPECTED_SALARY from MASTER_CV. Never estimate or convert one.
 If USER_MESSAGE states first-hand experience with a skill, also fill proposed_fact
 (skill + exact quote from USER_MESSAGE) and still answer the request in full.
@@ -170,11 +174,15 @@ class ChatReply(BaseModel):
     )
 
 
+# A canned reply only for a whole message that is a plain command. A pattern found inside a
+# longer message ("give me feedback on my CV") is a question for the model.
 _BUILD_PACK = re.compile(
-    r"\b(build|make|generate|create|rebuild|write|rewrite|redo|draft).{0,48}"
-    r"(cv|resume|cover|apply\s*pack|letter)\b"
-    r"|^(make|build|generate)\s+(a\s+)?(cv|cover|pack|resume)"
-    r"|\b(give|send|get) me\b.{0,24}\b(cv|resume|cover\s*letter|apply\s*pack)\b",
+    r"^(?:please |(?:can|could) you (?:please )?)?"
+    r"(?:build|rebuild|make|generate|create|write|rewrite|redo|draft|give|send|get)(?: me)?"
+    r"(?: a| an| my| the)?(?: new| tailored)?"
+    r" (?:cv|resume|cover(?: ?letter)?|apply ?pack|pack|letter)"
+    r"(?: (?:and|&|\+)(?: a| my)? (?:cover(?: ?letter)?|cv|resume))?"
+    r"(?: for me| for this(?: job| role| one)?| now)?(?: please)?[\s.!?]*$",
     re.I,
 )
 
@@ -200,7 +208,7 @@ _ADD_TO_CV_STATEMENT = re.compile(
 
 _ASKING = re.compile(
     r"\?|\b(how|what|why|when|where|which|who|whether|should|could|would|can|do i|does|do they|is it|is this|"
-    r"is that|help|tell me|compare|mention|advice|suggest)\b",
+    r"is that|help|tell me|compare|mention|advice|suggest|write|draft|answer|explain|give me)\b",
     re.I,
 )
 
@@ -220,24 +228,17 @@ _ADD_EXPERIENCE = re.compile(
 
 
 def _looks_build_pack(text: str) -> bool:
-    from services.faq_rag import looks_like_edit_request
-
-    # "make the cover letter answer shorter" edits an earlier answer, not a new pack
-    if re.search(r"\banswers?\b", text or "", re.I) and looks_like_edit_request(text):
-        return False
-    # "should I write a cover letter?" asks for advice, it is not an order
-    if (text or "").strip().endswith("?") and re.match(
-        r"\s*(should|do|does|is|are|can|will|would|what|why|how)\b", text or "", re.I
-    ):
-        return False
-    return bool(_BUILD_PACK.search(text or ""))
+    return bool(_BUILD_PACK.search((text or "").strip()))
 
 
 def _looks_add_to_cv(text: str) -> bool:
+    # ponytail: a long or asking message goes to the model, which proposes facts itself
     text = text or ""
+    if len(text) > 120 or _ASKING.search(text):
+        return False
     if _ADD_TO_CV_ORDER.search(text):
         return True
-    return bool(_ADD_TO_CV_STATEMENT.search(text)) and not _ASKING.search(text)
+    return bool(_ADD_TO_CV_STATEMENT.search(text)) and not _LACKING.search(text)
 
 
 def _propose_entry_from_message(message: str) -> dict:
@@ -321,6 +322,8 @@ _HELP = re.compile(
     r"how (can|do) you help( me)?)[\s!.?]*$",
     re.I,
 )
+
+_YES = re.compile(r"^(ok|okay|sure|alright)\b[\s!.?]*$", re.I)
 
 # Cheap local replies (no LLM). Checked in order after greetings.
 _LOCAL_REPLIES: list[tuple[re.Pattern[str], str]] = [
@@ -443,23 +446,29 @@ def has_prior_reply(thread: list[dict]) -> bool:
 # looks_like_product_question also matches "senior", "Indeed" or "privacy",
 # which in a job thread are usually questions about the job.
 _PRODUCT_Q = re.compile(
-    r"\b(jobradar|candour|candor)\b|\b(this|the) (app|site|website|tool)\b"
+    r"\b(jobradar|candour|candor)\b"
+    r"|^(how|what|is|can|does)\b[^.,]{0,40}\b(this|the) (app|website)\b[^.,]{0,30}$"
     r"|\bwho (built|made|created|developed) (this|it)\b|\bhow do i use (this|it)\b"
-    r"|\bmaster cv\b|\btoken limit\b|\bwhich model\b|\bkanban\b",
+    r"|\b(token limit)\b"
+    r"|\b(which|what) (ai )?model (do you|are you|is this)\b"
+    r"|^what(\s+is|'s) (a |the )?master cv[\s?.]*$"
+    r"|\b(how|where) do i (edit|upload|change|update|find) (my |the )?master cv\b"
+    r"|\b(how|where)\b.{0,25}\bthe kanban (board|page|tab)\b",
     re.I,
 )
 
 
 # Complaints about this app, or asking to reach us. The model would decline these as
-# off-topic for the job, so point to the contact form instead.
+# off-topic for the job, so point to the contact form instead. The whole message must be
+# the complaint: "the app was slow and I fixed it" is an answer about the user's work.
+_ASK_TO = r"(?:(?:i (?:want|need|would like|have) to|need to|how (?:do i|can i|to)|can i|please) )?"
 _APP_FEEDBACK = re.compile(
-    r"\b(this|the|your) (app|site|website|ui|chat|bot)\b.{0,40}"
-    r"\b(bad|ugly|broken|slow|confusing|buggy|sucks|terrible|not working)\b"
-    r"|\breport\b.{0,30}\b(bug|admin|administrator)\b"
-    r"|\b(contact|message|email) (the )?(support|admin|system admin)\b"
-    # a complaint about the hiring side stays with the model, which helps word it
-    r"|\b(report|file|raise|make|submit|have|got)\b.{0,15}\bcomplaint\b"
-    r"(?!.{0,40}\b(recruiter|employer|company|hr)\b)"
+    r"^(this|the|your) (app|site|website|ui|chat|bot)\b.{0,30}"
+    r"\b(bad|ugly|broken|slow|confusing|buggy|sucks|terrible|not working)"
+    r"( today| again| for me)?[\s.!]*$"
+    rf"|^{_ASK_TO}report\b.{{0,30}}\b(bug|admin|administrator)[\s.!?]*$"
+    rf"|^{_ASK_TO}(contact|message|email) (the )?(support|admin|system admin)[\s.!?]*$"
+    rf"|^(i )?{_ASK_TO}(report|file|raise|make|submit|have|got)\b.{{0,15}}\bcomplaint[\s.!]*$"
     r"|^i (want|need|would like) to complain[\s.!]*$",
     re.I,
 )
@@ -476,7 +485,9 @@ _FEEDBACK_REPLY = (
 _APP_POINTERS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
-            r"\b(delete|remove|erase) (all )?my (account|data|profile|cv)\b", re.I
+            rf"^{_ASK_TO}(delete|remove|erase) (all )?my (account|data|profile|cv)"
+            r"( please)?[\s.!?]*$",
+            re.I,
         ),
         "You can delete your CV or your whole account in **Settings, Account**. "
         "You can also download your data there.",
@@ -515,8 +526,18 @@ def looks_build_pack(message: str) -> bool:
     return _looks_build_pack(message)
 
 
+def asked_a_question(thread: list[dict]) -> bool:
+    said = [m for m in thread or [] if m.get("role") == "assistant"]
+    # ponytail: any "?" near the end of the last reply; a stray one costs one LLM reply
+    return bool(said) and "?" in str(said[-1].get("content") or "")[-300:]
+
+
 def route_free_reply(
-    message: str, *, has_prior_reply: bool = False, pack_note: str = ""
+    message: str,
+    *,
+    has_prior_reply: bool = False,
+    asked: bool = False,
+    pack_note: str = "",
 ) -> dict | None:
     """Replies that need no LLM, in one place for the HTTP route and
     reply_to_job_chat: greeting/thanks, pack confirm, add-to-CV proposal, and
@@ -532,6 +553,8 @@ def route_free_reply(
 
     msg = sanitize_user_message(message)
     if not msg:
+        return None
+    if asked and _YES.match(msg):
         return None
     local = local_match_reply(msg)
     if local:
@@ -668,6 +691,7 @@ async def reply_to_job_chat(
     routed = route_free_reply(
         message,
         has_prior_reply=has_prior_reply(thread),
+        asked=asked_a_question(thread),
         pack_note=await pack_cost_note(user) if _looks_build_pack(message) else "",
     )
     if routed:
@@ -892,13 +916,19 @@ async def reply_to_job_chat(
         reply = strip_unsupported_learning(reply, master, message)
     if parsed.refuse:
         # The model declines off-topic asks in its own words (see _SYSTEM).
-        return {"refuse": True, "reply": reply[:2500] or _REFUSE_TEXT, "answers": []}
+        return {
+            "refuse": True,
+            "reply": cut_text(reply, _MAX_REPLY) or _REFUSE_TEXT,
+            "answers": [],
+        }
     if not reply:
         await _fail("empty reply")
         return {"refuse": False, "reply": _RETRY_TEXT, "answers": [], "failed": True}
-    reply = reply[:2500]
+    reply = cut_text(reply, _MAX_REPLY)
     answers = [
-        strip_unsupported_learning(plain_cv_words(a), master, message)[:800]
+        cut_text(
+            strip_unsupported_learning(plain_cv_words(a), master, message), _MAX_ANSWER
+        )
         for a in (parsed.answers or [])
         if a and a.strip()
     ][:20]
@@ -919,14 +949,19 @@ async def reply_to_job_chat(
 
 # "I have 2 years of X", "I used X", "I have experience with X": only at the start of a
 # sentence, so "tell them I have ..." and "say I have ..." are never a statement.
+_LEVEL = r"(?:professional|commercial|hands-on|production)"
 _STATED = re.compile(
     r"(?:^|[.!?;]\s+)(?i:I(?:'ve)?\s+(?:have\s+)?(?:got\s+)?"
-    r"(?:(?:(?:about|around|over)\s+)?\d+\+?\s*(?:years?|months?)(?:\s+of)?"
-    r"(?:\s+(?:professional|commercial|hands-on|production))?"
-    r"(?:\s+experience\s+(?:with|in|using))?\s+|experience\s+(?:with|in|using)\s+|"
+    # a number of years only counts when "of", "with" or "using" leads to the skill
+    r"(?:(?:(?:about|around|over)\s+)?\d+\+?\s*(?:years?|months?)"
+    rf"(?:(?:\s+of)?(?:\s+{_LEVEL})?\s+experience\s+(?:with|in|using|of)\s+"
+    rf"|\s+(?:of|with|using)\s+(?:{_LEVEL}\s+)?)"
+    r"|experience\s+(?:with|in|using)\s+|"
     r"(?=used\s+(?-i:[A-Z])|know\s+(?-i:[A-Z]))(?:used|know)\s+))"
     r"(?P<skill>[A-Za-z][\w+#-]*(?:\.\w+)*(?: [A-Z][\w+#-]*){0,2})"
 )
+# "I know AWS is a gap for me" names what the user does not have.
+_LACKING = re.compile(r"\b(gap|weak|required|missing|not)\b", re.I)
 _NOT_SKILLS = frozenset(
     "a an the no not my it this that them experience professional commercial "
     "hands-on production working work using been".split()
@@ -946,6 +981,8 @@ def stated_fact(message: str, master: str) -> dict | None:
         start = m.start() + len(m.group(0)) - len(m.group(0).lstrip(".!?; \n"))
         end = re.search(r"[,.!?;](?:\s|$)", message[m.end() :])
         stop = m.end() + end.start() if end else len(message)
+        if _LACKING.search(message[start:stop]):
+            continue
         return {"kind": "fact", "skill": skill, "context": message[start:stop][:500]}
     return None
 
@@ -980,6 +1017,16 @@ def strip_unsupported_learning(text: str, master: str, message: str) -> str:
     out = re.sub(r"([.!?])[ \t]*\.", r"\1", out)  # the cut sentence's full stop
     out = re.sub(r"\"\s*\.?\s*\"|[ \t]+(?=[.!?\"])", "", out)
     return re.sub(r"[ \t]{2,}", " ", out).strip()
+
+
+def cut_text(text: str, limit: int) -> str:
+    """Cut at the last whole sentence that fits, and say that it was cut."""
+    if len(text) <= limit:
+        return text
+    head = text[: limit - len(_CUT_NOTE) + 1]
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", head)]
+    end = ends[-1] if ends else head.rfind(" ")
+    return head[: end if end > 0 else len(head) - 1].rstrip() + _CUT_NOTE
 
 
 def verified_fact(fact, user_message: str) -> dict | None:
@@ -1022,11 +1069,14 @@ def append_thread_messages(job: dict, user_id: str, messages: list[dict]) -> lis
         # and reach the LLM as history. Absent (not []) when there are none,
         # matching threads saved before this field existed.
         answers = [
-            str(a).strip()[:800] for a in (m.get("answers") or []) if str(a).strip()
+            str(a).strip()[:_MAX_ANSWER]
+            for a in (m.get("answers") or [])
+            if str(a).strip()
         ]
         if m["role"] == "assistant" and answers:
             entry["answers"] = answers[:20]
-            # Grounding status of those answers (Phase 5); absent on old threads.
+        if m["role"] == "assistant":
+            # Fact-check status (Phase 5) of the reply or its answers; absent on old threads.
             if m.get("grounding") in ("passed", "warning", "unchecked"):
                 entry["grounding"] = m["grounding"]
             claims = [str(c)[:300] for c in (m.get("unsupported_claims") or [])][:10]

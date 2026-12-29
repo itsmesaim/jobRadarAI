@@ -22,14 +22,11 @@ import {
 import toast from "react-hot-toast";
 import { crawlerApi, jobsApi, userApi } from "../api/index";
 import { getErrorDetail } from "../api/client";
-import {
-  LimitContactModal,
-  parseLimitKindFromDetail,
-  type LimitKind,
-} from "../components/LimitContactModal";
+import { LimitContactModal, limitKindFor, type LimitKind } from "../components/LimitContactModal";
 import { ManualJDModal } from "../components/ManualJDModal";
 import { ShortPreview } from "../components/ShortPreview";
 import { useAuthStore } from "../hooks/useStores";
+import { loadDraft, saveDraft } from "../utils/drafts";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { FaqRichText } from "../components/FaqRichText";
 import { prettyRatedBy, safeHttpUrl, sourceLabel } from "../utils/jobLabels";
@@ -97,26 +94,24 @@ const HELP_CHIPS = [
 
 type ChatIntent = "build_pack" | "rerate" | "apply_link" | "chat";
 
+// Only a whole message that is a plain command is answered here. Anything else,
+// questions included, goes to the server.
+const RERATE =
+  /^(please )?(re-?rate|re-?score|rate|score)( (it|this|me|this job|the job))?( again)?( please)?$/;
+const APPLY_LINK =
+  /^(where|how) (do|can|should) i apply( (for|to) (it|this|this job|the job|this role))?$|^(apply|application) (link|url|page)$|^link to apply$/;
+const BUILD_PACK =
+  /^(please )?(build|rebuild|make|generate|create|write|draft)( me)?( a| an| my| the)?( tailored| new)? (cv|resume|cover letter|cover|apply pack|pack)( (and|&|\+)( a| my)? (cover letter|cover|cv))?( for me| for this( job| role)?| now)?( please)?$/;
+
 function detectIntent(text: string): ChatIntent {
-  const t = text.toLowerCase().trim();
-  if (/\b(re-?rate|rate (again|this|it|me)|score (again|this))\b/.test(t)) return "rerate";
+  const t = text
+    .toLowerCase()
+    .replace(/[\s.!?]+$/, "")
+    .trim();
+  if (RERATE.test(t)) return "rerate";
   // Answered locally from job.url, so no LLM call and no re-rate or rebuild.
-  if (
-    !/\b(cv|resume|cover|pack|letter)\b/.test(t) &&
-    (/\b(where|how)\b.{0,30}\b(apply|application)\b/.test(t) ||
-      /\b(apply|application) (link|url|page)\b|\blink to apply\b/.test(t))
-  ) {
-    return "apply_link";
-  }
-  if (
-    /\b(build|make|generate|create|rebuild|write|draft).{0,48}(cv|resume|cover|apply\s*pack|letter)\b/.test(
-      t,
-    ) ||
-    /\b(cv|resume|cover letter|apply pack).{0,24}(please|now|for me)\b/.test(t) ||
-    /^(make|build|generate)\s+(a\s+)?(cv|cover|pack|resume)/.test(t)
-  ) {
-    return "build_pack";
-  }
+  if (APPLY_LINK.test(t)) return "apply_link";
+  if (BUILD_PACK.test(t)) return "build_pack";
   return "chat";
 }
 
@@ -471,7 +466,7 @@ function JobChat() {
   const displayName = firstName(authUser?.name);
   const avatarLetter = initial(authUser?.name);
 
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(() => loadDraft<string>(`chat:${jobId}`) ?? "");
   const [stages, setStages] = useState<
     { id: string; label: string; sub?: string; done?: boolean; active?: boolean }[]
   >([
@@ -846,11 +841,13 @@ function JobChat() {
       }
     },
     onError: (err: any, message: string) => {
-      const detail = err?.response?.data?.detail || "";
-      const detailStr = typeof detail === "string" ? detail : "";
-      if (detailStr.toLowerCase().includes("limit")) {
-        setLimitKind(parseLimitKindFromDetail(detailStr));
-        toast.error(detailStr);
+      // Keep the question, unless the user has already started typing another one.
+      setInput((typed) => typed || message);
+      const status = err?.response?.status;
+      const detail = err?.response?.data?.detail;
+      if (status === 429 && typeof detail === "string") {
+        setLimitKind(limitKindFor(status, detail));
+        toast.error(detail);
         return;
       }
       // Soft retry - not a roast
@@ -862,6 +859,10 @@ function JobChat() {
       setShowRefuseChips(false);
     },
   });
+
+  // The question being typed, or the one on its way, survives an expired login.
+  const unsent = input || (chatMutation.isPending ? chatMutation.variables : "");
+  useEffect(() => saveDraft(`chat:${jobId}`, unsent || null), [jobId, unsent]);
 
   const rateMutation = useMutation({
     mutationFn: () => jobsApi.rateOne(jobId),
@@ -880,9 +881,7 @@ function JobChat() {
     onError: (err: any) => {
       const detail = err?.response?.data?.detail || "Rating failed";
       toast.error(detail);
-      if (String(detail).toLowerCase().includes("limit")) {
-        setLimitKind(parseLimitKindFromDetail(String(detail)));
-      }
+      setLimitKind(limitKindFor(err?.response?.status, String(detail)));
     },
   });
 
@@ -938,27 +937,20 @@ function JobChat() {
       });
       return;
     }
-    if (intent === "rerate" && job?.score != null) {
-      // Re-rating spends a daily rating and rarely changes the score unless the CV,
-      // preferences or model changed, so ask before spending it.
+    if (intent === "rerate") {
+      // Rating spends credits, so it always takes a tap.
       pushLocalThread(text, {
         role: "assistant",
         content:
-          `This job is already rated **${job.score}/10**. Nothing was spent.\n\n` +
-          "Re-rating uses one of your daily ratings and only changes the result if you updated your CV, preferences or model since.\n\n" +
-          "**Next:** re-rate only if one of those changed, otherwise ask a follow-up.",
+          job?.score != null
+            ? `This job is already rated **${job.score}/10**. Nothing was spent.\n\n` +
+              "Re-rating uses one of your daily ratings and only changes the result if you updated your CV, preferences or model since.\n\n" +
+              "**Next:** re-rate only if one of those changed, otherwise ask a follow-up."
+            : "This job is not rated yet. Nothing was spent.\n\n" +
+              "**Next:** tap Rate this job. It uses one of your daily ratings.",
         at: new Date().toISOString(),
         actions: ["rerate"],
       });
-      return;
-    }
-    if (intent === "rerate") {
-      pushLocalThread(text, {
-        role: "assistant",
-        content: "Re-rating this job with your current rating model…",
-        at: new Date().toISOString(),
-      });
-      rateMutation.mutate();
       return;
     }
     chatMutation.mutate(text);
@@ -1109,9 +1101,7 @@ function JobChat() {
       setStepOutputs((prev) => ({ ...prev, [activeStepId]: failJson }));
       setStepOut(failJson);
       toast.error(String(detail));
-      if (String(detail).toLowerCase().includes("limit")) {
-        setLimitKind(parseLimitKindFromDetail(String(detail)));
-      }
+      setLimitKind(limitKindFor(err?.response?.status, String(detail)));
       setStages((s) => s.map((x) => (x.active ? { ...x, sub: "Failed", active: true } : x)));
     } finally {
       setPackBusy(false);
@@ -1823,7 +1813,7 @@ function JobChat() {
                     {!isUser && m.grounding === "warning" && (
                       <div className="job-chat-grounding is-warning" role="note">
                         <strong>Check before sending.</strong> These claims were not found in your
-                        your CV or the job description:
+                        CV or the job description:
                         <ul>
                           {(m.unsupported_claims || []).map((c, j) => (
                             <li key={j}>{c}</li>
@@ -1858,13 +1848,13 @@ function JobChat() {
                             onClick={() => {
                               pushLocalThread("", {
                                 role: "assistant",
-                                content: "Re-rating this job with your current rating model…",
+                                content: "Rating this job with your current rating model…",
                                 at: new Date().toISOString(),
                               });
                               rateMutation.mutate();
                             }}
                           >
-                            Re-rate anyway
+                            {job?.score != null ? "Re-rate anyway" : "Rate this job"}
                           </button>
                         )}
                         {m.actions.includes("make_pack") && !packReady && (

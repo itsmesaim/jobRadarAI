@@ -7,7 +7,7 @@ import { DEFAULT_PREFS } from "../utils/defaultPrefs";
 
 const h = vi.hoisted(() => ({ getPreferences: vi.fn(), updatePreferences: vi.fn() }));
 const extra = vi.hoisted(() => ({ job: {} as object }));
-const chat = vi.hoisted(() => ({ post: vi.fn() }));
+const chat = vi.hoisted(() => ({ post: vi.fn(), pack: vi.fn(), rate: vi.fn() }));
 vi.mock("../api/index", () => {
   const api = (answers: Record<string, unknown>) =>
     new Proxy(answers, {
@@ -26,6 +26,8 @@ vi.mock("../api/index", () => {
       get: async () => ({ ...job, ...extra.job }),
       getChat: async () => ({ messages: [] }),
       postChat: chat.post,
+      streamApplyPack: chat.pack,
+      rateOne: chat.rate,
       list: async () => ({ jobs: [] }),
     }),
     userApi: api({
@@ -43,13 +45,17 @@ vi.mock("react-hot-toast", () => ({
   default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 
+import toast from "react-hot-toast";
 import { JobChatPage } from "./JobChatPage";
 
 window.HTMLElement.prototype.scrollTo = () => {};
 window.matchMedia = () =>
   ({ matches: false, addEventListener() {}, removeEventListener() {} }) as never;
 localStorage.setItem("jr-advanced", "1"); // the model pickers are an advanced option
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+});
 
 const mount = () =>
   render(
@@ -139,5 +145,145 @@ describe("switching jobs while an answer is loading", () => {
     );
     expect(qc.getQueryData(["job-chat", "j2"])).toEqual({ messages: [] });
     expect(screen.queryByText("Answer about j1")).toBeNull();
+  });
+});
+
+const refused = (status: number, detail: string) =>
+  Object.assign(new Error(detail), { response: { status, data: { detail } } });
+const ask = async (text: string) => {
+  h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+  mount();
+  const box = (await screen.findByPlaceholderText(/Ask a follow-up/)) as HTMLTextAreaElement;
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  return box;
+};
+
+describe("a refused chat message", () => {
+  it("shows the server's text, opens the credits window and keeps the question", async () => {
+    const detail = "You have used all your AI credits today. They reset at midnight.";
+    chat.post.mockRejectedValue(refused(429, detail));
+    const box = await ask("what about the salary");
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail), { timeout: 3000 });
+    expect(await screen.findByText("You have used your AI credits for today")).toBeTruthy();
+    expect(box.value).toBe("what about the salary");
+    expect(screen.queryByText(/Couldn't finish that reply/)).toBeNull();
+  });
+
+  it("opens no window when waiting is the answer", async () => {
+    const detail = "Too many requests. Please wait and try again.";
+    chat.post.mockRejectedValue(refused(429, detail));
+    await ask("what about the salary");
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail), { timeout: 3000 });
+    expect(screen.queryByText(/AI credits for today/)).toBeNull();
+  });
+
+  it("keeps the question after any other failure", async () => {
+    chat.post.mockRejectedValue(new Error("offline"));
+    const box = await ask("what about the salary");
+    await screen.findByText(/Couldn't finish that reply/, {}, { timeout: 3000 });
+    expect(box.value).toBe("what about the salary");
+  });
+});
+
+describe("out of credits on Make my CV", () => {
+  it("opens the credits window although the text has no 'limit'", async () => {
+    localStorage.setItem("jr-advanced", "0");
+    extra.job = { score: 8 };
+    chat.pack.mockRejectedValue(
+      refused(429, "Not enough credits for a tailored CV. You have 0 left."),
+    );
+    await ask("make my CV");
+    const chips = await screen.findAllByRole("button", { name: "Make my CV and cover letter" });
+    fireEvent.click(chips[chips.length - 1]);
+    expect(await screen.findByText("You have used your AI credits for today")).toBeTruthy();
+    extra.job = {};
+  });
+});
+
+describe("what the chat box answers by itself", () => {
+  it.each([
+    "why did you rate this a 4?",
+    "why did you not rate this?",
+    "should I write a cover letter?",
+    "Give me feedback on my CV please",
+    "How do I apply my Python skills to this role?",
+    "Where should I apply pressure in the interview?",
+    "Can you rate this answer for me: I fixed the build",
+  ])("sends %s to the server", async (text) => {
+    chat.post.mockReset().mockResolvedValue({ messages: [] });
+    await ask(text);
+    await waitFor(() => expect(chat.post).toHaveBeenCalledWith("j1", text));
+    expect(chat.rate).not.toHaveBeenCalled();
+  });
+
+  it("offers a button for an unrated job instead of spending a rating", async () => {
+    localStorage.setItem("jr-advanced", "0");
+    chat.post.mockReset();
+    chat.rate.mockReset();
+    await ask("rate this job");
+    expect(await screen.findByRole("button", { name: "Rate this job" })).toBeTruthy();
+    expect(chat.rate).not.toHaveBeenCalled();
+    expect(chat.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "Where do I apply for this job?",
+    "how do I apply?",
+    "apply link",
+    "make my CV",
+    "build a CV and cover letter please",
+    "re-rate",
+  ])("still answers %s itself", async (text) => {
+    chat.post.mockReset();
+    await ask(text);
+    await screen.findByText(text);
+    expect(chat.post).not.toHaveBeenCalled();
+  });
+});
+
+describe("a saved reply that failed the fact check", () => {
+  it("warns in plain words", async () => {
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    chat.post.mockResolvedValue({
+      messages: [
+        {
+          role: "assistant",
+          content: "You have 5 years of Go.",
+          grounding: "warning",
+          unsupported_claims: ["5 years of Go"],
+        },
+      ],
+    });
+    await ask("do I have Go?");
+    const note = await screen.findByRole("note", {}, { timeout: 3000 });
+    expect(note.textContent).toContain("not found in your CV or the job description");
+  });
+});
+
+describe("text typed but not sent", () => {
+  it("is still there when the page is opened again", async () => {
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    const first = mount();
+    fireEvent.change(await screen.findByPlaceholderText(/Ask a follow-up/), {
+      target: { value: "a long question" },
+    });
+    first.unmount();
+    mount();
+    const box = await screen.findByPlaceholderText(/Ask a follow-up/);
+    expect((box as HTMLTextAreaElement).value).toBe("a long question");
+  });
+
+  it("is kept while the question is on its way, and dropped once answered", async () => {
+    let answer: (v: object) => void = () => {};
+    chat.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await ask("what about the salary");
+    await waitFor(() => expect(chat.post).toHaveBeenCalled());
+    expect(JSON.stringify(sessionStorage)).toContain("what about the salary");
+    answer({ messages: [] });
+    await waitFor(
+      () => expect(JSON.stringify(sessionStorage)).not.toContain("what about the salary"),
+      { timeout: 3000 },
+    );
   });
 });

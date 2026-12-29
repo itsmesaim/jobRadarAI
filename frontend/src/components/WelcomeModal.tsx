@@ -68,7 +68,7 @@ export function WelcomeModal({ forceOpen = false, onClose }: Props = {}) {
   const items = faq.data?.hits?.length ? faq.data.hits : faq.data?.items || [];
 
   return (
-    <Overlay onClick={close} zIndex={1200}>
+    <Overlay onClick={close} onEscape={close} zIndex={1200}>
       <div
         className="card help-window"
         role="dialog"

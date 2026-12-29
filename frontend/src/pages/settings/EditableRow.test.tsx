@@ -3,7 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditableRow } from "./EditableRow";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+});
 
 type Src = { primary_role: string };
 
@@ -103,5 +106,49 @@ describe("EditableRow", () => {
     setup({ source: { primary_role: "" }, empty: true });
     expect(screen.getByText("No role yet")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Answer" })).toBeTruthy();
+  });
+});
+
+describe("an edit cut off by an expired login", () => {
+  const row = (keepDraft: boolean) =>
+    render(
+      <EditableRow
+        id="notes"
+        label="Notes"
+        keepDraft={keepDraft}
+        summary="saved"
+        source={{ text: "saved" }}
+        onSave={vi.fn()}
+      >
+        {({ draft, update }) => (
+          <input
+            aria-label="notes"
+            value={draft.text}
+            onChange={(e) => update({ text: e.target.value })}
+          />
+        )}
+      </EditableRow>,
+    );
+  const edit = (keepDraft: boolean) => {
+    const view = row(keepDraft);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("notes"), { target: { value: "half typed" } });
+    view.unmount();
+    return row(keepDraft);
+  };
+
+  it("is open again with the text, until Cancel", () => {
+    const view = edit(true);
+    expect((screen.getByLabelText("notes") as HTMLInputElement).value).toBe("half typed");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    view.unmount();
+    row(true);
+    expect(screen.queryByLabelText("notes")).toBeNull();
+  });
+
+  it("is not kept unless the row asks for it (passwords)", () => {
+    edit(false);
+    expect(screen.queryByLabelText("notes")).toBeNull();
+    expect(sessionStorage.length).toBe(0);
   });
 });

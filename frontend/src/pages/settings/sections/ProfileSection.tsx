@@ -5,7 +5,7 @@ import { Loader, Upload } from "lucide-react";
 import { cvApi, userApi } from "../../../api/index";
 import {
   LimitContactModal,
-  parseLimitKindFromDetail,
+  limitKindFor,
   type LimitKind,
 } from "../../../components/LimitContactModal";
 import { PREFERENCES_KEY } from "../../../utils/queryKeys";
@@ -69,8 +69,12 @@ export function CvRow() {
       const detail =
         (err as { response?: { data?: { detail?: string } } }).response?.data?.detail ||
         "Upload failed";
-      toast.error(detail, { duration: detail.toLowerCase().includes("limit") ? 6000 : undefined });
-      if (detail.toLowerCase().includes("limit")) setLimit(parseLimitKindFromDetail(detail));
+      const kind = limitKindFor(
+        (err as { response?: { status?: number } }).response?.status,
+        detail,
+      );
+      toast.error(detail, { duration: kind ? 6000 : undefined });
+      if (kind) setLimit(kind);
     } finally {
       setUploading(false);
       e.target.value = "";
@@ -240,6 +244,7 @@ export function ProfileSection() {
 
       <EditableRow
         id="links"
+        keepDraft
         tourId="links"
         label="Links on your CV"
         hint="Filled from your CV. Leave one empty to keep it off"
@@ -279,6 +284,7 @@ export function ProfileSection() {
 
       <EditableRow
         id="notes"
+        keepDraft
         tourId="notes"
         label="Your notes"
         hint="What the rater should know that is not on the CV. A new CV never overwrites this"
@@ -294,6 +300,7 @@ export function ProfileSection() {
 
       <EditableRow
         id="from-cv"
+        keepDraft
         label="Summary from your CV"
         hint="Parsed from the latest upload and used for rating"
         summary={prefs.about_me_from_cv ? short(prefs.about_me_from_cv) : null}

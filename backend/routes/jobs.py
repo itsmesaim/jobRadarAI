@@ -1874,6 +1874,7 @@ async def post_job_chat(
     """Fenced per-job assistant. Ownership + token quota + rate limit required."""
     from services.job_chat import (
         append_thread_messages,
+        asked_a_question,
         has_prior_reply,
         reply_to_job_chat,
         route_free_reply,
@@ -1905,6 +1906,7 @@ async def post_job_chat(
     result = route_free_reply(
         msg,
         has_prior_reply=has_prior_reply(thread_so_far),
+        asked=asked_a_question(thread_so_far),
         pack_note=await pack_cost_note(user) if looks_build_pack(msg) else "",
     )
     if not result:

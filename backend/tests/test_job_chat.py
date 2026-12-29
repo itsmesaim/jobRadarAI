@@ -809,3 +809,40 @@ async def test_stated_fact_is_offered_when_the_model_forgets_and_learning_is_cut
     assert r["action"] == "propose_master_cv"
     assert r["proposal"]["skill"] == "Terraform"
     assert r["reply"] == "It helps."
+
+
+# AUDIT #30: form answers were cut at 800 characters without a word.
+@pytest.mark.anyio
+async def test_a_long_form_answer_stays_whole(llm):
+    answer = ("I built a data pipeline. " * 67).strip()  # 1,674 characters
+    llm.responses = [ChatReply(reply="Here.", answers=[answer]), _verdict(True)]
+    r = await _ask("Question 1: describe a project")
+    assert r["answers"] == [answer]
+    thread = job_chat.append_thread_messages(
+        {}, "u1", [{"role": "assistant", "content": r["reply"], **r}]
+    )
+    assert thread[0]["answers"] == [answer]
+    assert any("2,000 characters" in m.content for m in llm.calls[0])
+
+
+@pytest.mark.anyio
+async def test_a_cut_answer_or_reply_ends_on_a_sentence_and_says_so(llm):
+    long = "I built a data pipeline. " * 130  # over both limits
+    llm.responses = [ChatReply(reply=long, answers=[long]), _verdict(True)]
+    r = await _ask("Question 1: describe a project")
+    for text, limit in ((r["answers"][0], 2000), (r["reply"], 2500)):
+        assert len(text) <= limit
+        assert text.endswith("pipeline. [Cut here: too long. Ask for a shorter one.]")
+
+
+# AUDIT #31: a warning on a plain reply was dropped from the saved thread.
+def test_a_warning_on_a_reply_without_answers_is_saved():
+    reply = {
+        "role": "assistant",
+        "content": "You have 5 years of Go.",
+        "grounding": "warning",
+        "unsupported_claims": ["5 years of Go"],
+    }
+    saved = job_chat.append_thread_messages({}, "u1", [reply])[0]
+    assert saved["grounding"] == "warning"
+    assert saved["unsupported_claims"] == ["5 years of Go"]

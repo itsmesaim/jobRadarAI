@@ -938,6 +938,7 @@ function UserDetailModal({
       aria-modal="true"
       aria-labelledby="admin-user-modal-title"
       onClick={onClose}
+      onEscape={onClose}
       align="flex-end"
       dim={0.72}
       blur

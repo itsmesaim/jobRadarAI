@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ list: vi.fn(), rateAllSaved: vi.fn(), rerateQuote: vi.fn() }));
+const h = vi.hoisted(() => ({
+  list: vi.fn(),
+  rateAllSaved: vi.fn(),
+  rerateQuote: vi.fn(),
+  updateStatus: vi.fn(),
+}));
 vi.mock("../api/index", () => ({ jobsApi: h }));
 vi.mock("react-hot-toast", () => ({
   default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
@@ -67,5 +72,39 @@ describe("Score these jobs again", () => {
     await press();
     fireEvent.click(screen.getByRole("button", { name: "Score them" }));
     await waitFor(() => expect(h.rateAllSaved).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("the board with a keyboard", () => {
+  const board = async () => {
+    h.list.mockResolvedValue({ jobs: [job] });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter>
+          <Routes>
+            <Route path="/" element={<KanbanPage />} />
+            <Route path="/jobs/:id" element={<p>job page</p>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    return await screen.findByRole("button", { name: /Data Engineer at Acme/ });
+  };
+
+  it("opens a card with Enter", async () => {
+    fireEvent.keyDown(await board(), { key: "Enter" });
+    expect(await screen.findByText("job page")).toBeTruthy();
+  });
+
+  it("changes the stage from a menu on the card", async () => {
+    h.updateStatus.mockResolvedValue({});
+    await board();
+    const menu = screen.getByRole("combobox", { name: "Stage of Data Engineer" });
+    fireEvent.keyDown(menu, { key: "Enter" });
+    fireEvent.change(menu, { target: { value: "APPLIED" } });
+    await waitFor(() => expect(h.updateStatus).toHaveBeenCalledWith("j1", "APPLIED"));
+    expect(screen.queryByText("job page")).toBeNull();
   });
 });

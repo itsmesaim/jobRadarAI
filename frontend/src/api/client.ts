@@ -47,6 +47,8 @@ export function deadline(ms: number) {
 }
 
 const baseURL = import.meta.env.VITE_API_URL;
+// Set by the first 401: requests that follow it go out with no token and also redirect.
+let sessionExpired = false;
 
 export function buildUrl(path: string, params?: RequestConfig["params"]) {
   const url = new URL(path, baseURL.endsWith("/") ? baseURL : `${baseURL}/`);
@@ -98,7 +100,12 @@ async function request<T = any>(
       path === "/auth/login" || path === "/auth/register" || path === "/auth/mfa/verify";
     if (res.status === 401 && !isCredentialCheck) {
       localStorage.removeItem("token");
-      window.location.href = loginUrlFor(window.location);
+      const url = loginUrlFor(window.location);
+      // Someone who was signed in is told why they are looking at the login page.
+      sessionExpired ||= !!token;
+      window.location.href = sessionExpired
+        ? `${url}${url.includes("?") ? "&" : "?"}reason=expired`
+        : url;
     }
 
     if (config.responseType === "blob") {

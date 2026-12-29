@@ -76,15 +76,18 @@ const REJECTION_QUOTES = [
 ];
 
 function StatusSelect({
+  label,
   value,
   onChange,
 }: {
+  label: string;
   value: JobStatus;
   onChange: (status: JobStatus) => void;
 }) {
   return (
     <div style={{ position: "relative" }}>
       <select
+        aria-label={label}
         value={value}
         onChange={(e) => onChange(e.target.value as JobStatus)}
         className="input"
@@ -117,7 +120,13 @@ function StatusSelect({
   );
 }
 
-function DraggableKanbanCard({ job }: { job: Job }) {
+function DraggableKanbanCard({
+  job,
+  onStatusChange,
+}: {
+  job: Job;
+  onStatusChange: (jobId: string, status: JobStatus) => void;
+}) {
   const navigate = useNavigate();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: job.id,
@@ -139,6 +148,10 @@ function DraggableKanbanCard({ job }: { job: Job }) {
       {...listeners}
       // Drag starts after 8px of movement, so a plain click still opens the job.
       onClick={() => navigate(`/jobs/${job.id}`)}
+      onKeyDown={(e) => {
+        // only on the card itself: Enter on the link or the stage menu is theirs
+        if (e.key === "Enter" && e.target === e.currentTarget) navigate(`/jobs/${job.id}`);
+      }}
       aria-label={`${job.title}${job.company ? ` at ${job.company}` : ""}. Open, or drag to change stage.`}
     >
       <p
@@ -181,6 +194,19 @@ function DraggableKanbanCard({ job }: { job: Job }) {
           Closed <StillOpenButton job={job} />
         </p>
       )}
+      {/* The stage without dragging. Clicks and presses must not open or drag the card. */}
+      <div
+        style={{ marginBottom: "var(--space-2)" }}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+      >
+        <StatusSelect
+          label={`Stage of ${job.title}`}
+          value={job.status}
+          onChange={(status) => onStatusChange(job.id, status)}
+        />
+      </div>
       <div
         style={{
           display: "flex",
@@ -263,7 +289,11 @@ function MobileKanbanCard({
       >
         <ScoreBadge score={job.score} size="sm" insufficient={job.insufficient_info} />
         <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-          <StatusSelect value={job.status} onChange={(status) => onStatusChange(job.id, status)} />
+          <StatusSelect
+            label={`Stage of ${job.title}`}
+            value={job.status}
+            onChange={(status) => onStatusChange(job.id, status)}
+          />
           {safeHttpUrl(job.url) && (
             <a
               href={safeHttpUrl(job.url)}
@@ -286,11 +316,13 @@ function DesktopKanbanColumn({
   label,
   color,
   jobs,
+  onStatusChange,
 }: {
   status: JobStatus;
   label: string;
   color: string;
   jobs: Job[];
+  onStatusChange: (jobId: string, status: JobStatus) => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: status });
 
@@ -328,7 +360,9 @@ function DesktopKanbanColumn({
               Drop here
             </div>
           ) : (
-            jobs.map((job) => <DraggableKanbanCard key={job.id} job={job} />)
+            jobs.map((job) => (
+              <DraggableKanbanCard key={job.id} job={job} onStatusChange={onStatusChange} />
+            ))
           )}
         </div>
       </SortableContext>
@@ -395,6 +429,7 @@ function DesktopKanbanBoard({
               label={label}
               color={color}
               jobs={byStatus(status)}
+              onStatusChange={onStatusChange}
             />
           ))}
         </div>
