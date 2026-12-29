@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { adminApi } from "../api";
 import { providerName } from "../admin/names";
@@ -129,15 +129,18 @@ function InboxActions({ basePath, m, reload }: { basePath: string; m: any; reloa
   const [months, setMonths] = useState("1");
   const [paid, setPaid] = useState("");
   const [busy, setBusy] = useState(false);
+  // One per grant: pressing again after a lost answer must not add the credits twice.
+  const grantKey = useRef("");
 
   const reply = async (body: string) => {
     await adminApi.inboxReply(basePath, m.id, body);
   };
-  const run = async (fn: () => Promise<void>, ok: string) => {
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
     try {
-      await fn();
-      toast.success(ok);
+      if ((await fn()) === false)
+        toast.error("Credits added. The email did not go out.", { duration: 10000 });
+      else toast.success(ok);
       setOpen("");
       setText("");
       reload();
@@ -149,14 +152,14 @@ function InboxActions({ basePath, m, reload }: { basePath: string; m: any; reloa
   };
   const grant = () =>
     run(async () => {
-      await adminApi.addCredits(basePath, m.user_id, {
+      const { email_sent } = await adminApi.grantCredits(basePath, m.id, {
         credits: Number(credits),
         months: months === "" ? null : Number(months),
         paid_usd: paid === "" ? null : Number(paid),
+        key: grantKey.current,
       });
-      await reply(
-        `Hi, I added ${credits} AI credits to your account${months === "" ? "" : ` (valid for ${months} month${months === "1" ? "" : "s"})`}. Enjoy.`,
-      );
+      grantKey.current = "";
+      return email_sent;
     }, "Credits added and the user was told by email");
 
   return (
@@ -167,7 +170,13 @@ function InboxActions({ basePath, m, reload }: { basePath: string; m: any; reloa
             Reply by email
           </button>
           {m.kind === "more_credits" && m.user_id && (
-            <button className="btn btn-secondary" onClick={() => setOpen("credits")}>
+            <button
+              className="btn btn-secondary"
+              onClick={() => {
+                grantKey.current ||= crypto.randomUUID();
+                setOpen("credits");
+              }}
+            >
               Grant credits
             </button>
           )}

@@ -823,12 +823,18 @@ _FAILED_VERDICT_PREFIXES = ("Rating failed", "No CV uploaded")
 
 
 def keeps_old_rating(old: dict | None, new: dict) -> bool:
-    """A failed attempt must not replace a finished rating."""
+    """A failed attempt must not replace a finished rating, and "not enough information"
+    must not replace a score when the job text is the one that was scored (`text_changed`
+    is set where the text is refreshed under a kept score)."""
     was = str((old or {}).get("verdict") or "").strip()
+    if was in ("", RATING_IN_PROGRESS) or was.startswith(_FAILED_VERDICT_PREFIXES):
+        return False
+    if str(new.get("verdict") or "").startswith(_FAILED_VERDICT_PREFIXES):
+        return True
     return (
-        was not in ("", RATING_IN_PROGRESS)
-        and not was.startswith(_FAILED_VERDICT_PREFIXES)
-        and str(new.get("verdict") or "").startswith(_FAILED_VERDICT_PREFIXES)
+        is_insufficient(new)
+        and not is_insufficient(old)
+        and not old.get("text_changed")
     )
 
 
@@ -1856,13 +1862,14 @@ async def rate_all_jobs_for_user(
             try:
                 rating = await rate_job_for_user(job, fresh_user)
                 rating["rated_at"] = datetime.now(timezone.utc)
-                if not keeps_old_rating(old_rating, rating):
+                kept = keeps_old_rating(old_rating, rating)
+                if not kept:
                     log_rating_drift(job_id, old_rating, rating)
                     await db.jobs.update_one(
                         {"_id": ObjectId(job["_id"])},
                         {"$set": {f"ratings.{user_id}": rating}},
                     )
-                if not is_billable_rating(rating):
+                if kept or not is_billable_rating(rating):
                     hold.failed = True
                     await refund_rating(user_id, 1)
                     error_count += 1

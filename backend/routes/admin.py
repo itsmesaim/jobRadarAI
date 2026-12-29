@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -710,6 +711,73 @@ async def cleanup_user_jobs(payload: JobCleanupRequest, user=Depends(get_current
 # ── Inbox (user reports) and system log ──────────────────────────────────────
 class InboxUpdate(BaseModel):
     status: Literal["open", "done"]
+
+
+class InboxGrant(CreditTopup):
+    key: str = Field(min_length=8, max_length=64)  # one per opening of the form
+
+
+@router.post("/inbox/{message_id}/grant")
+async def admin_inbox_grant(
+    message_id: str, body: InboxGrant, user=Depends(get_current_user)
+):
+    """Credits for someone who asked, then the email telling them. The same key never adds
+    twice, and a failed email never reads as failed credits."""
+    _require_admin(user)
+    db = get_database()
+    msg = ObjectId.is_valid(message_id) and await db.support_messages.find_one(
+        {"_id": ObjectId(message_id)}
+    )
+    if not msg or not msg.get("user_id"):
+        raise HTTPException(status_code=404, detail="Message not found.")
+
+    grant = {"_id": f"{message_id}:{body.key}"}
+    try:
+        await db.credit_grants.insert_one({**grant, "added": False, "emailed": False})
+        done = {}
+    except DuplicateKeyError:
+        done = await db.credit_grants.find_one(grant)
+        if not done["added"]:
+            raise HTTPException(
+                status_code=409, detail="These credits are still being added."
+            )
+    if not done:
+        try:
+            await add_user_credits(msg["user_id"], body, user)
+        except BaseException:
+            # ponytail: a failure after the top-up itself (payment record, audit) would
+            # let a retry add again. One transaction if that ever happens.
+            await db.credit_grants.delete_one(grant)
+            raise
+        await db.credit_grants.update_one(grant, {"$set": {"added": True}})
+    if done.get("emailed"):
+        return {"email_sent": True}
+
+    valid = (
+        f" (valid for {body.months} month{'' if body.months == 1 else 's'})"
+        if body.months
+        else ""
+    )
+    text = f"Hi, I added {body.credits} AI credits to your account{valid}. Enjoy."
+    try:
+        sent = bool(msg.get("email")) and bool(
+            await _deliver(
+                [msg["email"]], f"Re: your {settings.app_name} message", text
+            )
+        )
+    except Exception as e:
+        print(f"[admin] grant email failed: {e}")
+        sent = False
+    if sent:
+        await db.credit_grants.update_one(grant, {"$set": {"emailed": True}})
+        await db.support_messages.update_one(
+            {"_id": msg["_id"]},
+            {
+                "$set": {"status": "done"},
+                "$push": {"replies": {"body": text, "at": datetime.now(timezone.utc)}},
+            },
+        )
+    return {"email_sent": sent}
 
 
 @router.get("/inbox")

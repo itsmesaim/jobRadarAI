@@ -27,6 +27,27 @@ import { authApi } from "./api";
 import { useEffect, useState } from "react";
 import { loginUrlFor } from "./utils/safeRedirect";
 
+/** The page, or a way to try again when the account request failed: without the account
+ * the pages wait for it forever. */
+function Account({ children }: { children: React.ReactNode }) {
+  const failed = useAuthStore((s) => s.loadFailed && !s.user);
+  if (!failed) return <>{children}</>;
+  return (
+    <div className="card" role="alert" style={{ margin: "var(--space-8) auto", maxWidth: 420 }}>
+      <div style={{ padding: "var(--space-6)", textAlign: "center" }}>
+        <p>Could not load your account.</p>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => useAuthStore.setState({ loadFailed: false })}
+        >
+          Try again
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Layout({ children }: { children: React.ReactNode }) {
   const [showWelcome, setShowWelcome] = useState(false);
   return (
@@ -34,7 +55,9 @@ function Layout({ children }: { children: React.ReactNode }) {
       <Navbar onHelpClick={() => setShowWelcome(true)} />
       <AnnouncementBar />
       <MfaNudge />
-      <main className="app-main">{children}</main>
+      <main className="app-main">
+        <Account>{children}</Account>
+      </main>
       <SetupTour />
       <WelcomeModal forceOpen={showWelcome} onClose={() => setShowWelcome(false)} />
     </div>
@@ -57,7 +80,7 @@ function Protected({ children, bare }: { children: React.ReactNode; bare?: boole
         }
       />
     );
-  return bare ? <>{children}</> : <Layout>{children}</Layout>;
+  return bare ? <Account>{children}</Account> : <Layout>{children}</Layout>;
 }
 
 /** Unknown address. Signed-in people keep the navigation bar; everyone gets a way home. */
@@ -95,16 +118,16 @@ function Home() {
 }
 
 export default function App() {
-  const { token, setUser, user } = useAuthStore();
+  const { token, setUser, user, loadFailed } = useAuthStore();
 
   useEffect(() => {
-    if (token && !user) {
+    if (token && !user && !loadFailed) {
       authApi
         .me()
         .then(setUser)
-        .catch(() => {});
+        .catch(() => useAuthStore.setState({ loadFailed: true }));
     }
-  }, [token, user, setUser]);
+  }, [token, user, loadFailed, setUser]);
 
   return (
     <QueryClientProvider client={queryClient}>

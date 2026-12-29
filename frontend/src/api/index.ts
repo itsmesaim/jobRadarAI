@@ -1,4 +1,4 @@
-import api, { buildUrl, authHeaders, type ApiError } from "./client";
+import api, { deadline, WORK_TIMEOUT, buildUrl, authHeaders, type ApiError } from "./client";
 import type {
   SearchRequestRow,
   SearchUsage,
@@ -82,7 +82,14 @@ async function downloadFile(
   url: string,
   filenameFallback: string,
 ): Promise<{ overflow: boolean; warnings: string[] }> {
-  const res = await fetch(buildUrl(url), { headers: authHeaders() });
+  const limit = deadline(WORK_TIMEOUT);
+  const res = await fetch(buildUrl(url), {
+    headers: authHeaders(),
+    signal: limit.signal,
+  }).catch((e) => {
+    throw limit.error(e);
+  });
+  limit.stop();
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -224,6 +231,10 @@ export const jobsApi = {
     const res = await api.post("/jobs/rate-all?scope=saved");
     return res.data;
   },
+  rerateQuote: async () => {
+    const res = await api.get("/jobs/rate-all/quote", { params: { scope: "saved" } });
+    return res.data as { jobs: number; credits: number | null };
+  },
 
   // Admin-only: re-rates EVERY job for the account regardless of status or
   // existing score, use after a rating-prompt fix. Backend rejects this
@@ -332,11 +343,17 @@ export const jobsApi = {
     if (note.trim()) qs.set("note", note.trim().slice(0, 400));
     if (confirmLowScore) qs.set("confirm_low_score", "true");
     const q = qs.toString();
+    // A pack takes minutes, so the limit is on silence: every chunk restarts it.
+    const limit = deadline(300_000);
     const res = await fetch(buildUrl(`/jobs/${id}/apply-pack${q ? `?${q}` : ""}`), {
       headers: authHeaders(),
+      signal: limit.signal,
+    }).catch((e) => {
+      throw limit.error(e);
     });
 
     if (!res.ok || !res.body) {
+      limit.stop();
       let detail = res.statusText;
       try {
         const data = await res.json();
@@ -387,8 +404,12 @@ export const jobsApi = {
     };
 
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch((e) => {
+        throw limit.error(e);
+      });
+      limit.push();
       if (done) {
+        limit.stop();
         consume(decoder.decode());
         if (buffer.trim()) consume("\n\n");
         break;
@@ -428,6 +449,9 @@ export const jobsApi = {
     const res = await api.delete(`/jobs/${id}`, { params: reason ? { reason } : undefined });
     return res.data;
   },
+  unhide: async (id: string) => {
+    await api.post(`/jobs/${id}/unhide`);
+  },
 
   previewCleanup: async (req: {
     filter_type: "old" | "by_status" | "unrated";
@@ -450,7 +474,7 @@ export const jobsApi = {
 
 export const crawlerApi = {
   search: async () => {
-    const res = await api.post("/crawler/search");
+    const res = await api.post("/crawler/search", undefined, { timeout: 300_000 }); // many boards
     return res.data;
   },
   status: async () => {
@@ -528,9 +552,14 @@ export const userApi = {
     };
   },
   getCvPreview: async (preset: string) => {
+    const limit = deadline(WORK_TIMEOUT);
     const res = await fetch(buildUrl(`/users/cv-preview?preset=${encodeURIComponent(preset)}`), {
       headers: authHeaders(),
+      signal: limit.signal,
+    }).catch((e) => {
+      throw limit.error(e);
     });
+    limit.stop();
     if (!res.ok) {
       const body = await res.json().catch(() => null);
       throw new Error(body?.detail || "Could not draw the preview. Try again.");
@@ -864,6 +893,14 @@ export const adminApi = {
   ) => {
     const res = await api.patch(`${basePath}/users/${userId}/access`, data);
     return res.data;
+  },
+  grantCredits: async (
+    basePath: string,
+    messageId: string,
+    data: { credits: number; months: number | null; paid_usd: number | null; key: string },
+  ) => {
+    const res = await api.post(`${basePath}/inbox/${messageId}/grant`, data);
+    return res.data as { email_sent: boolean };
   },
   addCredits: async (
     basePath: string,

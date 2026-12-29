@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Overlay } from "./Modal";
 
 export type HideReason = "too_senior" | "location" | "salary" | "other";
@@ -15,13 +16,33 @@ const REASONS: { value: HideReason; label: string }[] = [
  * standing rule the rater applies going forward, see services/calibration.py. */
 export function HideReasonModal({
   jobTitle,
+  permanent,
   onSubmit,
+  onCancel,
 }: {
   jobTitle: string;
+  /** A job added by hand is deleted, not hidden. */
+  permanent?: boolean;
   onSubmit: (reason: HideReason | null) => void;
+  onCancel: () => void;
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onCancel]);
   return (
-    <Overlay onClick={() => onSubmit(null)} zIndex={150} padding={16}>
+    <Overlay
+      role="dialog"
+      aria-modal="true"
+      aria-label="Why hide this one?"
+      onClick={(e) => {
+        e.stopPropagation(); // the card behind opens the job on click
+        onCancel();
+      }}
+      zIndex={150}
+      padding={16}
+    >
       <div
         onClick={(e) => e.stopPropagation()}
         className="card"
@@ -38,6 +59,7 @@ export function HideReasonModal({
           }}
         >
           Optional, for {jobTitle}. Helps us stop showing you similar jobs.
+          {permanent && " You added this job yourself, so it is deleted and cannot be undone."}
         </p>
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
           {REASONS.map((r) => (
@@ -52,7 +74,12 @@ export function HideReasonModal({
             </button>
           ))}
         </div>
-        <div style={{ marginTop: "var(--space-3)", textAlign: "right" }}>
+        <div
+          style={{ marginTop: "var(--space-3)", display: "flex", justifyContent: "space-between" }}
+        >
+          <button type="button" onClick={onCancel} className="btn btn-ghost btn-sm">
+            Cancel
+          </button>
           <button type="button" onClick={() => onSubmit(null)} className="btn btn-ghost btn-sm">
             Just hide it
           </button>

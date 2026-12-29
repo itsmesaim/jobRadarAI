@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PREFS } from "../utils/defaultPrefs";
 
 const h = vi.hoisted(() => ({ getPreferences: vi.fn(), updatePreferences: vi.fn() }));
 const extra = vi.hoisted(() => ({ job: {} as object }));
+const chat = vi.hoisted(() => ({ post: vi.fn() }));
 vi.mock("../api/index", () => {
   const api = (answers: Record<string, unknown>) =>
     new Proxy(answers, {
@@ -24,6 +25,7 @@ vi.mock("../api/index", () => {
     jobsApi: api({
       get: async () => ({ ...job, ...extra.job }),
       getChat: async () => ({ messages: [] }),
+      postChat: chat.post,
       list: async () => ({ jobs: [] }),
     }),
     userApi: api({
@@ -107,5 +109,35 @@ describe("job page with a pack that needs reading", () => {
     mount();
     expect((await screen.findAllByText(warning))[0]).toBeTruthy();
     extra.job = {};
+  });
+});
+
+describe("switching jobs while an answer is loading", () => {
+  it("keeps the answer with the job it was asked about", async () => {
+    let answer: (v: object) => void = () => {};
+    chat.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const qc = new QueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/jobs/j1"]}>
+          <Link to="/jobs/j2">other job</Link>
+          <Routes>
+            <Route path="/jobs/:jobId" element={<JobChatPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const box = await screen.findByPlaceholderText(/Ask a follow-up/);
+    fireEvent.change(box, { target: { value: "what about the salary" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(chat.post).toHaveBeenCalledWith("j1", "what about the salary"));
+    fireEvent.click(screen.getByText("other job"));
+    answer({ messages: [{ role: "assistant", content: "Answer about j1" }] });
+    await waitFor(
+      () => expect(qc.getQueryData(["job-chat", "j1"])).toMatchObject({ messages: [{}] }),
+      { timeout: 3000 },
+    );
+    expect(qc.getQueryData(["job-chat", "j2"])).toEqual({ messages: [] });
+    expect(screen.queryByText("Answer about j1")).toBeNull();
   });
 });

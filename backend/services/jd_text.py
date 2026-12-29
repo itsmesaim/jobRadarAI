@@ -7,6 +7,8 @@ import re
 from config import settings
 
 MIN_JD_LENGTH = 200
+# $unset this wherever a job's text is replaced: both were made from the old text.
+MADE_FROM_TEXT = {"jd_embedding": "", "jd_chunks": ""}
 # A preview is a few hundred characters that stop mid-sentence. Longer text that happens to
 # end in "..." is a writer's style.
 MAX_PREVIEW_LENGTH = 1500

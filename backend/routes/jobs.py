@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from bson import ObjectId
-from services.jd_text import is_incomplete_jd, is_short_preview
+from services.jd_text import MADE_FROM_TEXT, is_incomplete_jd, is_short_preview
 from services.ai_usage import refund_ai_usage, start_ledger
 from services import ai_events, review
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
@@ -810,6 +810,23 @@ def _rerate_queue_filter(user_id: str, scope: RerateScope) -> dict:
     return base  # scope == "all"
 
 
+@router.get("/rate-all/quote")
+async def rate_all_quote(
+    scope: RerateScope = "unrated", user=Depends(get_current_user)
+):
+    """How many jobs a scoring run would take and what it costs, to ask before starting."""
+    from routes.crawler import _score_rest_credits
+
+    queue = await rateable_jobs(
+        get_database(),
+        user,
+        _rerate_queue_filter(str(user["_id"]), scope),
+        projection={"posted_at": 1, "crawled_at": 1},
+        include_old=scope == "all",
+    )
+    return {"jobs": len(queue), "credits": await _score_rest_credits(user, len(queue))}
+
+
 @router.post("/rate-all")
 async def rate_all(
     background_tasks: BackgroundTasks,
@@ -962,7 +979,11 @@ async def paste_description(
                 "jd_pasted": True,
                 **({"closes_at": closes} if closes else {}),
             },
-            "$unset": {f"ratings.{user_id}": "", f"apply_pack_cache.{user_id}": ""},
+            "$unset": {
+                f"ratings.{user_id}": "",
+                f"apply_pack_cache.{user_id}": "",
+                **MADE_FROM_TEXT,
+            },
         },
     )
     if not res.matched_count:
@@ -1169,12 +1190,13 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
                 raise HTTPException(
                     status_code=500, detail="Re-rating failed. Try again."
                 )
-            hold.failed = not is_billable_rating(rating)
+            old_rating = (job_doc.get("ratings") or {}).get(user_id)
+            kept = keeps_old_rating(old_rating, rating)
+            hold.failed = kept or not is_billable_rating(rating)
     finally:
         await release_task(user_id, task)
 
-    old_rating = (job_doc.get("ratings") or {}).get(user_id)
-    if keeps_old_rating(old_rating, rating):
+    if kept:
         await refund_rating(user_id, 1)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -1269,6 +1291,29 @@ async def submit_rating_feedback(
 
 
 # ── BRIEF, must be before /{job_id} ─────────────────────
+async def _store_fetched_text(db, job: dict, user_id: str, text: str) -> bool:
+    """Replace a thin job's text with the listing's. A score is kept and marked as made
+    from the old text; "not enough info" or a failed attempt is not a score and goes, so
+    the job can be scored. True when a score was kept."""
+    rating = (job.get("ratings") or {}).get(user_id) or {}
+    kept = not is_insufficient(rating) and is_billable_rating(rating)
+    change = {"$set": {"full_text": text, "snippet": text[:400]}}
+    change["$unset"] = dict(MADE_FROM_TEXT)
+    if kept:
+        change["$set"][f"ratings.{user_id}.text_changed"] = True
+    else:
+        change["$unset"][f"ratings.{user_id}"] = ""
+    await db.jobs.update_one({"_id": job["_id"]}, change)
+    return kept
+
+
+def _refreshed_message(kept: bool, then: str) -> str:
+    start = "Job description was refreshed from the listing."
+    if kept:
+        return f"{start} Your old score is kept; score it again to update it. You can now {then}."
+    return f"{start} Run Rate now again, then {then}."
+
+
 @router.get("/{job_id}/brief")
 async def get_job_brief(job_id: str, user=Depends(get_current_user)):
     db = get_database()
@@ -1293,20 +1338,10 @@ async def get_job_brief(job_id: str, user=Depends(get_current_user)):
     if is_incomplete_jd(job.get("full_text", "")):
         enriched = await enrich_jd_from_url(job.get("url", ""))
         if enriched:
-            await db.jobs.update_one(
-                {"_id": ObjectId(job_id)},
-                {
-                    "$set": {
-                        "full_text": enriched,
-                        "snippet": enriched[:400],
-                    },
-                    "$unset": {f"ratings.{user_id}": ""},
-                },
-            )
-            job = await db.jobs.find_one({"_id": ObjectId(job_id)})
+            kept = await _store_fetched_text(db, job, user_id, enriched)
             raise HTTPException(
                 status_code=409,
-                detail="Job description was refreshed from the listing URL. Run Rate now again, then copy the brief.",
+                detail=_refreshed_message(kept, "copy the brief"),
             )
 
     brief = await generate_job_brief(job, user, rating)
@@ -1356,16 +1391,10 @@ async def get_job_apply_pack(
     if is_incomplete_jd(job.get("full_text", "")):
         enriched = await enrich_jd_from_url(job.get("url", ""))
         if enriched:
-            await db.jobs.update_one(
-                {"_id": ObjectId(job_id)},
-                {
-                    "$set": {"full_text": enriched, "snippet": enriched[:400]},
-                    "$unset": {f"ratings.{user_id}": ""},
-                },
-            )
+            kept = await _store_fetched_text(db, job, user_id, enriched)
             raise HTTPException(
                 status_code=409,
-                detail="Job description was refreshed. Run Rate now again, then request the apply pack.",
+                detail=_refreshed_message(kept, "request the apply pack"),
             )
         raise HTTPException(
             status_code=400,
@@ -2034,6 +2063,30 @@ async def execute_user_cleanup(req: UserCleanupRequest, user=Depends(get_current
     query = _build_user_cleanup_query(user_id, req)
     result = await db.jobs.delete_many(query)
     return {"deleted": result.deleted_count, "filter_type": req.filter_type}
+
+
+@router.post("/{job_id}/unhide")
+async def unhide_job(
+    job_id: str, background_tasks: BackgroundTasks, user=Depends(get_current_user)
+):
+    """Undo "Not for me". A job added by hand was deleted, so it cannot come back."""
+    db = get_database()
+    user_id = str(user["_id"])
+    job = ObjectId.is_valid(job_id) and await db.jobs.find_one(
+        {"_id": ObjectId(job_id), "crawled_by": user_id}
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    unset = {f"hidden_{user_id}": ""}
+    comment = (job.get("rating_feedback") or {}).get(user_id, {}).get("comment")
+    hide_reason = comment in _HIDE_REASON_COMMENTS.values()
+    if hide_reason:  # an earlier comment it replaced is already gone
+        for field in ("comment", "stance", "created_at"):
+            unset[f"rating_feedback.{user_id}.{field}"] = ""
+    await db.jobs.update_one({"_id": job["_id"]}, {"$unset": unset})
+    if hide_reason:
+        background_tasks.add_task(regenerate_calibration_notes, user_id)
+    return {"message": "Job restored."}
 
 
 @router.delete("/{job_id}")

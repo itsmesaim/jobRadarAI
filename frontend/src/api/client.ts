@@ -5,6 +5,7 @@ type RequestConfig = {
   data?: unknown;
   headers?: Record<string, string>;
   responseType?: "json" | "blob" | "text";
+  timeout?: number;
 };
 
 type ApiResponse<T = any> = { data: T };
@@ -16,6 +17,33 @@ export type ApiError = Error & {
 /** Pull the backend's `detail` message out of a caught API error, if any. */
 export function getErrorDetail(err: unknown): string | undefined {
   return (err as ApiError | undefined)?.response?.data?.detail;
+}
+
+const TOO_SLOW = "This is taking too long. Try again.";
+export const READ_TIMEOUT = 30_000;
+/** Writes, uploads, AI calls and PDFs: longer than any of them should take. */
+export const WORK_TIMEOUT = 180_000;
+
+/** A time limit for one request. `push` restarts the clock (a stream that is still
+ * talking), `error` turns the abort into a message for the user. */
+export function deadline(ms: number) {
+  const controller = new AbortController();
+  const start = () => setTimeout(() => controller.abort(), ms);
+  let timer = start();
+  return {
+    signal: controller.signal,
+    push() {
+      clearTimeout(timer);
+      timer = start();
+    },
+    stop: () => clearTimeout(timer),
+    error(cause: unknown) {
+      if (!controller.signal.aborted) return cause;
+      const err = new Error(TOO_SLOW) as ApiError;
+      err.response = { status: 408, data: { detail: TOO_SLOW } };
+      return err;
+    },
+  };
 }
 
 const baseURL = import.meta.env.VITE_API_URL;
@@ -47,38 +75,48 @@ async function request<T = any>(
     headers["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(buildUrl(path, config.params), {
-    method,
-    headers,
-    body:
-      config.data == null || method === "GET"
-        ? undefined
-        : config.data instanceof FormData
-          ? config.data
-          : JSON.stringify(config.data),
-  });
-
-  // A 401 from login/register means wrong credentials, not an expired session:
-  // let the caller show the error instead of reloading the page (which drops the toast).
-  const isCredentialCheck =
-    path === "/auth/login" || path === "/auth/register" || path === "/auth/mfa/verify";
-  if (res.status === 401 && !isCredentialCheck) {
-    localStorage.removeItem("token");
-    window.location.href = loginUrlFor(window.location);
-  }
-
+  const slow = method === "GET" && config.responseType !== "blob" ? READ_TIMEOUT : WORK_TIMEOUT;
+  const limit = deadline(config.timeout ?? slow);
+  let res: Response;
   let data: T | undefined;
-  if (config.responseType === "blob") {
-    data = (await res.blob()) as T;
-  } else {
-    const text = await res.text();
-    if (text) {
-      try {
-        data = JSON.parse(text) as T;
-      } catch {
-        data = text as T;
+  try {
+    res = await fetch(buildUrl(path, config.params), {
+      method,
+      headers,
+      body:
+        config.data == null || method === "GET"
+          ? undefined
+          : config.data instanceof FormData
+            ? config.data
+            : JSON.stringify(config.data),
+      signal: limit.signal,
+    });
+
+    // A 401 from login/register means wrong credentials, not an expired session:
+    // let the caller show the error instead of reloading the page (which drops the toast).
+    const isCredentialCheck =
+      path === "/auth/login" || path === "/auth/register" || path === "/auth/mfa/verify";
+    if (res.status === 401 && !isCredentialCheck) {
+      localStorage.removeItem("token");
+      window.location.href = loginUrlFor(window.location);
+    }
+
+    if (config.responseType === "blob") {
+      data = (await res.blob()) as T;
+    } else {
+      const text = await res.text();
+      if (text) {
+        try {
+          data = JSON.parse(text) as T;
+        } catch {
+          data = text as T;
+        }
       }
     }
+  } catch (e) {
+    throw limit.error(e);
+  } finally {
+    limit.stop();
   }
 
   if (!res.ok) {

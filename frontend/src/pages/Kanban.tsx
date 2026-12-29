@@ -19,6 +19,7 @@ import {
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { jobsApi } from "../api/index";
+import { askConfirm } from "../components/askConfirm";
 import { ScoreBadge } from "../components/ScoreBadge";
 import { RejectReasonModal } from "../components/RejectReasonModal";
 import { useAuthStore } from "../hooks/useStores";
@@ -539,7 +540,13 @@ export function KanbanPage() {
   const { user } = useAuthStore();
   const userId = user?.id ?? user?._id ?? "anonymous";
 
-  const { data, isLoading } = useQuery({
+  // isPending: before the account is here the query has not asked, which is not "no jobs".
+  const {
+    data,
+    isPending: isLoading,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: ["kanban", userId],
     queryFn: () => jobsApi.list({ kanban: true }),
     enabled: !!user,
@@ -561,6 +568,20 @@ export function KanbanPage() {
   const handleRerateSaved = async () => {
     setRerating(true);
     try {
+      const quote = await jobsApi.rerateQuote();
+      if (!quote.jobs) {
+        toast("No jobs to score again.");
+        return;
+      }
+      const jobsText = `${quote.jobs} job${quote.jobs === 1 ? "" : "s"}`;
+      const price =
+        quote.credits == null ? "This uses your credits." : `About ${quote.credits} credits.`;
+      const ok = await askConfirm({
+        title: `Score ${jobsText} again?`,
+        body: `${price} Each old score stays until its new one arrives.`,
+        yes: "Score them",
+      });
+      if (!ok) return;
       const res = await jobsApi.rateAllSaved();
       toast.success(res.message || `Re-rating ${res.queued} jobs`);
     } catch (err: any) {
@@ -613,9 +634,11 @@ export function KanbanPage() {
             Applications
           </h1>
           <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>
-            {isLoading
-              ? "Loading your board..."
-              : `${boardJobs.length} job${boardJobs.length === 1 ? "" : "s"}. Drag a card to change its stage, or click it to open.`}
+            {isError && !data
+              ? ""
+              : isLoading
+                ? "Loading your board..."
+                : `${boardJobs.length} job${boardJobs.length === 1 ? "" : "s"}. Drag a card to change its stage, or click it to open.`}
           </p>
         </div>
         {!isLoading && jobs.length > 0 && (
@@ -666,7 +689,18 @@ export function KanbanPage() {
         </section>
       )}
 
-      {isLoading ? (
+      {isError && !data ? (
+        <div
+          className="card"
+          role="alert"
+          style={{ padding: "var(--space-8)", textAlign: "center" }}
+        >
+          <p>Could not load your board. Your jobs are safe.</p>
+          <button type="button" className="btn btn-primary" onClick={() => void refetch()}>
+            Try again
+          </button>
+        </div>
+      ) : isLoading ? (
         <div
           style={{
             fontSize: "var(--text-sm)",

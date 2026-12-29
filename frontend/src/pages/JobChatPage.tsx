@@ -456,7 +456,14 @@ function MasterCvProposalCard({ proposal }: { proposal: MasterCvProposal }) {
   );
 }
 
+/** A new page for every job: what is still loading for one job (a chat answer, a pack, a
+ * score) can then never land on the next one. */
 export function JobChatPage() {
+  const { jobId = "" } = useParams();
+  return <JobChat key={jobId} />;
+}
+
+function JobChat() {
   const { jobId = "" } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();

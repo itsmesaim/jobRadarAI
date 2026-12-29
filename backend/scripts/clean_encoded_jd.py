@@ -16,6 +16,7 @@ import sys
 
 import database
 from config import settings
+from services.jd_text import MADE_FROM_TEXT
 from services.jooble_crawler import _clean_html
 
 ENCODED = r"&(lt|gt|amp|quot|nbsp|#\d+|#x[0-9a-fA-F]+);"
@@ -56,7 +57,9 @@ async def main(apply: bool) -> None:
                 f"{update.get('full_text', old)[:120]!r}"
             )
         if apply:
-            await db.jobs.update_one({"_id": job["_id"]}, {"$set": update})
+            await db.jobs.update_one(
+                {"_id": job["_id"]}, {"$set": update, "$unset": MADE_FROM_TEXT}
+            )
 
     print(f"{'updated' if apply else 'would update'} {changed} jobs")
     await database.close_mongo_connection()

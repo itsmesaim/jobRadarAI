@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { getInitialTheme, persistTheme, type ThemeMode } from "../utils/theme";
 
 interface AuthState {
+  loadFailed: boolean;
   token: string | null;
   user: any | null;
   setToken: (token: string) => void;
@@ -12,14 +13,15 @@ interface AuthState {
 export const useAuthStore = create<AuthState>((set) => ({
   token: localStorage.getItem("token"),
   user: null,
+  loadFailed: false, // the account could not be fetched; "Try again" clears it
   setToken: (token) => {
     localStorage.setItem("token", token);
-    set({ token });
+    set({ token, loadFailed: false });
   },
   setUser: (user) => set({ user }),
   logout: () => {
     localStorage.removeItem("token");
-    set({ token: null, user: null });
+    set({ token: null, user: null, loadFailed: false });
   },
 }));
 
