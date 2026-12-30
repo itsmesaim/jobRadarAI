@@ -8,6 +8,8 @@ import re
 from collections import defaultdict
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+from services.places import in_english
+
 _TRACKING_PARAMS = frozenset(
     {
         "utm_source",
@@ -84,7 +86,7 @@ def _company_key(company: str) -> str:
 
 def _location_key(location: str) -> str:
     # "Berlin, Germany" (Jooble) vs "Berlin" (Indeed): compare the city only.
-    return _normalize_text((location or "").split(",")[0])
+    return _normalize_text(in_english(location or "").split(",")[0])
 
 
 def _hash_parts(*parts: str) -> str:

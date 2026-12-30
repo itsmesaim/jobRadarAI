@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from services.places import in_english
+
 REMOTE = "Remote"
 
 COUNTRIES: tuple[str, ...] = (
@@ -76,7 +78,9 @@ def canonical_country(text: str) -> str | None:
     key = " ".join((text or "").split()).lower()
     if key == REMOTE.lower():
         return REMOTE
-    return _BY_LOWER.get(key) or ALIASES.get(key)
+    return (
+        _BY_LOWER.get(key) or ALIASES.get(key) or _BY_LOWER.get(in_english(key).lower())
+    )
 
 
 def suggest_country(text: str) -> str | None:

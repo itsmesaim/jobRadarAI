@@ -11,6 +11,7 @@ import re
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from services.countries import ALIASES, COUNTRIES, canonical_country
+from services.places import in_english
 from services.work_rights import _ALIAS, _COUNTRY_WORDS, _canon
 from services.work_rights import has_word as _has
 
@@ -69,7 +70,7 @@ def _names(country: str) -> list[str]:
 
 def split_location(location: str) -> tuple[str, str]:
     """ "Dublin Ireland" -> ("Ireland", "Dublin"). Unknown places stay whole."""
-    text = location.strip()
+    text = in_english(location.replace("\u060c", ",")).strip()
     if text.lower() == "remote":
         return "Remote", ""
     for country, words in _COUNTRY_WORDS.items():
@@ -390,6 +391,7 @@ def _phrases() -> list[tuple[str, frozenset[str]]]:
 def _named_countries(where: str) -> set[str]:
     """The countries a location names, through a country, region or US state. A city only
     counts when none of those is written ("Dublin, Ohio" is not Ireland)."""
+    where = in_english(where)
     text = f" {_words(where)} "
     found: set[str] = set()
     for phrase, countries in _PHRASES:

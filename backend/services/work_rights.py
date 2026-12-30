@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 
+from services.places import in_english
+
 ANSWERS = ("yes", "no", "complicated")
 LABELS = {"yes": "Yes", "no": "No", "complicated": "It's complicated"}
 
@@ -121,7 +123,10 @@ _ALIAS = {
 
 
 def has_word(text: str, word: str) -> bool:
-    """Whole word, and "Northern Ireland" is not "Ireland"."""
+    """Whole word, in any listed language, and "Northern Ireland" is not "Ireland"."""
+    text = in_english(text)
+    if (english := in_english(word)) != word:
+        word = english.split(",")[0]
     skip = r"(?<!northern )" if word == "ireland" else ""
     return bool(re.search(rf"{skip}\b{re.escape(word)}\b", text, re.I))
 

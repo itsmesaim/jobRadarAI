@@ -70,7 +70,9 @@ from services.cv_latex_boilerplate import (
     suggested_pdf_filename,
 )
 from services.pdf_compile import PdfBusyError, PdfCompileError, compile_once, pdf_key
+from services.countries import canonical_country
 from services.jd_extract import extract_fields, llm_title_company
+from services.places import search_pattern
 from services.limits import (
     check_ai_token_quota,
     check_and_increment_apply_pack,
@@ -387,12 +389,13 @@ def _build_list_query(
 
     if searching:
         pattern = re.escape(q.strip())
+        place = search_pattern(q, canonical_country(q))
         and_clauses.append(
             {
                 "$or": [
                     {"title": {"$regex": pattern, "$options": "i"}},
                     {"company": {"$regex": pattern, "$options": "i"}},
-                    {"location": {"$regex": pattern, "$options": "i"}},
+                    {"location": {"$regex": place, "$options": "i"}},
                     {"full_text": {"$regex": pattern, "$options": "i"}},
                 ]
             }
