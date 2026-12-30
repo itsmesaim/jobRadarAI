@@ -47,7 +47,7 @@ across multiple jobs. Ignore one-off comments that don't repeat.
 Output 3-8 short, concrete, imperative rules (one per line, no numbering, no
 preamble). Each rule must be actionable by a rater reading a JD, e.g.:
   "Don't penalize freelance/contract experience as if it were a gap."
-  "Weight production LLM/agentic system experience heavily even without the exact framework named in the JD."
+  "Weight delivered projects heavily even without the exact tool named in the JD."
   "Ignore 'nice to have' cloud certifications entirely."
 
 Take rules only from what follows "user said" and from the stars. Job titles come from job

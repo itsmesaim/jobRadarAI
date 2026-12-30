@@ -1,4 +1,4 @@
-"""#34 and #33: bought credits are only spent when the user pays for a call, and expired
+"""Bought credits are only spent when the user pays for a call, and expired
 ones stay expired. Read back the way the user's own screens read them."""
 
 from datetime import datetime, timedelta, timezone

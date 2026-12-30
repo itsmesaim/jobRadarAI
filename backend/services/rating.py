@@ -27,7 +27,7 @@ from pymongo import ReturnDocument
 from database import get_database
 from services.jd_text import JD_PROMPT_CHARS, is_cut_off, no_short_previews
 from services.markets import market_for_job, salary_text
-from services.job_filters import not_level_hidden
+from services.job_filters import above_level, not_level_hidden
 from services.job_age import age_bucket, age_prefs, engaged_clause
 from config import settings
 from services.ai_usage import (
@@ -45,6 +45,7 @@ from services import ai_events, work_rights
 from services.ai_models import ModelBusyError, ModelUnavailableError, env_llm, pick_llm
 from services.cv_latex_boilerplate import format_boilerplate_section
 from services.cv_parser import flatten_skills
+from services.keyword_coverage import _METHODS, _NOT_KEYWORDS, term_in_text
 from services.calibration import active_rules
 from services.prompt_safety import fence, preferences
 from services.limits import (
@@ -68,14 +69,15 @@ class JobRating(BaseModel):
     )
     gaps: list[str] = Field(
         description="Specific JD requirements the candidate is missing or weak on. "
-        "Each entry MUST start with '[Essential]' or '[Preferred]' per the JD's own "
-        "section heading (see STEP 2.5). One entry per distinct underlying "
+        "Each entry MUST start with '[Essential]', '[Preferred]' or '[Check]' and end with "
+        "' || ' and the JD's own words that ask for it (see STEP 2.5). One entry per "
+        "distinct underlying "
         "requirement, do not list the same missing skill more than once."
     )
     structural_mismatch: bool = Field(
         default=False,
         description="True if there's a categorical disqualifier (role-type, "
-        "core-domain mismatch, or work mode; never work authorization) that cannot "
+        "core-domain mismatch, or a ruled-out place; never work authorization) that cannot "
         "be fixed by a better application, not a skill gap.",
     )
     verdict: str = Field(
@@ -191,6 +193,155 @@ _NEGATIVE_STRENGTH = re.compile(
 
 
 _PREFERRED_GAP = re.compile(r"\W*\[(?:preferred|nice|bonus|desirable)", re.I)
+
+
+# Wording that makes a line of the post no must-have, in the words around the skill...
+_SOFT_ASK = re.compile(
+    r"\b(?:(?:willing(?:ness)?|eager|keen|happy|able) to learn|curiosity|interest in|ideally|"
+    r"nice[- ]to[- ]have|bonus|preferred|desirable|optional|typical(?:ly)?|"
+    r"(?:a|an) (?:\w+ )?(?:plus|advantage)|not (?:required|expected|essential|necessary)|"
+    # where and when, in case the model calls it a skill
+    r"on[- ]?site|office[- ]based|days (?:a|per) week|relocat\w*|weekends?|saturdays?|sundays?)\b",
+    re.I,
+)
+# ...or for a whole line: "Bonus: A, B" and "A and B would be a plus".
+_SOFT_LINE = re.compile(
+    r"^\W*(?:bonus|preferred|nice[- ]to[- ]have|ideally|desirable|optional)\b|"
+    r"\b(?:would be|is|are) (?:an? )?(?:\w+ )?(?:plus|bonus|advantage|preferred|desirable|"
+    r"nice[- ]to[- ]have)\W*$",
+    re.I,
+)
+# In almost every post, so they do not link a gap to the line it quotes.
+_ROLE_WORDS = {
+    "engineer", "engineers", "engineering", "software", "developer", "developers",
+    "development", "team", "teams", "work", "working", "role", "background", "context",
+}  # fmt: skip
+_QUOTE_WORD = re.compile(r"[a-z0-9]+[+#]*")
+
+
+_YOUR_PLACE = re.compile(r"^\[?(?:to )?check\b\]?:?\s*", re.I)
+_CAPITAL = re.compile(r"[A-Za-z][\w+#]*(?:\.\w+)*[+#]*")
+
+
+def _asked_in(text: str, quote: str, post: str) -> tuple[str, str] | None:
+    """(the line of the post, the part of it about this gap) when the post really asks for
+    it, else None. The model's "[Essential]" alone is not enough: the same post got the tag
+    in one run and not in the next. The words it quotes must be in one line of the post, be
+    about the gap, and not be called optional there.
+    A "Nice to have" heading on a line above is left to the model's tag."""
+    wanted = _QUOTE_WORD.findall(quote.lower())
+    if not wanted:
+        return None
+    joined = f" {' '.join(wanted)} "
+    about = set(_TOKEN_RE.findall(text.lower())) - _GENERIC_TOKENS
+    lines = re.split(r"\n+|(?<=[.!?])\s+", post)
+    if joined in f" {' '.join(_QUOTE_WORD.findall(post.lower()))} ":
+        lines.append(quote)  # a sentence the post breaks over two lines
+    for line in lines:
+        words = _QUOTE_WORD.findall(line.lower())
+        near = len(wanted) >= 4 and sum(w in words for w in wanted) >= 0.8 * len(wanted)
+        if joined not in f" {' '.join(words)} " and not near:
+            continue
+        numbers = {w for w in words if w[0].isdigit()}  # "5+" of "5+ years"
+        same = {t[:5] for t in about - _ROLE_WORDS} & {w[:5] for w in words}
+        if not same and not numbers & set(_QUOTE_WORD.findall(text.lower())):
+            return None  # a real line, but about something else
+        if _SOFT_LINE.search(line.strip()):
+            return None
+        # The part of the line about this gap: "know CSS, and be willing to learn PHP".
+        parts = [
+            c
+            for c in re.split(r"[,;:]", line)
+            if set(_QUOTE_WORD.findall(c.lower())) & set(wanted)
+        ]
+        part = max(parts, key=lambda c: len(about & set(_TOKEN_RE.findall(c.lower()))))
+        return None if _SOFT_ASK.search(part) else (line, part)
+    return None
+
+
+def _names_in(line: str) -> set[str]:
+    """Named things in a line: Kubernetes, C#, AWS. A plain word that only has a capital
+    because it opens the line, or follows a colon, is not one."""
+    names = set()
+    for m in _CAPITAL.finditer(line):
+        word, before = m[0], line[: m.start()].rstrip(" -*\u2022\"'(")
+        shaped = bool(re.search(r"[\d+#.]|.[A-Z]", word))
+        opens = not before or before[-1] in ":.!?|"
+        if word[0].isupper() and len(word) > 1 and (shaped or not opens):
+            names.add(word)
+    return names
+
+
+def _missing_name(text: str, line: str, part: str, job: dict, cv: str) -> bool:
+    """Does the line ask for a named tool, language or certificate that the CV never names?
+    Only this caps the score. "Has not worked on customer sites" is a judgement, and those
+    came out differently from run to run on the same job."""
+    if (job.get("title") or "\0").lower() in line.lower():
+        return False  # the heading, not a requirement
+    own = f"{job.get('company') or ''} {job.get('location') or ''}".lower()
+    named = {
+        n
+        for n in _names_in(line)
+        if re.search(rf"(?<![\w]){re.escape(n)}(?![\w+#])", text)
+        and re.search(rf"(?<!\w){re.escape(n)}", part)
+        and n.lower() not in own
+        and n.lower() not in _METHODS  # shown by the work, not by its name
+        and n.lower() not in _NOT_KEYWORDS
+    }
+    return bool(named) and not any(term_in_text(n, cv) for n in named)
+
+
+def _gap_lines(
+    gaps: list[str], post: str, job: dict, cv: str
+) -> tuple[list[str], set[str], set[str]]:
+    """(lines to show, those that cap the score, those that cap it only together)."""
+    lines, missing, unquoted = [], set(), set()
+    for raw in gaps:
+        text, mark, quote = raw.partition("||")
+        text, quote = text.strip(), quote.strip(" \"'")
+        if _YOUR_PLACE.match(text):
+            lines.append(f"To check: {_YOUR_PLACE.sub('', text)}")
+            continue
+        if _PREFERRED_GAP.match(text):
+            lines.append(text)
+            continue
+        if not mark:
+            lines.append(text)
+            sentences = re.split(r"\n+|(?<=[.!?])\s+", post)
+            if any(_missing_name(text, x, x, job, cv) for x in sentences):
+                unquoted.add(_EMPTY_GAP_TAG_RE.sub("", text))
+            continue
+        bare = _GAP_TAG_RE.sub("", text)
+        asked = _asked_in(bare, quote, post)
+        line = f"[{'Essential' if asked else 'Preferred'}] {bare}"
+        lines.append(line)
+        if asked and _missing_name(bare, *asked, job, cv):
+            missing.add(line)
+    return lines, missing, unquoted
+
+
+def _limit_score(
+    rating_dict: dict, missing: set[str], unquoted: set[str], job: dict, user: dict
+) -> None:
+    """The limits the prompt states, kept in code. Only ever lowers a score."""
+    score = min(max(rating_dict["score"], 1), 10)
+    if rating_dict.get("structural_mismatch"):
+        score = min(score, 3)
+    gaps = rating_dict["gaps"]
+    # A line without the post's words proves little alone; two of them are a pattern.
+    if missing & set(gaps) or len(unquoted & set(gaps)) >= 2:
+        score = min(score, MISSING_MUST_HAVE_MAX)
+    reason = above_level(
+        user, job.get("title") or "", job.get("full_text") or job.get("snippet") or ""
+    )
+    if reason and score > MISSING_MUST_HAVE_MAX:
+        score = MISSING_MUST_HAVE_MAX
+        gaps.append(f"[Essential] {reason}")
+    rating_dict["score"] = score
+
+
+# Below the apply-pack gate (6), so the low-fit warning shows.
+MISSING_MUST_HAVE_MAX = 5
 
 
 def _clean_rating_lists(
@@ -335,7 +486,7 @@ def hard_disqualify(
 # ── System prompts ────────────────────────────────────────────────────────────
 
 RATING_SYSTEM_PROMPT = """
-You are a senior technical recruiter rating how well a candidate matches a job.
+You are a senior recruiter rating how well a candidate matches a job.
 
 Be honest. Do not inflate scores. If the JD text names no tech stack,
 requirements or responsibilities, or appears to be a search results page rather
@@ -374,9 +525,11 @@ you penalise skill gaps, they are deal-breakers, not "areas to improve."
    visa, sponsorship or right-to-work from nationality or permit type, and do not
    set auto_reject or cap the score for it.
 
-4. WORK MODE MISMATCH
-   If the JD is strictly onsite and the candidate's acceptable work modes
-   exclude onsite, flag it clearly in the verdict.
+4. PLACE THE CANDIDATE RULED OUT
+   Flag ONLY if the job is tied to a place that the candidate's own words rule out.
+   Work mode is not a structural mismatch: if the JD is strictly onsite and the
+   candidate's acceptable work modes are given and exclude onsite, say so in the
+   verdict and leave the score alone. "not specified" means they never said: ignore it.
 
 5. PROFESSIONAL-EXPERIENCE-YEARS MISMATCH
    Freelance, contract, self-employment, internships, and shipped academic or
@@ -456,10 +609,15 @@ Before writing the `gaps` list, apply all four rules below:
      - Heading contains "Preferred", "Desirable", "Nice-to-have", "Bonus"
        → prefix "[Preferred]"
    With no heading, go by the wording: "you need", "must" and "required" are
-   "[Essential]"; "bonus", "ideally" and "nice to have" are "[Preferred]". Every
-   gap carries one of the two tags.
+   "[Essential]"; "bonus", "ideally", "nice to have" and "willing to learn" are
+   "[Preferred]". Location, office days, travel, shifts and working hours are never
+   a missing skill: prefix them "[Check]". Every gap carries one of the three tags.
+   End the string with " || " and the JD's own words that ask for it, copied, at
+   most 15 words. If you cannot quote it, the JD does not ask for it: it is not a
+   gap. The employer's industry is not a requirement unless the JD asks for it.
    Example: "[Essential] UI/API test automation framework experience
-   (Selenium/Playwright/Cypress/TestCafe/Karate/RestAssured) not evidenced".
+   (Selenium/Playwright/Cypress/TestCafe/Karate/RestAssured) not evidenced ||
+   experience with Selenium, Playwright or similar".
 
 4. CROSS-CHECK AGAINST STRENGTHS, before a skill/technology goes into
    `gaps`, check whether it is already present in `matched_strengths` (or is
@@ -480,12 +638,10 @@ STEP 3, EXPLICIT TOOL-NAME MATCHING
 
 When the JD explicitly names a specific tool and the candidate uses it daily
 or has demonstrable experience with it, this is a STRONG POSITIVE SIGNAL.
-Do not group tool-name hits into vague categories like "AI experience".
+Do not group tool-name hits into vague categories like "software experience".
 
-Examples of named tools that should earn explicit credit when matched:
-  LangChain, LangGraph, LangSmith, Anthropic API, Claude Code, Cursor,
-  FastAPI, Next.js, Spring Boot, Socket.IO, LiveKit, Pinecone, Weaviate,
-  Docker, Kubernetes, Terraform, Airflow, dbt, Snowflake, etc.
+A named tool is any product, language, framework, system or standard the JD
+names, in any field of work: Docker, Salesforce, AutoCAD, SAP, Figma.
 
 Each named-tool hit that is confirmed in the candidate profile should:
   - Be listed individually in matched_strengths (not grouped)
@@ -493,20 +649,16 @@ Each named-tool hit that is confirmed in the candidate profile should:
   - Contribute +0.1 to +0.2 if preferred/contextual
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-STEP 3.5, CREDIT FOR BUILDING PRODUCTION AGENTIC / LLM SYSTEMS
+STEP 3.5, CREDIT FOR REAL WORK, AND LIMITS THE CV STATES
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-If the candidate has **built, deployed, and operated** a real production system that demonstrates agentic/LLM engineering patterns (orchestration, structured LLM outputs, parallel/background LLM work, multi-provider abstraction, evaluation/observability, crawling + LLM processing, developer tooling around AI, etc.), give this **heavy positive weight**.
+Work the candidate really delivered that matches THIS job's main duty is stronger
+evidence than a tool name in a list, even if they used a comparable tool. Work that
+does not match this job's main duty earns no extra credit, however impressive.
 
-This is often stronger evidence than "I used LangGraph in one internal script".
-
-Examples of strong signals:
-- Shipped a live platform where LLMs rate/analyze/process data at scale for users
-- Built async/parallel LLM pipelines in production
-- Created provider-agnostic LLM layers, tracing (LangSmith), prompt engineering in real apps
-- End-to-end ownership: crawl → LLM rating → user-facing pipeline + deployment
-
-Even if they didn't use the exact framework name the JD lists (e.g. they used LangChain equivalents instead of "OpenAI Agents SDK"), treat demonstrated production agentic patterns as direct relevant experience.
+A skill the CV limits, such as "(familiar)", "coursework", "tutorial" or "currently
+learning", counts only at that level. Keep the limit when you list it, and never
+treat it as strong experience.
 
 List the concrete system name from MASTER CV (its real project/product name, never invented) in matched_strengths when it applies.
 
@@ -541,7 +693,7 @@ Caps:
     is built on. Do not apply the standard per-item Essential deduction for
     this case. Instead cap the score at ≤ 4, regardless of how strong the
     rest of the stack match is.
-  - Missing core required skills but otherwise good fit: 5-6
+  - Missing core required skills but otherwise good fit: about 5
   - Strong match with minor preferred gaps: 7-8
   - Excellent match across required + named tools: 9-10
 
@@ -555,7 +707,7 @@ These are practical instructions the candidate can directly use when customizing
 - What exact project / bullet / phrase to lead with or reword.
 - Which concrete achievement or technology name to emphasize because it maps to language in the JD.
 - How to address one of the gaps without lying.
-- A strong hook sentence or angle that aligns their story with the JD's "Agentic AI", "production platforms", "developer tooling", etc.
+- A strong hook sentence or angle that aligns their story with the JD's own wording.
 
 Examples of good tips (shape only, swap in THIS candidate's real project names and tools):
 - "Lead the cover note and first bullet with the named production system from MASTER CV that best matches this JD, using the JD's own wording."
@@ -591,12 +743,13 @@ to be roasted. Do not soften it into generic encouragement.
 
 def _build_constraints_block(user: dict, job: dict | None = None) -> str:
     """Candidate stated preferences injected into the rating prompt."""
-    experience_level = user.get("experience_level", "mid")
+    # Only what the user saved: a default is not something they said.
+    experience_level = user.get("experience_level") or "not specified"
     nationality = user.get("nationality", "")
     visa_status = user.get("visa_status", "")
     work_auth = user.get("work_authorization", "")
     avoid_industries = user.get("avoid_industries", [])
-    work_mode = user.get("work_mode", {"remote": True, "hybrid": True, "onsite": False})
+    work_mode = user.get("work_mode") or {}
 
     allowed_modes = [k for k, v in work_mode.items() if v]
     modes_str = ", ".join(allowed_modes) if allowed_modes else "not specified"
@@ -1166,9 +1319,15 @@ Education: {json.dumps(structured.get("education", []))}
         # so gaps and verdict are never checked against two different
         # notions of "what the JD actually says".
         jd_tokens = set(_TOKEN_RE.findall(jd_context.lower())) if jd_context else set()
+        gap_lines, missing, unquoted = _gap_lines(
+            result.gaps,
+            f"{job.get('title') or ''}\n{jd_text}",
+            job,
+            "\n".join([cv_text, about_me_block, overrides_block]),
+        )
         rating_dict["matched_strengths"], rating_dict["gaps"] = _clean_rating_lists(
             rating_dict.get("matched_strengths", []),
-            rating_dict.get("gaps", []),
+            gap_lines,
             flatten_skills(structured.get("skills", [])),
             jd_tokens,
         )
@@ -1176,17 +1335,7 @@ Education: {json.dumps(structured.get("education", []))}
         verdict_tokens = set(_TOKEN_RE.findall(verdict_text.lower())) - _GENERIC_TOKENS
         if not _grounded_in_jd(verdict_tokens, jd_tokens):
             print(f"[rating] verdict not grounded in JD text: {verdict_text!r}")
-        # Hard post-processing cap, prompt-only tiering wasn't holding: 2+ Essential
-        # gaps means the candidate is missing multiple must-haves, that should knock a
-        # job below apply-pack eligibility (MIN_APPLY_PACK_SCORE = 6), not just nudge
-        # the score down by whatever weight the LLM felt like applying this time.
-        # Only a gap marked Preferred is not a must-have: the model often drops the tag
-        # when the post has no headings.
-        essential_gaps = sum(
-            not _PREFERRED_GAP.match(g) for g in rating_dict.get("gaps", [])
-        )
-        if essential_gaps >= 2 and rating_dict.get("score") is not None:
-            rating_dict["score"] = min(rating_dict["score"], 6)
+        _limit_score(rating_dict, missing, unquoted, job, user)
         rating_dict = work_rights.apply(rating_dict, job, user, jd_text)
         rating_dict["rated_by_model"] = used_by
         return rating_dict

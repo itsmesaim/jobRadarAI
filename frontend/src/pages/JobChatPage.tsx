@@ -614,10 +614,11 @@ function JobChat() {
         usage?.apply_packs_remaining ??
           (usage?.apply_pack_limit ?? 0) - (usage?.apply_packs_used ?? 0),
       );
-  // Until the usage is in, nothing is known to be used up (G9).
+  // Until the usage is in, nothing is known to be used up.
   const showLimitWarn =
     !!usage &&
-    !isFull && (searchesLeft <= 1 || ratingsLeft <= 2 || gate.nearLimit || packsLeft <= 0);
+    !isFull &&
+    (searchesLeft <= 1 || ratingsLeft <= 2 || gate.nearLimit || packsLeft <= 0);
 
   // What a pack costs on the user's chosen model, shown before the click (credits only, never a price).
   const [packEst, setPackEst] = useState<number | null>(null);
@@ -1410,12 +1411,10 @@ function JobChat() {
               <br />
               {job.verdict}
             </>
-          ) : (
-            job ? (
+          ) : job ? (
             "Not scored yet. Use Score again in Tools to score it."
           ) : (
             "Loading..."
-          )
           )}
         </p>
       )}

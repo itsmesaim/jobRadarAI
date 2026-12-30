@@ -63,7 +63,7 @@ async def get_apply_soon_count(db, user_id: str, since: datetime | None = None) 
     }
     if since:
         query[f"ratings.{user_id}.rated_at"] = {"$gt": since}
-    # Closed / past-closing / stale jobs are not "apply soon" (Phase 6).
+    # Closed / past-closing / stale jobs are not "apply soon".
     docs = await db.jobs.find(query, open_fields(user_id)).to_list(length=None)
     return sum(1 for d in docs if is_open(d, user_id))
 

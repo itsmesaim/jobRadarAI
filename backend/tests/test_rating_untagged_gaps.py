@@ -1,4 +1,4 @@
-"""P6: missing must-haves limit the score also when the model gives them no tag."""
+"""Missing must-haves limit the score also when the model gives them no tag."""
 
 # ruff: noqa: F811  (imported fixtures)
 
@@ -42,7 +42,7 @@ async def _score_the_user_sees(board, gaps):
     ],
 )
 async def test_missing_must_haves_limit_the_score_without_a_clean_tag(board, gaps):
-    assert await _score_the_user_sees(board, gaps) == 6
+    assert await _score_the_user_sees(board, gaps) == 5
 
 
 @pytest.mark.anyio
@@ -50,7 +50,7 @@ async def test_missing_must_haves_limit_the_score_without_a_clean_tag(board, gap
     "gaps",
     [
         ["[Preferred] Kubernetes not evidenced", "[preferred] gRPC not evidenced"],
-        ["Rust not evidenced"],  # one missing must-have never limited the score
+        ["Rust not evidenced"],  # no quote from the post: one alone proves nothing
     ],
 )
 async def test_nice_to_haves_and_a_single_gap_leave_the_score(board, gaps):

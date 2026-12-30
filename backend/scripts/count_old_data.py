@@ -1,6 +1,6 @@
-"""How much stored data the Batch 3 bugs touched. Read-only, prints counts only.
+"""How much stored data was saved by older versions. Read-only, prints counts only.
 
-Run:  uv run python -m scripts.batch3_dry_run
+Run:  uv run python -m scripts.count_old_data
 Uses MONGO_URI / MONGO_DB from settings, so it reads whatever db the current .env points at.
 """
 
@@ -20,7 +20,7 @@ def _name(value) -> str:
 async def counts(db) -> dict[str, int]:
     out = Counter()
 
-    # #4: packs saved for someone with two jobs at one employer.
+    # Packs saved for someone with two jobs at one employer.
     async for user in db.users.find({}, {"cv.structured.experience": 1}):
         jobs = ((user.get("cv") or {}).get("structured") or {}).get("experience") or []
         twice = {
@@ -30,34 +30,32 @@ async def counts(db) -> dict[str, int]:
         }
         if not twice:
             continue
-        out["#4 users with two jobs at one company"] += 1
+        out["users with two jobs at one company"] += 1
         key = f"apply_pack_cache.{user['_id']}.content"
         async for job in db.jobs.find({key: {"$exists": True}}, {key: 1}):
             content = job["apply_pack_cache"][str(user["_id"])]["content"] or {}
-            out["#4 saved packs of those users"] += 1
+            out["saved packs of those users"] += 1
             have = Counter(
                 _name(r.get("company"))
                 for r in content.get("tailored_experience") or []
             )
             if any(have[c] < n for c, n in twice.items()):
-                out["#4 of them missing a job (rebuild the pack)"] += 1
+                out["packs missing a job (rebuild the pack)"] += 1
 
-    # #10: what Lever jobs lost cannot be seen in the stored text.
-    out["#10 stored Lever jobs (sections may be missing)"] = (
-        await db.jobs.count_documents({"source": "lever"})
+    # What Lever jobs lost cannot be seen in the stored text.
+    out["stored Lever jobs (sections may be missing)"] = await db.jobs.count_documents(
+        {"source": "lever"}
     )
-
-    # #53
     gh = {"source": "greenhouse"}
-    out["#53 Greenhouse jobs"] = await db.jobs.count_documents(gh)
-    out["#53 of them with leftover &...; codes"] = await db.jobs.count_documents(
+    out["Greenhouse jobs"] = await db.jobs.count_documents(gh)
+    out["Greenhouse jobs with leftover &...; codes"] = await db.jobs.count_documents(
         {**gh, "full_text": {"$regex": ENTITY}}
     )
-    out["#53 of them with no line breaks"] = await db.jobs.count_documents(
+    out["Greenhouse jobs with no line breaks"] = await db.jobs.count_documents(
         {**gh, "full_text": {"$not": {"$regex": "\n"}}}
     )
 
-    # #76: scores already given to a cut-off preview.
+    # Scores already given to a cut-off preview.
     async for job in db.jobs.find(
         {"ratings": {"$exists": True}}, {"ratings": 1, "full_text": 1, "snippet": 1}
     ):
@@ -67,7 +65,7 @@ async def counts(db) -> dict[str, int]:
             isinstance((r or {}).get("score"), int) and r["score"] > 0
             for r in (job.get("ratings") or {}).values()
         )
-        out["#76 scores given to cut-off text"] += scored
+        out["scores given to cut-off text"] += scored
 
     return dict(out)
 

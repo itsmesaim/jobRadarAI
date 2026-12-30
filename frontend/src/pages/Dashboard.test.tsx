@@ -328,9 +328,7 @@ describe("what the dashboard says about scoring", () => {
   const lead = async (scoring: object | null, autoScore = true) => {
     h.prefs.mockResolvedValue({ ...DEFAULT_PREFS, auto_score: autoScore });
     // limit 1 is the "next step" query: with no strong match the lead is about scoring.
-    h.list.mockImplementation(async (p: { limit: number }) =>
-      page(p.limit === 1 ? [] : [job({})]),
-    );
+    h.list.mockImplementation(async (p: { limit: number }) => page(p.limit === 1 ? [] : [job({})]));
     h.status.mockResolvedValue({ unrated_count: 4, last_search_scoring: scoring });
     mount();
     await screen.findByRole("heading", { name: "Score your 4 new jobs" });

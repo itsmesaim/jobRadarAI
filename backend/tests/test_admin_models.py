@@ -147,7 +147,7 @@ async def test_a_switched_off_provider_is_skipped_everywhere(admin):
     ] is False
     assert await ai_models.list_models("rating", active_only=True) == []
     # default is unusable, so env (mistral) is the emergency fallback and the red item shows.
-    # Someone who picked OpenAI is asked first: nothing goes to another company (A7).
+    # Someone who picked OpenAI is asked first: nothing goes to another company.
     assert await resolve_model_chain({}, "rating") == [("mistral", "mistral-env-model")]
     assert (
         await resolve_model_chain(
@@ -447,7 +447,7 @@ async def test_renaming_a_live_model_to_an_unpriced_one_is_refused(admin):
     assert (await db.rating_models.find_one({"_id": ObjectId(cid)}))["model"] == "gpt-a"
 
 
-# ── AUDIT A5, A6: a missing default model ───────────────────────────────────
+# ── A missing default model ───────────────────────────────────
 @pytest.mark.anyio
 async def test_the_default_model_cannot_be_switched_off_or_removed(admin):
     c, db = admin
@@ -473,7 +473,7 @@ async def test_model_health_shows_a_lost_default_without_a_refresh(admin, monkey
     assert body["results"][0]["source"] == "env"
 
 
-# ── AUDIT A7: a user's own model is never swapped for another company's ─────
+# ── A user's own model is never swapped for another company's ─────
 @pytest.mark.anyio
 async def test_a_lost_pick_stays_with_the_same_company_or_asks(admin):
     from routes.users import get_available_ai_models

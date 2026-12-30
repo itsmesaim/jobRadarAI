@@ -1,4 +1,4 @@
-"""#5: scoring again must never delete or overwrite a good score when credits or quota run
+"""Scoring again must never delete or overwrite a good score when credits or quota run
 out or the AI fails. Checked through the API the Applications board and job page use."""
 
 import httpx

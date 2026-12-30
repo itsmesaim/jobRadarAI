@@ -1,4 +1,4 @@
-"""P2 and P5: build a letter with a fake model that gives one bad answer at a time, and check
+"""Build a letter with a fake model that gives one bad answer at a time, and check
 the pack the user actually receives."""
 
 import re
@@ -167,7 +167,7 @@ def _gate(done):
     return [f for f in letter_faults(fails) if not f.startswith("letter length")]
 
 
-# ── P2: the last rewrite ──────────────────────────────────────────────────────
+# ── The last rewrite ──────────────────────────────────────────────────────
 
 _PAD = [
     "Billing work taught me to read an error before touching the code.",
@@ -235,7 +235,7 @@ async def test_a_fault_left_in_the_sent_letter_is_reported(build):
     assert any("look forward to" in n for n in done["content"]["honest_notes"])
 
 
-# ── P5: a claim the checker skips or fails on ─────────────────────────────────
+# ── A claim the checker skips or fails on ─────────────────────────────────
 
 ALONE = "I designed the billing platform alone."
 TITLE = "Senior Test Architect"

@@ -1,4 +1,4 @@
-"""Batch 3: limits on what a user types (G4, G5), the default timezone (G14, #115) and the
+"""Limits on what a user types, the default timezone and the
 message for a password-protected PDF."""
 
 import fitz

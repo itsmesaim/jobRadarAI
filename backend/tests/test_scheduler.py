@@ -1,4 +1,4 @@
-"""AUDIT T8: the scheduler never ran in a test. Fake job sources and scorer, fixed clock."""
+"""The scheduler never ran in a test. Fake job sources and scorer, fixed clock."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -92,7 +92,7 @@ async def test_one_failing_user_does_not_stop_the_next(world):
 
 
 async def test_bulk_scoring_shows_as_running_until_it_ends(mongo_db, monkeypatch):
-    """F1: "Reset my data" must be refused while "rate all" works."""
+    """ "Reset my data" must be refused while "rate all" works."""
     from services import rating
 
     uid = (await mongo_db.users.insert_one({"email": "r@example.com"})).inserted_id

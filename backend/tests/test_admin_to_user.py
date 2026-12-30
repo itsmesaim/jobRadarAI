@@ -1,4 +1,4 @@
-"""AUDIT T2: an admin grant, through the real routes, shows up as one payment in Earnings."""
+"""An admin grant, through the real routes, shows up as one payment in Earnings."""
 
 import httpx
 import pytest

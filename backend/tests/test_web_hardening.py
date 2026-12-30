@@ -200,7 +200,7 @@ BROKEN = {
     "name", ["corrupt.pdf", "corrupt.docx", "corrupt.odt", "empty.pdf", "text.docx"]
 )
 async def test_a_broken_file_is_called_invalid_not_try_again(api, name):
-    """G10, #138."""
+    """A damaged file is named as such, not as a passing fault."""
     c, *_ = api
     data = {"empty.pdf": b"", "text.docx": b"just words"}.get(name, BROKEN.get(name))
     r = await upload(c, name, data)
@@ -258,7 +258,7 @@ async def test_long_inputs_are_bounded(api):
     c, db, a, b, ids = api
     before = len(rt.PROMPTS)
     r = await c.post(f"/jobs/{ids['a']}/chat", json={"message": "why? " * 200_000})
-    assert r.status_code == 422  # refused, never cut without a word (G5)
+    assert r.status_code == 422  # refused, never cut without a word
     assert len(rt.PROMPTS) == before
     r = await c.post(
         "/jobs/manual",

@@ -1,4 +1,4 @@
-"""#10 and #53: every Lever section is stored, and board text is clean with its line breaks.
+"""Every Lever section is stored, and board text is clean with its line breaks.
 Payloads are in the shape the public boards APIs send."""
 
 import httpx

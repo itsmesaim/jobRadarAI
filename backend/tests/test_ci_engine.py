@@ -1,4 +1,4 @@
-"""AUDIT CI1: PDF tests were skipped in CI, so a broken template passed."""
+"""PDF tests were skipped in CI, so a broken template passed."""
 
 import os
 import shutil

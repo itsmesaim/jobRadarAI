@@ -1,4 +1,4 @@
-"""AUDIT T7: every URL the frontend calls is a route the backend has, with that method."""
+"""Every URL the frontend calls is a route the backend has, with that method."""
 
 import re
 from pathlib import Path

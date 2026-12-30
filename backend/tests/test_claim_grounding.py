@@ -473,7 +473,7 @@ def test_calling_work_personal_or_spare_time_needs_a_source():
     )
 
 
-# AUDIT #16 and #88: facts the user gave were missing from the fact sheet.
+# Facts the user gave were missing from the fact sheet.
 def test_skill_notes_and_languages_back_a_claim():
     from services import claim_check as cc
 

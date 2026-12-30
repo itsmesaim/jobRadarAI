@@ -1,4 +1,4 @@
-"""AUDIT T6: one realistic CV from the upload route to the text of the PDF. The model is
+"""One realistic CV from the upload route to the text of the PDF. The model is
 a fake that answers with exactly what the CV says."""
 
 import json

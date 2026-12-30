@@ -29,10 +29,11 @@ from services import tailoring as tailoring_rules
 from services import review
 from services.limits import revise_rounds_allowed
 from services.apply_pack_backstops import validate_notes
-from services.pack_fix import autofix, cv_tells, letter_faults
+from services.pack_fix import autofix, cv_tells, letter_faults, tidy
 from services.pack_quality import check_pack
 from services.roles import labels, match_roles, originals_for
 from services.ai_usage import record_from_llm_response
+from services.jd_extract import posting_company
 from services.jd_text import JD_PROMPT_CHARS, is_incomplete_jd
 from services.llm import get_rating_llm, structured_output_kwargs
 from services.ai_models import pick_llm
@@ -160,7 +161,9 @@ Rules:
 - selected_skills: for EACH MASTER CV skills category, use the EXACT category name shown under
   "Skills:" in MASTER CV above, copy it character for character, never invent a new category label
   (e.g. if MASTER CV shows "Cloud & DevOps", use that, not "Cloud Technologies" or "DevOps"). Trim
-  `items` to the skills actually relevant to this JD, never invent a skill. A category with nothing
+  `items` to the skills actually relevant to this JD, never invent a skill. Keep a limit MASTER CV
+  puts on a skill, such as "(familiar)" or "(coursework)", and never call that skill strong, deep or
+  advanced anywhere in the CV or the letter. A category with nothing
   relevant to this JD can be omitted entirely.
 
 Keep language concrete. Use only project names, companies, and stack from MASTER CV.
@@ -621,6 +624,7 @@ def strip_unbacked_skills(
                 removed.append(item)
             else:
                 items.append(clean)
+        items = list(dict.fromkeys(items))  # "X" and "X (familiar)" become one
         if items:
             kept.append(SelectedSkillGroup(category=g.category, items=items))
     return kept, removed
@@ -785,6 +789,8 @@ def _format_master_cv(user: dict, job: dict | None = None) -> str:
             if exp.get("start") or exp.get("end")
             else ""
         )
+        if exp.get("kind") == "leadership":
+            span += " [leadership role, not a job]"
         experience_lines.append(f"  {head}{span}\n{bullets}")
     experience_text = "\n\n".join(experience_lines) or "  (none listed)"
 
@@ -804,6 +810,7 @@ def _format_master_cv(user: dict, job: dict | None = None) -> str:
         education_lines.append(
             f"  {edu.get('degree')}, {edu.get('institution')} "
             f"({edu.get('start')} - {edu.get('end')}{grade_part})"
+            + (f"\n  Dissertation: {d}" if (d := edu.get("dissertation")) else "")
         )
     education_text = "\n".join(education_lines) or "  (none listed)"
 
@@ -1330,6 +1337,7 @@ _FAULT_WORDS = {
     "cliche": "a stock phrase",
     "gap statement in letter": "a sentence that admits a gap",
     "invented (letter)": "something your CV does not show",
+    "overclaim (letter)": "a skill called stronger than your CV says",
     "internal word in letter": "a word from the app's own instructions",
     "ai tell (letter)": "AI-sounding wording",
 }
@@ -1474,6 +1482,7 @@ async def generate_apply_pack_stream(
             "Job description is incomplete. Paste the full JD or re-crawl before generating an apply pack."
         )
 
+    job = {**job, "company": posting_company(job)}
     score = rating.get("score") or 0
     if rating.get("insufficient_info") and not confirm_low_score:
         raise ValueError(NO_SCORE_CONFIRM)
@@ -1928,7 +1937,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         parsed, user=user, job=job, ask=ask, faults=sent_faults
     )
     # The claim check may have rewritten the letter: clean and check what really ships.
-    parsed = ApplyPackContent(**_strip_emdashes(parsed.model_dump()))
+    parsed = tidy(ApplyPackContent(**_strip_emdashes(parsed.model_dump())))
     _mark("after_claim_check", parsed)
     parsed, ranked = await tailoring_rules.rank(
         parsed, structured_cv, jd_text, user.get("showcase_projects") or [], ask

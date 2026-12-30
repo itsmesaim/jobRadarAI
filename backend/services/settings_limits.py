@@ -1,4 +1,4 @@
-"""Length and content limits for the settings a user types (G4, G5).
+"""Length and content limits for the settings a user types.
 
 Nothing is cut: a value over a limit is refused with a message. A value that is already
 saved may be sent back as it is, so an old long one never blocks a save.

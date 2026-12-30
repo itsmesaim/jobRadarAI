@@ -136,7 +136,7 @@ def test_jd_wording_is_plain():
     )
 
 
-# AUDIT #29: each of these got a canned reply instead of an answer.
+# Each of these got a canned reply instead of an answer.
 @_pytest.mark.parametrize(
     "msg",
     [

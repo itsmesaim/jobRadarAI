@@ -1,4 +1,4 @@
-"""AUDIT P1: every Claude model failed before any request was sent. Builds the client for
+"""Every Claude model failed before any request was sent. Builds the client for
 every provider with a fake key, no network."""
 
 import pytest

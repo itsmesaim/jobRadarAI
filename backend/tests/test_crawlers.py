@@ -185,7 +185,7 @@ USER = {"primary_role": "Backend Engineer", "key_skills": ["Python", "FastAPI"]}
 
 def test_relevant_when_a_key_skill_appears():
     assert jooble._is_relevant_job("We use python daily", "", USER)
-    # JSearch also reads the title: a merely close one needs two skills (#40).
+    # JSearch also reads the title: a merely close one needs two skills.
     assert indeed.is_relevant_job("Platform Engineer", "Python and FastAPI", USER)
 
 

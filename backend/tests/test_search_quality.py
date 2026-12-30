@@ -1,5 +1,5 @@
-"""Review 2026-12-30, batch 2: the real place of a job (G3, #52), the user's level (G3, G15),
-old-job counts (G8) and what counts as relevant (#40, #41)."""
+"""The real place of a job, the user's level,
+old-job counts and what counts as relevant."""
 
 # ruff: noqa: F811 (the imported "key" fixture)
 from datetime import datetime, timedelta, timezone
@@ -31,7 +31,7 @@ KUWAIT = {
 WITH_REMOTE = {"markets": [*KUWAIT["markets"], _card("Remote")]}
 
 
-# ── where a job really is (G3, #52) ─────────────────────────────────────────
+# ── Where a job really is ─────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -104,7 +104,7 @@ async def test_jsearch_counts_jobs_that_were_already_old(mongo_db, monkeypatch, 
     assert (out["stored"], out["new_old"]) == (2, 1)
 
 
-# ── the user's level (G3, G15) ──────────────────────────────────────────────
+# ── The user's level ──────────────────────────────────────────────
 
 
 def _hidden(level, title, **user):
@@ -341,7 +341,7 @@ async def test_the_search_answer_has_the_old_and_hidden_counts(api, monkeypatch)
     assert (r.json()["new_old"], r.json()["new_hidden"]) == (3, 1)
 
 
-# ── relevance (#40, #41) ────────────────────────────────────────────────────
+# ── Relevance ────────────────────────────────────────────────────
 
 FULL_STACK = {
     "primary_role": "Full Stack Developer",
@@ -355,7 +355,7 @@ TWO_SKILLS = "You will write Python and React for our customers. " * 5
 @pytest.mark.parametrize(
     "role,title,text",
     [
-        ("Full Stack Developer", "Care Assistant", CARE),  # #40
+        ("Full Stack Developer", "Care Assistant", CARE),
         ("Full Stack Developer", "Sales Executive", TWO_SKILLS),
         ("Full Stack Developer", "Account Manager", TWO_SKILLS),
         ("Full Stack Developer", "Mechanical Engineer", TWO_SKILLS),
@@ -377,7 +377,7 @@ def test_unrelated_jobs_fail(role, title, text):
 @pytest.mark.parametrize(
     "title",
     [
-        "Full Stack Developer",  # #41: the text never repeats it
+        "Full Stack Developer",  # the text never repeats it
         "Full-Stack Engineer II",
         "Software Engineer",
         "Graduate Software Engineer",

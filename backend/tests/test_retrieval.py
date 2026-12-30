@@ -155,7 +155,7 @@ async def test_similar_rated_jobs_empty_without_embedding(mongo_db):
     )
 
 
-# ── Phase 4: prefilter sees confirmed facts ─────────────────────────────────
+# ── Prefilter sees confirmed facts ─────────────────────────────────
 
 _PROFILE = {"cv": {"structured": {"summary": "Backend engineer", "skills": ["Python"]}}}
 

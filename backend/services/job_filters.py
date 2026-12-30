@@ -128,3 +128,15 @@ def years_asked(user: dict, text: str) -> int | None:
     ]
     most = max((n for n in found if n <= 15), default=0)  # more is company history
     return most if most > ok else None
+
+
+def above_level(user: dict, title: str, text: str) -> str | None:
+    """Why this job is above the level the user saved, or None (also when they saved none)."""
+    above = _above_regex(user)
+    if above and re.search(above, title, re.I) and not re.search(_JUNIOR, title, re.I):
+        return f"The job title is above your level ({_level(user)})"
+    if years := years_asked(user, text):
+        return (
+            f"Asks for {years} years of experience, above your level ({_level(user)})"
+        )
+    return None

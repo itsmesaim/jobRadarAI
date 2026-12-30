@@ -1,4 +1,4 @@
-"""#2: year ranges in a CV were masked as phone numbers, so the model never saw the job dates
+"""Year ranges in a CV were masked as phone numbers, so the model never saw the job dates
 and "2018 - 2022" could be printed as the phone number."""
 
 import json

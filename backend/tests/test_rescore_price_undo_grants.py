@@ -1,5 +1,5 @@
-"""Batch 4, server side: the price before a re-score (U8), Undo for "Not for me" (U7) and
-one-step, once-only credit grants from a message (A4)."""
+"""The price before a re-score, Undo for "Not for me" and
+one-step, once-only credit grants from a message."""
 
 import httpx
 import pytest

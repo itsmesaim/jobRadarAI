@@ -97,15 +97,16 @@ async def test_happy_path_prompt_and_result(llm):
 
 
 @pytest.mark.anyio
-async def test_two_essential_gaps_cap_score_at_6(llm):
+async def test_two_essential_gaps_cap_score_at_5(llm):
     llm.responses = [
         _rating(
             score=9,
             gaps=["[Essential] Kubernetes clusters", "[Essential] Terraform modules"],
         )
     ]
-    r = await rating.rate_job_for_user(_job(), USER)
-    assert r["score"] == 6
+    text = JD + "You need Kubernetes and Terraform as well as Kafka."
+    r = await rating.rate_job_for_user({**_job(), "full_text": text}, USER)
+    assert r["score"] == 5
 
 
 @pytest.mark.anyio

@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (pytest fixtures imported from other test files)
-"""#15, #17, #21: the whole job post reaches the pack, and the CV's languages,
+"""The whole job post reaches the pack, and the CV's languages,
 certifications and degree specialization reach the rating, the brief and the PDF."""
 
 import fitz

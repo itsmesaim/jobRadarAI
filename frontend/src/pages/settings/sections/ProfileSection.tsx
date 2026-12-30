@@ -334,7 +334,11 @@ export function ProfileSection() {
         source={{ about_me_from_cv: prefs.about_me_from_cv }}
         onSave={saveRow}
         validate={(draft) =>
-          longField(draft, { about_me_from_cv: prefs.about_me_from_cv }, { about_me_from_cv: ["Summary", LIMITS.notes] })
+          longField(
+            draft,
+            { about_me_from_cv: prefs.about_me_from_cv },
+            { about_me_from_cv: ["Summary", LIMITS.notes] },
+          )
         }
       >
         {({ draft, update }) => (

@@ -1,4 +1,4 @@
-"""#4: two jobs at the same company must both stay, each with its own title, dates and
+"""Two jobs at the same company must both stay, each with its own title, dates and
 bullets, in the pack, the review screen and the PDF source."""
 
 import re

@@ -25,6 +25,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langsmith import traceable
 
 from services import cv_truth
+from services.keyword_coverage import skill_limit
 from services.sandbox import run_limited
 from services.ai_models import ModelUnavailableError, pick_llm
 from services.ai_usage import record_from_llm_response
@@ -340,7 +341,7 @@ The JSON must follow this exact structure:
   "email": "string or null",
   "phone": "string or null",
   "location": "string or null",
-  "summary": "string, the professional summary or objective",
+  "summary": "string, the professional summary or objective, all of its paragraphs",
   "links": {
     "website": "personal site/portfolio URL exactly as written, or null",
     "github": "GitHub profile URL exactly as written, or null",
@@ -352,6 +353,7 @@ The JSON must follow this exact structure:
   "experience": [
     {
       "title": "string",
+      "kind": "job, or leadership for a role in a club, society, hackathon or volunteer group",
       "company": "string, the organization name only, never append an event/context description with a pipe or dash",
       "start": "string e.g. 2022, or null if this was a one-off event with no real duration",
       "end": "string e.g. 2025 or Present, or null if this was a one-off event with no real duration",
@@ -375,7 +377,8 @@ The JSON must follow this exact structure:
       "start": "string",
       "end": "string",
       "grade": "string or null",
-      "specialization": "string or null, a Minor/Honours/concentration explicitly listed for this degree, e.g. 'Minor (Honours) in AI & ML in Healthcare', null if none is written"
+      "specialization": "string or null, a Minor/Honours/concentration explicitly listed for this degree, e.g. 'Minor (Honours) in AI & ML in Healthcare', null if none is written",
+      "dissertation": "string or null, the dissertation or thesis title written for this degree"
     }
   ],
   "languages": ["English", "etc"],
@@ -388,7 +391,9 @@ Rules:
 - skills should be individual technologies/tools, not sentences, grouped under the
   candidate's own natural categories (or close to them). Put anything that doesn't fit
   a clear category under "Other" rather than forcing it somewhere it doesn't belong.
-- Keep bullet points concise and exactly as written in the CV.
+- Keep a limit the CV puts on a skill, word for word, on each skill it covers:
+  "PostgreSQL (familiar)", "PyTorch (coursework)".
+- Keep bullet points exactly as written in the CV.
 - links/live_url/repo_url: only fill these in if a URL is actually written in the CV
   text, verbatim, never construct or guess one (e.g. never invent a github.com/username
   URL just because a username is mentioned elsewhere). null if not present. Hyperlinked
@@ -571,15 +576,66 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
     # instead of the gap staying invisible (surfaced via Settings' existing CV review
     # banner for auto-filled fields).
     parsed.pop("parse_warnings", None)  # ours to fill, never the model's
+    keep_limits(parsed, raw_text)
+    warnings = _lost_parts(parsed, raw_text)
     education = parsed.get("education") or []
     has_specialization = any((edu or {}).get("specialization") for edu in education)
     if education and not has_specialization and _MINOR_HONOURS_RE.search(raw_text):
-        parsed["parse_warnings"] = [
+        warnings.append(
             "Your CV mentions a Minor/Honours/concentration but we couldn't confidently "
             "extract it into the Education section, please check and add it manually if needed."
-        ]
+        )
+    if warnings:
+        parsed["parse_warnings"] = warnings
 
     return parsed
+
+
+def keep_limits(parsed: dict, raw_text: str) -> None:
+    """Put back a limit ("(familiar)", "(coursework)") the model dropped from a skill."""
+    text = re.sub(r"[ \t]*\n[ \t]*(?=[a-z])", " ", raw_text)  # a note over two lines
+    for group in parsed.get("skills") or []:
+        if isinstance(group, dict) and isinstance(group.get("items"), list):
+            group["items"] = [
+                (
+                    f"{i} ({limit})"
+                    if isinstance(i, str)
+                    and "(" not in i
+                    and (limit := skill_limit(i, text))
+                    else i
+                )
+                for i in group["items"]
+            ]
+
+
+_LEADERSHIP_HEAD = re.compile(
+    r"^\W*(?:leadership|volunteer(?:ing)?|positions? of responsibility|"
+    r"extra-?curricular(?: activities)?)(?: (?:experience|roles?|work))?\W*$",
+    re.I | re.M,
+)
+_DISSERTATION = re.compile(r"^\W*(?:\w+ )?(?:dissertation|thesis)\s*:", re.I | re.M)
+
+
+def _lost_parts(parsed: dict, raw_text: str) -> list[str]:
+    """What the text plainly has and the parsed CV has no trace of."""
+    out = []
+    if _DISSERTATION.search(raw_text) and not any(
+        isinstance(e, dict) and e.get("dissertation")
+        for e in parsed.get("education") or []
+    ):
+        out.append(
+            "Your CV names a dissertation that we could not add to your education. "
+            "Check your CV details."
+        )
+    if _LEADERSHIP_HEAD.search(raw_text) and not any(
+        isinstance(e, dict) and e.get("kind") == "leadership"
+        for e in parsed.get("experience") or []
+    ):
+        out.append(
+            "Your CV has a leadership or volunteer section that we could not tell apart "
+            "from your jobs. Check your CV details."
+        )
+    return out
 
 
 # ── Combined: file bytes → structured dict ───────────────
@@ -648,7 +704,7 @@ async def process_cv(
 
 
 async def backfill_project_tech(db) -> int:
-    """Projects added from chat were saved with `technologies`, which nothing reads (#97)."""
+    """Projects added from chat were saved with `technologies`, which nothing reads."""
     done = 0
     query = {"cv.structured.projects.technologies": {"$exists": True}}
     async for user in db.users.find(query, {"cv.structured.projects": 1}):

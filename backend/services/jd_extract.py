@@ -49,6 +49,15 @@ _IS_A = re.compile(
     r"\b([A-Z][\w&.'\-]{1,40}(?: [A-Z][\w&.'\-]{1,40}){0,3}) (?:is|are) "
     r"(?:a|an|the|looking|hiring|seeking|one of)\b"
 )
+# "Acme is a leading payments company": the post itself says who is hiring. A name written
+# small ("malomatia") counts at the start of a sentence.
+_STATED = re.compile(
+    r"(?:\b([A-Z][\w&.'\-]{1,40}(?: [A-Z][\w&.'\-]{1,40}){0,3})|"
+    r"(?:^|(?<=[.!?] ))([a-z][\w&\-]{2,40})) is (?:a|an|the|one of)\b"
+    r"[^.!?\n]{0,120}?\b(?:company|companies|provider|firm|start-?up|scale-?up|agency|"
+    r"consultancy|organi[sz]ation|business|bank|manufacturer|retailer|employer)\b",
+    re.M,
+)
 # First words of a sentence that look like a company in "<Word> is a ..." but are not one.
 _NOT_COMPANY = {
     "we",
@@ -79,6 +88,9 @@ _NOT_COMPANY = {
     "candidate",
     "ideal",
     "successful",
+    "ours",
+    "client",
+    "here",
 }
 _ROLE_WORD = re.compile(
     r"\b(engineer|developer|analyst|manager|designer|scientist|lead|architect|specialist|"
@@ -159,6 +171,29 @@ def _split_headline(line: str) -> tuple[str, str, str]:
     return head, second, loc
 
 
+def _stated_company(text: str) -> str:
+    for m in _STATED.finditer(text):
+        name = _clean(m[1] or m[2])
+        if name.split()[0].lower() not in _NOT_COMPANY:
+            return name
+    return ""
+
+
+def posting_company(job: dict) -> str:
+    """The company a letter is for. The saved one, unless the post never names it and says
+    plainly that another company is hiring."""
+    saved = str(job.get("company") or "").strip()
+    text = job.get("full_text") or ""
+    plain = lambda s: re.sub(r"[\W_]+", "", s).lower()
+    if saved and plain(saved) in plain(text):
+        return saved
+    label = _LABELS["company"].search(text)
+    named = _clean(label[1]) if label else _stated_company(text)
+    if not named or (saved and plain(named) in plain(saved)):
+        return saved
+    return named[: _CAPS["company"]]
+
+
 def _title_and_company(text: str) -> tuple[str, str]:
     title, company, _ = _title_company_location(text)
     return title, company
@@ -184,6 +219,8 @@ def _title_company_location(text: str) -> tuple[str, str, str]:
         title, company = _clean(m.group(1)), _clean(m.group(2))
     if title and not company:
         title, company, headline_loc = _split_headline(title)
+    if not company:
+        company = _stated_company(text)
     if not company:
         for m in (_ABOUT.search(text), _IS_A.search(text)):
             if m and _clean(m.group(1)).split()[0].lower() not in _NOT_COMPANY:

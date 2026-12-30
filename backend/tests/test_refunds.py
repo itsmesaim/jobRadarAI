@@ -214,7 +214,7 @@ async def test_the_upload_lock_is_released_after_a_failed_read(
     [{}, {"name": "Notes", "skills": [{"category": "Other", "items": []}]}],
 )
 async def test_a_file_with_no_cv_content_keeps_the_old_cv(client, monkeypatch, empty):
-    """G1, #70: no roles, no skills and no projects is not a CV."""
+    """No roles, no skills and no projects is not a CV."""
     c, db, user = client
     old = {"raw_text": "old", "structured": {"skills": ["Go"]}}
     await db.users.update_one({"_id": user["_id"]}, {"$set": {"cv": old}})

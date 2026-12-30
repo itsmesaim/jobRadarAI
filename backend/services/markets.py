@@ -449,7 +449,8 @@ def location_ok(
 
 def home_search(user: dict, searched: str, location: str, country: str) -> str:
     """The search a job belongs under: the one that found it, unless the job really is in
-    another enabled country (then that country's, so rating uses the right work rights)."""
+    another enabled country (then that country's, so rating uses the right work rights).
+    """
     on = {"markets": [c for c in markets_of(user) if c.get("active", True)]}
     real = market_for_job(on, {"location": location, "country": country})
     found_by = market_for_job(on, {"search_location": searched})

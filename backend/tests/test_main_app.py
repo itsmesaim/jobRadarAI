@@ -1,4 +1,4 @@
-"""AUDIT T8: the real app never started in a test, and start-up deletes jobs."""
+"""The real app never started in a test, and start-up deletes jobs."""
 
 import importlib
 

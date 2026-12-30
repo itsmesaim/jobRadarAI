@@ -203,7 +203,7 @@ class TimezoneDefault(BaseModel):
 
 @router.post("/timezone-default", status_code=status.HTTP_204_NO_CONTENT)
 async def timezone_default(payload: TimezoneDefault, user=Depends(get_current_user)):
-    """The browser's zone, for a user who has none (G14, #115). The filter in the update is
+    """The browser's zone, for a user who has none. The filter in the update is
     what keeps a saved one, even against a save running at the same moment."""
     try:
         ZoneInfo(payload.timezone)
@@ -319,6 +319,8 @@ async def update_preferences(
             if isinstance(s, str) and s.strip()
         ],
     }
+    if "work_mode" not in given and not user.get("work_mode"):
+        del updates["work_mode"]  # a default nobody picked must not become their choice
     for key in (
         "markets", "switching_from", "switching_to", "experience_level", "auto_score",
     ):  # fmt: skip

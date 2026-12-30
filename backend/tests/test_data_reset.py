@@ -1,4 +1,4 @@
-"""F1 "Reset my data" and #112 (the export holds everything). Real routes and database."""
+"""The "Reset my data" button and the data export (the export holds everything). Real routes and database."""
 
 import time
 from datetime import datetime, timedelta, timezone

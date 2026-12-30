@@ -542,7 +542,7 @@ export const userApi = {
     return res.data as UserPreferences;
   },
   updatePreferences: async (prefs: Partial<UserPreferences>) => {
-    // Saves wait for each other, so a stuck one must end soon (G11).
+    // Saves wait for each other, so a stuck one must end soon.
     const res = await api.patch("/users/preferences", prefs, { timeout: SAVE_TIMEOUT });
     return res.data;
   },

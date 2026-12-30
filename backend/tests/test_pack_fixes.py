@@ -12,7 +12,7 @@ from services.pack_quality import banned_phrases, check_pack
 from tests.conftest import FakeStructuredLLM
 from tests.fixtures.pack_cases import backend_case, junior_case
 
-# ── A1 term list ─────────────────────────────────────────────────────────────
+# ── term list ─────────────────────────────────────────────────────────────
 LIVE_MATCHED = [
     "FastAPI",
     "PostgreSQL",
@@ -101,7 +101,7 @@ def test_ci_cd_is_a_gap_when_no_ci_tool_is_there():
     assert cov["true_gaps"] == ["CI/CD"]
 
 
-# ── A2 invented-term checker ─────────────────────────────────────────────────
+# ── invented-term checker ─────────────────────────────────────────────────
 def _with_letter(case, **fields):
     c = copy.deepcopy(case["content"])
     for k, v in fields.items():
@@ -163,7 +163,7 @@ def test_unrelated_invented_term_is_still_caught():
     )
 
 
-# ── A3 padding ───────────────────────────────────────────────────────────────
+# ── padding ───────────────────────────────────────────────────────────────
 JUNIOR_PADDED = [  # recorded live output: 2 real bullets per role, model wrote 3
     ap.TailoredRole(
         company="Corner Cafe",
@@ -270,7 +270,7 @@ def test_enforce_never_empties_a_role():
     )
 
 
-# ── A4 missing titles ────────────────────────────────────────────────────────
+# ── missing titles ────────────────────────────────────────────────────────
 def test_master_text_never_prints_none_for_missing_title():
     user = {
         "cv": {
@@ -313,7 +313,7 @@ def test_tex_has_no_none_or_role_placeholder_without_title():
     assert "None" not in tex and "textbf{Role}" not in tex and "Fictional Labs" in tex
 
 
-# ── A5 humanizer text hidden ─────────────────────────────────────────────────
+# ── humanizer text hidden ─────────────────────────────────────────────────
 @pytest.mark.anyio
 async def test_humanizer_fallback_is_logged_but_not_shown(capsys):
     import asyncio
@@ -345,7 +345,7 @@ async def test_humanizer_fallback_is_logged_but_not_shown(capsys):
     assert "humanizer reverted" in out and "timed out" in out
 
 
-# ── A6 banned phrases ────────────────────────────────────────────────────────
+# ── banned phrases ────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "text,hit",
     [
@@ -460,7 +460,7 @@ async def test_clean_letter_costs_no_retry(monkeypatch):
     assert len(llm.calls) == 3
 
 
-# ── A7 blank why_this_job ────────────────────────────────────────────────────
+# ── blank why_this_job ────────────────────────────────────────────────────
 @pytest.mark.anyio
 async def test_no_blank_line_when_why_this_job_is_empty(monkeypatch):
     case, llm = _stream_llm([GOOD])

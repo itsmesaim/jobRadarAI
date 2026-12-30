@@ -219,7 +219,7 @@ def test_warm_tex_cache_gets_a_minimal_environment(runs, monkeypatch, tmp_path):
     assert runs[0]["HOME"] == os.environ["HOME"] and "TECTONIC_CACHE_DIR" in runs[0]
 
 
-# AUDIT #13: header, text box, nested table and content control text was lost,
+# Header, text box, nested table and content control text was lost,
 # tables moved to the end, and a merged cell was repeated.
 def test_word_text_keeps_every_part_in_its_place():
     from docx.oxml import parse_xml
@@ -265,7 +265,7 @@ def test_word_text_keeps_every_part_in_its_place():
     ]
 
 
-# AUDIT #25: a job with no company name disappeared from the CV.
+# A job with no company name disappeared from the CV.
 def test_a_job_without_a_company_stays_on_the_cv():
     from types import SimpleNamespace
 
@@ -288,7 +288,7 @@ def test_a_job_without_a_company_stays_on_the_cv():
     assert "\\textit{}" not in tex and "None" not in ap._format_master_cv(user)
 
 
-# AUDIT #22: # or % in a project link broke the Slate template.
+# A hash or percent sign in a project link broke the Slate template.
 @needs_tectonic
 @pytest.mark.parametrize("preset", ["slate", "classic"])
 def test_project_link_with_hash_or_percent_compiles(preset):
@@ -316,7 +316,7 @@ def test_project_link_with_hash_or_percent_compiles(preset):
     assert "https://example.com/a%20b#demo" in links
 
 
-# AUDIT #23: scripts Latin Modern lacks printed as empty boxes.
+# Scripts Latin Modern lacks printed as empty boxes.
 @needs_tectonic
 @pytest.mark.parametrize("preset", ["slate", "classic"])
 def test_other_scripts_and_symbols_print(preset):

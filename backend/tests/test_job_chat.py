@@ -343,8 +343,7 @@ async def test_thread_saved_after_reply(api, llm):
 @pytest.mark.anyio
 async def test_add_to_cv_proposes_without_llm(api, llm):
     """Route checks add-to-CV before FAQ. (reply_to_job_chat's own copy of this
-    routing runs FAQ first and would answer with the 'sources' FAQ: dead duplicate,
-    see plan phase 2.)"""
+    routing runs FAQ first and would answer with the 'sources' FAQ: dead duplicate.)"""
     client, me, db = api
     job_id = await _insert_job(db, str(me["_id"]))
     r = (
@@ -468,7 +467,7 @@ async def test_make_it_shorter_on_old_thread_without_answers(api, llm):
     assert "OLD_REPLY" in llm.prompt_text(0)
 
 
-# ── Phase 5: grounding check on answers[] ───────────────────────────────────
+# ── Grounding check on answers[] ───────────────────────────────────
 
 
 def _verdict(ok, claims=()):
@@ -811,7 +810,7 @@ async def test_stated_fact_is_offered_when_the_model_forgets_and_learning_is_cut
     assert r["reply"] == "It helps."
 
 
-# AUDIT #30: form answers were cut at 800 characters without a word.
+# Form answers were cut at 800 characters without a word.
 @pytest.mark.anyio
 async def test_a_long_form_answer_stays_whole(llm):
     answer = ("I built a data pipeline. " * 67).strip()  # 1,674 characters
@@ -835,7 +834,7 @@ async def test_a_cut_answer_or_reply_ends_on_a_sentence_and_says_so(llm):
         assert text.endswith("pipeline. [Cut here: too long. Ask for a shorter one.]")
 
 
-# AUDIT #31: a warning on a plain reply was dropped from the saved thread.
+# A warning on a plain reply was dropped from the saved thread.
 def test_a_warning_on_a_reply_without_answers_is_saved():
     reply = {
         "role": "assistant",

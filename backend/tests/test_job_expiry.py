@@ -1,4 +1,4 @@
-"""Phase 6: closing dates, liveness check, closed jobs kept out of reminders,
+"""Closing dates, liveness check, closed jobs kept out of reminders,
 the apply-soon bell and the dashboard Active view."""
 
 from datetime import datetime, timedelta, timezone

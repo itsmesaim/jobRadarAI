@@ -124,6 +124,11 @@ def check_pack(
             if hit != "new term: i":  # the pronoun, capitalised mid-sentence
                 fails.append(f"invented ({where}): {hit}")
 
+    # 1c. A skill the CV limits ("familiar", "coursework") is never called strong.
+    for where, text in (("cv", cv), ("letter", body)):
+        for sentence in kc.overclaims(text, master_text):
+            fails.append(f"overclaim ({where}): {sentence}")
+
     # 0. The letter never admits a gap. Gaps live in the private gaps and prep list.
     for hit in gap_statements(body):
         fails.append(f"gap statement in letter: {hit}")

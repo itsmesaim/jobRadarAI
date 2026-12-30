@@ -103,7 +103,9 @@ async def test_a_missing_company_is_still_refused(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_all_countries_off_searches_nothing_not_even_own_boards(mongo_db, monkeypatch):
+async def test_all_countries_off_searches_nothing_not_even_own_boards(
+    mongo_db, monkeypatch
+):
     uid = ObjectId()
     card = {"country": "India", "cities": [], "active": False}
     await mongo_db.users.insert_one(
@@ -128,7 +130,7 @@ async def test_all_countries_off_searches_nothing_not_even_own_boards(mongo_db, 
         transport=httpx.ASGITransport(app=app), base_url="http://t"
     ) as c:
         r = await c.post("/crawler/search")
-    # Boards are filtered by country too, so the search could add nothing (#52).
+    # Boards are filtered by country too, so the search could add nothing.
     assert r.status_code == 400 and not ran
 
 

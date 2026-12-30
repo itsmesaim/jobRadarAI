@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (pytest fixtures imported from other test files)
-"""#76: a cut-off preview must not get a score as if it were the whole job."""
+"""A cut-off preview must not get a score as if it were the whole job."""
 
 import pytest
 from bson import ObjectId
@@ -71,7 +71,7 @@ async def test_bulk_scoring_does_not_give_a_preview_a_cheap_low_score(
 
 @pytest.mark.anyio
 async def test_the_dry_run_only_counts(mongo_db):
-    from scripts.batch3_dry_run import counts
+    from scripts.count_old_data import counts
 
     uid = ObjectId()
     two = [{"company": "Acme"}, {"company": " acme"}]
@@ -88,7 +88,7 @@ async def test_the_dry_run_only_counts(mongo_db):
     )
     before = await mongo_db.jobs.find().to_list(None)
     got = await counts(mongo_db)
-    assert got["#4 of them missing a job (rebuild the pack)"] == 1
-    assert got["#53 of them with leftover &...; codes"] == 1
-    assert got["#76 scores given to cut-off text"] == 1
+    assert got["packs missing a job (rebuild the pack)"] == 1
+    assert got["Greenhouse jobs with leftover &...; codes"] == 1
+    assert got["scores given to cut-off text"] == 1
     assert await mongo_db.jobs.find().to_list(None) == before

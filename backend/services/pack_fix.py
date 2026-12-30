@@ -12,6 +12,7 @@ import re
 from services.roles import originals_for
 from services import bullet_review
 from services import keyword_coverage as kc
+from services.cover_letter import finished
 from services.apply_pack_backstops import EM_DASH, EN_DASH, _DATE_EN
 from services.pack_quality import (
     MAX_BULLETS_PER_ROLE,
@@ -30,6 +31,7 @@ LETTER_FAULTS = (
     "real gap missing",
     "gap statement in letter",
     "invented (letter)",
+    "overclaim (letter)",
     "internal word in letter",
 )
 
@@ -89,6 +91,46 @@ def _group(cat, item):
     return SelectedSkillGroup(category=cat, items=[item])
 
 
+# Names that are written small.
+_SMALL_NAMES = {"npm", "pnpm", "uv", "dbt", "pytest", "pandas", "numpy", "nginx", "pm2"}
+
+
+def _capital(text: str) -> str:
+    first = re.match(r"[a-z]+(?=[\s,])", text or "")
+    if not first or first[0] in _SMALL_NAMES:
+        return text
+    return text[0].upper() + text[1:]
+
+
+def tidy(content):
+    """Last touch on the text that ships: no sentence twice in the summary or in the letter,
+    no letter part that breaks off, and no summary, bullet or letter part that starts with a small letter.
+    """
+    c = content.model_copy(deep=True)
+
+    def once(text: str, seen: set[str]) -> str:
+        kept = []
+        for s in _sentences(text or ""):
+            key = s.strip(" .!?").lower()
+            if key not in seen:
+                kept.append(s)
+            seen.add(key)
+        return _capital(" ".join(kept))
+
+    c.tailored_summary = once(c.tailored_summary, set())
+    seen: set[str] = set()
+    for field in ("strongest_match", "concrete_example", "why_this_job", "close"):
+        setattr(
+            c.cover_letter, field, finished(once(getattr(c.cover_letter, field), seen))
+        )
+    for role in c.tailored_experience:
+        for b in role.bullets:
+            b.text = _capital(b.text)
+    for p in c.selected_projects:
+        p.bullets = [_capital(b) for b in p.bullets]
+    return c
+
+
 def autofix(content, fails: list[str], *, master_cv: str, structured: dict):
     """Return (fixed content, list of what was changed). Never adds a fact."""
     c = content.model_copy(deep=True)
@@ -108,9 +150,15 @@ def autofix(content, fails: list[str], *, master_cv: str, structured: dict):
         if f.startswith("unflagged number in bullet:")
     ]
 
+    too_strong = [
+        re.compile(re.escape(f.split(": ", 1)[1]))
+        for f in fails
+        if f.startswith("overclaim (cv):")
+    ]
+
     # summary: drop the sentence that names the bad term, then trim
-    if bad_patterns or internal_cv:
-        pats = bad_patterns + ([_INTERNAL] if internal_cv else [])
+    if bad_patterns or internal_cv or too_strong:
+        pats = bad_patterns + too_strong + ([_INTERNAL] if internal_cv else [])
         new = _drop_sentences(c.tailored_summary, pats, "")
         if new != c.tailored_summary:
             applied.append("summary: removed a sentence naming something your CV lacks")
@@ -124,7 +172,7 @@ def autofix(content, fails: list[str], *, master_cv: str, structured: dict):
 
     def bad_bullet(text: str) -> bool:
         return (
-            any(p.search(text) for p in bad_patterns)
+            any(p.search(text) for p in bad_patterns + too_strong)
             or (internal_cv and bool(_INTERNAL.search(text)))
             or any(text.startswith(u) for u in unflagged)
         )
@@ -200,14 +248,15 @@ def autofix(content, fails: list[str], *, master_cv: str, structured: dict):
     # skills: nothing the master CV does not name
     for g in c.selected_skills:
         keep = [
-            i
+            clean
             for i in g.items
-            if kc.clean_skill(i, master_cv)
+            if (clean := kc.clean_skill(i, master_cv))
             and not any(pt.search(i) for pt in bad_patterns)
         ]
-        if len(keep) != len(g.items):
-            applied.append(f"{g.category}: skill removed")
-            g.items = keep
+        if keep != g.items:
+            what = "removed" if len(keep) != len(g.items) else "worded as in your CV"
+            applied.append(f"{g.category}: skill {what}")
+            g.items = list(dict.fromkeys(keep))
     c.selected_skills = [g for g in c.selected_skills if g.items]
 
     # exact JD spelling: skills items are respelled whole, prose only once (and never plural-only)

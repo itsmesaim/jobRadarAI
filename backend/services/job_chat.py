@@ -1076,7 +1076,7 @@ def append_thread_messages(job: dict, user_id: str, messages: list[dict]) -> lis
         if m["role"] == "assistant" and answers:
             entry["answers"] = answers[:20]
         if m["role"] == "assistant":
-            # Fact-check status (Phase 5) of the reply or its answers; absent on old threads.
+            # Fact-check status of the reply or its answers; absent on old threads.
             if m.get("grounding") in ("passed", "warning", "unchecked"):
                 entry["grounding"] = m["grounding"]
             claims = [str(c)[:300] for c in (m.get("unsupported_claims") or [])][:10]

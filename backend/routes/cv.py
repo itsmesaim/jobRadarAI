@@ -92,7 +92,7 @@ async def upload_cv(
                 raw_text, structured = await process_cv(
                     file_bytes, extension, user=user
                 )
-                # Any readable text parses. Never let it replace a real CV (G1, #70).
+                # Any readable text parses. Never let it replace a real CV.
                 if not (
                     structured.get("experience")
                     or structured.get("projects")

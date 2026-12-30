@@ -1,4 +1,4 @@
-"""P3: the rating sees the job title, company and location, also when the text omits them."""
+"""The rating sees the job title, company and location, also when the text omits them."""
 
 # ruff: noqa: F811  (imported fixtures)
 

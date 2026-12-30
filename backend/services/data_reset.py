@@ -1,4 +1,4 @@
-"""F1 "Reset my data": the account goes back to new. The sign-in, the credits, the counters
+"""The "Reset my data" button: the account goes back to new. The sign-in, the credits, the counters
 and the books stay, so nothing is ever given back."""
 
 from __future__ import annotations

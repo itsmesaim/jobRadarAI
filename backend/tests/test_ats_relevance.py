@@ -231,7 +231,7 @@ async def test_crawl_keeps_only_the_right_role_in_the_right_place(
     assert kept["url"] == "https://x.test/1"
 
 
-# AUDIT #9: "City, ST" is the usual US board format and was dropped.
+# "City, ST" is the usual US board format and was dropped.
 @pytest.mark.parametrize(
     "where",
     [

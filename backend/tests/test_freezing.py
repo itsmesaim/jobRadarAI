@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (pytest fixtures imported from other test files)
-"""#35 and #12: nothing one account sends may stop the app for everyone."""
+"""Nothing one account sends may stop the app for everyone."""
 
 import asyncio
 import io
@@ -119,7 +119,7 @@ def test_a_linked_page_still_gives_its_title_and_text():
     assert (title, text) == ("Dev at Acme", "We need a developer")
 
 
-# ── #12: one small CV file ───────────────────────────────────────────────────
+# ── One small CV file ───────────────────────────────────────────────────
 
 
 def _docx(body_xml: str) -> bytes:

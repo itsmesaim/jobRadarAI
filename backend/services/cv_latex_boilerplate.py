@@ -665,6 +665,9 @@ def personalize_boilerplate(
         specialization = _latex_escape(edu.get("specialization") or "")
         if specialization and specialization.lower() not in degree.lower():
             degree = f"{degree}, {specialization}"
+        dissertation = _latex_escape(edu.get("dissertation") or "")
+        if dissertation:
+            grade_part += f"\\\\\nDissertation: {dissertation}"
         edu_lines.append(
             f"\\textbf{{{degree}}} \\hfill {when}\\\\\n"
             f"{inst}{grade_part}\n\n\\vspace{{3pt}}"
@@ -789,6 +792,7 @@ def assemble_cover_letter_tex(user: dict, job: dict, parsed) -> str:
 
     cl = parsed.cover_letter
     from services.cover_letter import paragraphs
+    from services.jd_extract import posting_company
 
     body = "\n\n".join(paragraphs(cl))
 
@@ -802,7 +806,7 @@ def assemble_cover_letter_tex(user: dict, job: dict, parsed) -> str:
         "{{{DATE_PLACEHOLDER}}}": datetime.now(timezone.utc).strftime("%B %-d, %Y"),
         "{{{ROLE_PLACEHOLDER}}}": _latex_escape(job.get("title") or "the role"),
         "{{{COMPANY_PLACEHOLDER}}}": _latex_escape(
-            job.get("company") or "your company"
+            posting_company(job) or "your company"
         ),
         "{{{BODY_PLACEHOLDER}}}": _latex_escape(body),
     }
@@ -891,6 +895,7 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
             for c in (keyword_coverage.clean_skill(i, master_blob) for i in sg.items)
             if c
         ]
+        sg_items = list(dict.fromkeys(sg_items))
         if not sg_items:
             continue
         sg = sg.model_copy(update={"items": sg_items})

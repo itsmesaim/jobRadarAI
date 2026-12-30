@@ -1,4 +1,4 @@
-"""P4: what the model read from a CV is compared with the uploaded text, and the user can
+"""What the model read from a CV is compared with the uploaded text, and the user can
 review what does not match. Harmless differences of format must not be flagged."""
 
 import json

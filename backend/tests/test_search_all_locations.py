@@ -213,7 +213,7 @@ async def test_jsearch_sends_the_country_of_each_place(mongo_db, monkeypatch):
     }  # fmt: skip
 
 
-# AUDIT #8: the first location filled the scheduled cap, so the others were never asked.
+# The first location filled the scheduled cap, so the others were never asked.
 def _full_page(prefix):
     jd = "We build Python services for logistics customers. " * 8
     calls = {"n": 0}

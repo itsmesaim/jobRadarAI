@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { userApi } from "../api/index";
 import { PREFERENCES_KEY } from "../utils/queryKeys";
 
-/** A user with no saved timezone gets the browser's (#115). The server only fills an empty
+/** A user with no saved timezone gets the browser's. The server only fills an empty
  *  one, so this can never overwrite a choice. */
 export function useBrowserTimezone() {
   const queryClient = useQueryClient();

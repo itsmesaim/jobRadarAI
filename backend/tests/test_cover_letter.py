@@ -218,3 +218,56 @@ def test_missing_the_private_note_for_a_real_gap_is_flagged():
 def test_the_prompt_forbids_gaps_in_the_letter():
     assert "NEVER MENTIONS" in ap.DRAFT_SYSTEM_PROMPT
     assert "private" in ap.DRAFT_SYSTEM_PROMPT.lower()
+
+
+@pytest.mark.parametrize(
+    "text, wanted",
+    [
+        ("I build web apps. It also lists", "I build web apps."),
+        ("I build web apps. It also lists.", "I build web apps."),
+        ("I build web apps. I would like to discuss how my", "I build web apps."),
+        ("I build web apps. My work covers testing, and", "I build web apps."),
+        ("I build web apps. My work covers:", "I build web apps."),
+        ("I build web apps. My work covers testing and.", "I build web apps."),
+        # Whole sentences stay; one that only lacks its full stop gets it.
+        (
+            "I would like to talk about your portal",
+            "I would like to talk about your portal.",
+        ),
+        ("That is the work I am used to.", "That is the work I am used to."),
+        ('They call it "the portal."', 'They call it "the portal."'),
+        ("Can we talk?", "Can we talk?"),
+        (
+            "It also lists retrieval work as preferred.",
+            "It also lists retrieval work as preferred.",
+        ),
+        ("", ""),
+    ],
+)
+def test_no_letter_part_ends_with_an_unfinished_line(text, wanted):
+    from services.pack_fix import tidy
+    from tests.fixtures.pack_cases import junior_case
+
+    assert cl_mod.finished(text) == wanted
+    content = junior_case()["content"].model_copy(deep=True)
+    content.cover_letter.close = text
+    assert tidy(content).cover_letter.close == wanted
+    # A pack saved earlier prints clean too.
+    assert cl_mod.paragraphs(content.cover_letter)[-1].endswith(
+        wanted or content.cover_letter.why_this_job
+    )
+
+
+def test_the_letter_names_the_company_from_the_post():
+    from services.cv_latex_boilerplate import assemble_cover_letter_tex
+    from tests.fixtures.pack_cases import junior_case
+
+    job = {
+        "title": "Developer",
+        "company": "Newline",
+        "full_text": "malomatia is a technology company. Join malomatia in Doha.",
+    }
+    tex = assemble_cover_letter_tex(
+        {"name": "Riley Quinn"}, job, junior_case()["content"]
+    )
+    assert "Developer at malomatia" in tex and "Newline" not in tex

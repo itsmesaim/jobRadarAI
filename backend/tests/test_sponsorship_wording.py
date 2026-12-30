@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (pytest fixtures imported from other test files)
-"""#19 and #20: job posts that offer sponsorship, and the many ways of refusing it."""
+"""Job posts that offer sponsorship, and the many ways of refusing it."""
 
 import pytest
 

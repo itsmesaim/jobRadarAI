@@ -388,7 +388,7 @@ async def test_jooble_page_fetch_follows_public_redirect(monkeypatch):
     assert "Python backend role" in text
 
 
-# AUDIT #14: "From a link" cut the page at 6,000 characters without a word.
+# "From a link" cut the page at 6,000 characters without a word.
 @pytest.mark.anyio
 @pytest.mark.parametrize("length,cut", [(6800, False), (13000, True)])
 async def test_link_text_keeps_12000_characters_and_says_when_cut(

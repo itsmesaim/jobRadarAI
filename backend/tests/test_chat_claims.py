@@ -85,7 +85,7 @@ def test_the_chat_prompt_forbids_nosql_as_a_stand_in():
     assert "never\nsuggest NoSQL work as a stand-in or comparison" in _SYSTEM
 
 
-# AUDIT #32: each of these offered a "skill" for the CV.
+# Each of these offered a "skill" for the CV.
 @pytest.mark.parametrize(
     "message",
     [

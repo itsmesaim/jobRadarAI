@@ -62,3 +62,38 @@ def test_labels_still_win():
         "Acme Ltd",
         "Dublin",
     )
+
+
+MALOMATIA = (
+    "Full Stack Developer\nDoha, Qatar\n"
+    "malomatia is a leading technology services company in Qatar.\n"
+    "At malomatia you will build web portals. Python is a must. Python tests too.\n"
+)
+
+
+def test_a_company_that_writes_its_name_small_is_found():
+    assert extract_fields(MALOMATIA)["company"] == "malomatia"
+
+
+@pytest.mark.parametrize(
+    "company, text, wanted",
+    [
+        # The post never names the saved company and says plainly who is hiring.
+        ("Newline", MALOMATIA, "malomatia"),
+        ("Newline", "Company: Acme Ltd\nBuild things.", "Acme Ltd"),
+        ("", MALOMATIA, "malomatia"),
+        # The post names the saved company, also when it is a board's short name.
+        ("Newline", MALOMATIA + "Newline is our product.", "Newline"),
+        ("acmelabs", "Acme Labs is a software company. Acme Labs hires.", "acmelabs"),
+        ("Acme Labs Ltd", "Acme Labs is a software company.", "Acme Labs Ltd"),
+        # No clear statement: a tool, a heading or "we" never replaces a company.
+        ("Newline", "Kubernetes is a must. Kubernetes runs it all.", "Newline"),
+        ("Newline", "About Benefits\nBenefits are the best. We pay well.", "Newline"),
+        ("Newline", "We are a software company. Our Client is a bank.", "Newline"),
+        ("Newline", "", "Newline"),
+    ],
+)
+def test_the_letter_goes_to_the_company_the_post_names(company, text, wanted):
+    from services.jd_extract import posting_company
+
+    assert posting_company({"company": company, "full_text": text}) == wanted

@@ -1564,7 +1564,7 @@ def test_a_lone_duty_noun_is_not_a_term():
     ) == ["SQL"]
 
 
-# AUDIT #24: true text was rewritten because "node" and "React Native" counted as
+# True text was rewritten because "node" and "React Native" counted as
 # Node.js and React.js.
 def test_a_cluster_node_and_react_native_are_not_node_js_or_react_js():
     text = (

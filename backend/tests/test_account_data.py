@@ -1,5 +1,5 @@
-"""AUDIT T14 and T18: the template upload route, the data export, and a project added
-from chat reaching the next pack (#97). Real routes, no model call."""
+"""The template upload route, the data export, and a project added
+from chat reaching the next pack. Real routes, no model call."""
 
 import httpx
 import pytest

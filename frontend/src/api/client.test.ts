@@ -48,7 +48,7 @@ describe("a request that gets no answer", () => {
 });
 
 describe("saving settings", () => {
-  it("gives up long before other work does (G11)", async () => {
+  it("gives up long before other work does", async () => {
     const { userApi, SAVE_TIMEOUT } = await import("./index");
     expect(SAVE_TIMEOUT).toBeLessThanOrEqual(30_000);
     const call = userApi.updatePreferences({ nationality: "Irish" }).catch((e) => e);

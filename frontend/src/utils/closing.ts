@@ -1,4 +1,4 @@
-// Closing-date badge for a job (Phase 6). Day granularity, computed at render:
+// Closing-date badge for a job. Day granularity, computed at render:
 // no ticking timer.
 
 export type ClosingBadge = { label: string; tone: "warning" | "danger" | "muted" } | null;

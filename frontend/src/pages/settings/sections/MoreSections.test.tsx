@@ -227,7 +227,9 @@ describe("Job search", () => {
     save();
     expect((await screen.findByRole("alert")).textContent).toBe(slow);
     expect(input.value).toBe("Data Engineer");
-    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
   });
 
   it("the rare options sit under Advanced and a bad board link is refused", async () => {

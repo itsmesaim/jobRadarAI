@@ -29,6 +29,7 @@ _ALIASES = {
     "golang": "go",
     "mongo": "mongodb",
     "tf": "terraform",
+    "webapp": "webapplication",
     "react": "reactjs",  # but not in "React Native", see _is_react_native
 }
 
@@ -195,6 +196,10 @@ _CONCEPT_TOOLS = {
         "bigquery",
         "redshift",
     ],
+    "container": ["docker", "podman", "kubernetes", "containerd"],
+    "websocket": ["socket.io"],
+    "versioncontrol": ["git", "github", "gitlab", "bitbucket"],
+    "nosql": ["mongodb", "dynamodb", "cassandra", "couchdb", "firestore"],
 }
 _CONCEPT_KEYS = {
     "cicd": "cicd",
@@ -208,6 +213,14 @@ _CONCEPT_KEYS = {
     "restfulapi": "rest",
     "restapidesign": "rest",
     "sql": "sql",
+    "webservice": "rest",
+    "restfulwebservice": "rest",
+    "container": "container",
+    "containerization": "container",
+    "containerisation": "container",
+    "websocket": "websocket",
+    "versioncontrol": "versioncontrol",
+    "nosql": "nosql",
 }
 _SYN = {
     _strip(k): [
@@ -367,13 +380,88 @@ def skill_in_text(item: str, text: str) -> bool:
 
 def clean_skill(item: str, text: str) -> str | None:
     """The item as it may ship: unchanged if `text` names it, the bare name if only
-    a trailing "(note)" made it fail, else None."""
-    if skill_in_text(item, text):
-        return item
+    a trailing "(note)" made it fail, else None. A limit the CV puts on the skill, such as
+    "(familiar)", always ships with it."""
     base = _PAREN.sub("", item or "").strip()
-    if base and base != item.strip() and skill_in_text(base, text):
-        return base
+    whole = skill_in_text(item, text)
+    if not whole and not (base and skill_in_text(base, text)):
+        return None
+    limit = skill_limit(base, text)
+    if limit and limit.lower() not in item.lower():
+        return f"{base} ({limit})"
+    return item if whole else base
+
+
+# Notes that say "less than full experience".
+_LIMIT = re.compile(
+    r"\b(?:familiar(?:ity)?|basics?(?!\s+auth)|beginner|novice|elementary|introductory|"
+    r"fundamentals|exposure|coursework|tutorials?|theory|theoretical|limited|"
+    r"some experience|not (?:yet )?(?:deployed|used)|(?:currently|still) learning)\b|"
+    r"^learning$",
+    re.I,
+)
+# "PostgreSQL (familiar)" or "Go - basic", as one entry of a list.
+# ponytail: a limit written as a heading ("Familiar: PostgreSQL") is not read; the pack
+# keeps CV category names, so it stays under that heading.
+_NOTED = re.compile(
+    r"([^,;:\n\"()\[\]{}|\u2022]+?)\s*(?:\(([^()\n]{2,80})\)|"
+    r"\s[-\u2013\u2014]\s*([A-Za-z ]{4,30})(?=[,;\n\"]|$))"
+)
+
+
+def _limits(text: str) -> list[tuple[str, str]]:
+    """(what is limited, the note) for each limiting note in `text`."""
+    return [
+        (m[1].strip(), (m[2] or m[3]).strip())
+        for m in _NOTED.finditer(text or "")
+        if _LIMIT.search((m[2] or m[3]).strip())
+    ]
+
+
+def skill_limit(item: str, text: str) -> str | None:
+    """The limit `text` puts on this skill: "familiar" for "PostgreSQL (familiar)"."""
+    want, size = _joined(_tokens(item)), len(_tokens(item))
+    if not want:
+        return None
+    for named, note in _limits(text):
+        parts = [named, *re.split(r"\s+(?:and|or)\s+|\s*[/&]\s*", named)]
+        # the last words only: "I used Kubernetes (basic)" in a sentence
+        keys = {_joined(_tokens(p)) for p in parts} | {_joined(_tokens(named)[-size:])}
+        if want in keys:
+            return note
     return None
+
+
+_STRONG = {
+    "strong", "expert", "expertise", "extensive", "deep", "advanced", "proficient",
+    "proficiency", "mastery", "solid", "seasoned", "fluent",
+}  # fmt: skip
+
+
+def overclaims(text: str, master_text: str) -> list[str]:
+    """Sentences that call a skill strong which the CV limits ("(familiar)")."""
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", text or ""):
+        tokens = _tokens(sentence)
+        if _LIMIT.search(sentence) or not _STRONG & set(tokens):
+            continue
+        near = [
+            (
+                tokens[i + 1 : i + 5]
+                if w not in ("expert", "expertise")
+                else tokens[max(0, i - 2) : i] + tokens[i + 1 : i + 5]
+            )
+            for i, w in enumerate(tokens)
+            if w in _STRONG
+        ]
+        if any(
+            _joined(_tokens(p)) in _compacts(words, _MAX_WINDOW)
+            for named, _ in _limits(master_text)
+            for p in re.split(r"\s+(?:and|or)\s+|\s*[/&]\s*", named)
+            for words in near
+        ):
+            out.append(sentence.strip())
+    return out
 
 
 def split_by_text(terms: list[str], c: dict) -> tuple[list[str], list[str]]:
