@@ -1,6 +1,16 @@
 """What to search for, and a quick relevance check before a found job is stored.
 Shared by the Jooble and JSearch crawlers."""
 
+import re
+
+from services.ats_boards_crawler import (
+    _NEARBY,
+    _NOT_BUILDING,
+    _TEAM_SPLIT,
+    _role_words,
+    _target_roles,
+    title_matches_role,
+)
 from services.cv_parser import flatten_skills, search_skills_from_cv
 from services.jooble_crawler import _mentions
 
@@ -37,22 +47,45 @@ def build_search_terms(user: dict) -> list[str]:
     return unique[:10]
 
 
-def is_relevant_job(full_text: str, user: dict) -> bool:
-    """Lightweight relevance gate before persisting job."""
-    text = full_text.lower()
+# Engineer titles close enough to a software role for the skills in the text to decide.
+_SOFTWARE_ENGINEERING = {
+    "engineer", "platform", "cloud", "devops", "ai", "ml", "product", "systems",
+    "integration", "api", *_NEARBY,
+}  # fmt: skip
 
-    key_skills = user.get("key_skills", [])
-    if not key_skills:
-        cv = user.get("cv", {})
-        structured = cv.get("structured", {})
-        all_skills = flatten_skills(structured.get("skills", []))
+
+def _job_noun(role: str) -> str:
+    """What the job is: "nurse" for "Registered Nurse", "engineer" for a developer."""
+    words = _role_words(role)
+    ordered = [w for w in re.findall(r"[a-z0-9+#]+", role.lower()) if w in words]
+    if "engineer" in words:
+        return "engineer"
+    return ordered[-1] if ordered else ""
+
+
+def is_relevant_job(title: str, full_text: str, user: dict) -> bool:
+    """Relevance gate before storing a job. A title that matches the target role is
+    enough. A merely close title also needs two of the user's skills in the text."""
+    skills = user.get("key_skills") or []
+    if not skills:
+        structured = (user.get("cv") or {}).get("structured", {})
         skip = {"HTML5", "CSS3", "Git / GitHub", "Postman", "Agile / Scrum"}
-        key_skills = [s for s in all_skills if s not in skip][:5]
+        all_skills = flatten_skills(structured.get("skills", []))
+        skills = [s for s in all_skills if s not in skip][:5]
+    roles = _target_roles(user)
+    if roles and title_matches_role({**user, "key_skills": skills}, title):
+        return True
 
-    if key_skills:
-        matches = sum(1 for sk in key_skills if _mentions(sk, text))
-        primary = user.get("primary_role", "").lower()
-        if matches == 0 and primary and not _mentions(primary.split()[0], text):
-            return False
-
-    return True
+    text = full_text.lower()
+    named = sum(1 for sk in skills if _mentions(sk, text))
+    enough = bool(skills) and named >= min(2, len(skills))
+    if not roles:
+        return enough or not skills
+    head = _role_words(_TEAM_SPLIT.split(title, maxsplit=1)[0])
+    wanted = set().union(*(_role_words(r) for r in roles))
+    if not enough or head & (_NOT_BUILDING - wanted):
+        return False
+    nouns = {_job_noun(r) for r in roles}
+    if "engineer" in nouns and "engineer" in head and head <= _SOFTWARE_ENGINEERING:
+        return True
+    return bool((nouns - {"engineer"}) & head)

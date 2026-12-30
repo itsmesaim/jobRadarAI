@@ -31,12 +31,7 @@ from services.job_dedup import (
 from services import search_cache
 from services.job_age import age_prefs, listing_age
 from services.jooble_crawler import _clean_html, _is_relevant_job, _mentions
-from services.markets import (
-    in_the_us,
-    market_for_job,
-    markets_of,
-    names_other_country,
-)
+from services.markets import location_ok as _location_ok
 
 _MAX_PER_BOARD = 40
 _USER_AGENT = (
@@ -101,36 +96,22 @@ def _parse_entry(entry: str) -> tuple[str, str] | None:
     return None
 
 
-def _location_ok(user: dict, location: str) -> bool:
-    """A board lists every office a company has. Keep only the places the user searches.
-
-    No saved places means no filter. A blank location, or "Remote", needs a Remote card.
-    """
-    cards = markets_of(user)
-    if not cards:
-        return True
-    has_remote = any(c["country"] == "Remote" and c.get("active", True) for c in cards)
-    where = (location or "").strip()
-    if not where or "remote" in where.lower():
-        return has_remote
-    card = market_for_job(user, {"location": where})
-    if not card or card["country"] == "Remote":
-        return in_the_us(where) and any(
-            c["country"] == "United States" and c.get("active", True) for c in cards
-        )
-    return not names_other_country(where, card)
-
-
 # Same job under different names; seniority words say nothing about the kind of job.
 _ROLE_SWAPS = (
     (r"full[\s-]*stack", "fullstack"),
     (r"front[\s-]*end", "frontend"),
     (r"back[\s-]*end", "backend"),
+    (r"software development engineer|\bsde\b", "software engineer"),
     (r"\b(?:developer|programmer|dev|swe)\b", "engineer"),
+    (r"\bmern(?:[\s-]*stack)?\b|\bmean[\s-]*stack\b", "fullstack"),
+    (r"\b(?:machine[\s-]*learning|gen(?:erative)?[\s-]*ai|llm|ml)\b", "ai"),
+    (r"\bui(?:\s*/\s*ux)?(?=\s+engineer\b)", "frontend"),
 )
 _ROLE_NOISE = {
     "senior", "junior", "lead", "staff", "principal", "sr", "jr", "associate", "i", "ii",
-    "iii", "the", "a", "an", "and", "of", "for", "in", "at", "remote",
+    "iii", "iv", "the", "a", "an", "and", "of", "for", "in", "at", "remote",
+    "snr", "mid", "graduate", "grad", "intern", "internship", "trainee", "apprentice",
+    "entry", "level", "programme", "program", "registered",
 }  # fmt: skip
 
 
@@ -138,7 +119,8 @@ def _role_words(text: str) -> set[str]:
     text = (text or "").lower()
     for pattern, word in _ROLE_SWAPS:
         text = re.sub(pattern, word, text)
-    return {w for w in re.findall(r"[a-z0-9+#]+", text) if w not in _ROLE_NOISE}
+    words = re.findall(r"[a-z0-9+#]+", text)
+    return {w for w in words if w not in _ROLE_NOISE and not w.isdigit()}
 
 
 def _target_roles(user: dict) -> list[str]:
@@ -155,7 +137,16 @@ _NOT_BUILDING = {
 # Where the job name ends and the team name starts.
 _TEAM_SPLIT = re.compile(r"\s*(?:[,(\[|:]|\s[-\u2013\u2014]\s)\s*")
 # Titles a full stack developer can fairly be shown.
-_NEARBY = {"fullstack", "frontend", "backend", "web", "software"}
+_NEARBY = {
+    "fullstack", "frontend", "backend", "web", "software", "application", "applications",
+}  # fmt: skip
+# MERN and MEAN name their parts, so a title naming one of them is the user's job too.
+_MERN = re.compile(r"\bmern\b|\bmean[\s-]*stack\b", re.I)
+_MERN_PARTS = ["React", "Node", "Node.js", "MongoDB"]
+# A React developer is a frontend developer.
+_FRONTEND_STACKS = {"react", "angular", "vue"}
+# Another job even when the title holds the whole of the user's role ("Nurse Manager").
+_ANOTHER_JOB = {"manager", "director", "head", "recruiter", "recruiting"}
 
 
 def title_matches_role(user: dict, title: str) -> bool:
@@ -171,11 +162,20 @@ def title_matches_role(user: dict, title: str) -> bool:
     words = _role_words(title)
     roles = _target_roles(user)
     skills = user.get("key_skills") or []
+    if any(_MERN.search(r) for r in roles):
+        skills = [*skills, *_MERN_PARTS]
     if roles:
         wanted = set().union(*(_role_words(r) for r in roles))
         # Only the job name counts: "Software Engineer, Customer Platform" is a developer
         # job on the customer platform team, "Sales Engineer - AWS" is a sales job.
         head = _role_words(_TEAM_SPLIT.split(title, maxsplit=1)[0])
+        # Outside engineering the word before the job is a field, not another job:
+        # "Business Data Analyst", "Management Accountant", "Sales and Marketing Executive".
+        if not head & (_ANOTHER_JOB - wanted) and any(
+            need and "engineer" not in need and need <= head
+            for need in map(_role_words, roles)
+        ):
+            return True
         if head & (_NOT_BUILDING - wanted):
             return False
         for role in roles:
@@ -184,10 +184,13 @@ def title_matches_role(user: dict, title: str) -> bool:
                 return True
             if "engineer" not in need or "engineer" not in words:
                 continue
-            # "Software Engineer" is every engineer role's plain form.
-            if words <= {"software", "engineer"}:
+            # "Software Engineer" is every engineer role's plain form, with or without
+            # a team name after it.
+            if (head if "engineer" in head else words) <= {"software", "engineer"}:
                 return True
             if "fullstack" in need and words & _NEARBY:
+                return True
+            if need & _FRONTEND_STACKS and "frontend" in words:
                 return True
             if any(_mentions(sk, title) for sk in skills):
                 return True  # React Developer, for someone who lists React

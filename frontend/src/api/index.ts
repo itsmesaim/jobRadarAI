@@ -164,7 +164,7 @@ export const jobsApi = {
     exclude_terminal?: boolean;
     job_id?: string;
     sort?: "score" | "newest";
-    age?: "active" | "old" | "all";
+    age?: "active" | "old" | "all" | "filtered";
   }) => {
     const res = await api.get("/jobs", { params });
     return res.data as JobsResponse;

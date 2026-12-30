@@ -20,13 +20,15 @@ from services import jsearch_budget, search_cache, search_plan
 from services import source_errors as se
 from services.jd_text import is_incomplete_jd
 from services.job_dedup import content_fingerprint, hash_url, insert_job_if_new
-from services.markets import search_locations
-from services.countries import code_in_text
+from services.markets import home_search, location_ok, search_locations
+from services.countries import ISO_CODES, canonical_country, code_in_text
+from services.job_age import age_prefs, listing_age
 from services.job_match import build_search_terms, is_relevant_job
 from services.markets import _US_CODES, _US_STATES
 
 BASE_URL = "https://api.openwebninja.com/jsearch"
 SOURCE = "jsearch"
+_COUNTRY_OF_CODE = {code: name for name, code in ISO_CODES.items()}
 CACHE_MAX_AGE = 24 * 3600  # scheduled and manual searches alike
 
 
@@ -41,6 +43,12 @@ def _jobs_of(data: dict) -> list[dict]:
     """search-v2 answers {"data": {"jobs": [...], "cursor": ...}}; the old shape was a bare list."""
     d = (data or {}).get("data") or []
     return (d.get("jobs") or []) if isinstance(d, dict) else d
+
+
+def _country_of(job: dict) -> str:
+    """JSearch's own country for the job ("IN"), as our name for it, or "" when unsaid."""
+    raw = str(job.get("job_country") or "").strip()
+    return _COUNTRY_OF_CODE.get(raw.lower()) or canonical_country(raw) or ""
 
 
 def _location_of(job: dict, fallback: str) -> str:
@@ -119,7 +127,8 @@ async def crawl_jobs_for_user_jsearch(
     manual = trigger == "manual"
     capped = False  # the month is used up: serve the cache, make no real call
 
-    found = stored = skipped = 0
+    found = stored = skipped = new_old = 0
+    old_days = age_prefs(user)["old"]
     errors: list[dict] = []
 
     def _at_cap(limit: int | None) -> bool:
@@ -220,12 +229,18 @@ async def crawl_jobs_for_user_jsearch(
                     skipped += 1
                     continue
                 posted = _posted_at(job)
-                if _too_old(posted) or not is_relevant_job(text, user):
+                title = job.get("job_title") or "Unknown Role"
+                if _too_old(posted) or not is_relevant_job(title, text, user):
                     skipped += 1
                     continue
-                title = job.get("job_title") or "Unknown Role"
                 company = job.get("employer_name") or ""
-                location = _location_of(job, raw_location)
+                country_name = _country_of(job)
+                location = _location_of(job, "")
+                remote = bool(job.get("job_is_remote"))
+                if not location_ok(user, location, country_name, remote):
+                    skipped += 1
+                    continue
+                location = location or country_name or "Remote"
                 doc = {
                     "title": title,
                     "url": url,
@@ -239,7 +254,9 @@ async def crawl_jobs_for_user_jsearch(
                     "location": location,
                     "source": SOURCE,
                     "query": term,
-                    "search_location": raw_location,
+                    "search_location": home_search(
+                        user, raw_location, location, country_name
+                    ),
                     "crawled_at": datetime.now(timezone.utc),
                     "posted_at": posted,
                     "crawled_by": user_id,
@@ -247,8 +264,16 @@ async def crawl_jobs_for_user_jsearch(
                 }
                 if await insert_job_if_new(db, doc):
                     stored += 1
+                    if listing_age(doc)[0] >= old_days:
+                        new_old += 1  # stored, but it opens in Old jobs: say so
                 else:
                     skipped += 1
             await _log(True, len(_jobs_of(data)), stored - stored_before)
 
-    return {"found": found, "stored": stored, "skipped": skipped, "errors": errors}
+    return {
+        "found": found,
+        "stored": stored,
+        "skipped": skipped,
+        "new_old": new_old,
+        "errors": errors,
+    }

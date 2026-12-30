@@ -10,6 +10,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   primary_role: "",
   secondary_roles: [],
   use_salary_in_rating: false,
+  auto_score: true,
   key_skills: [],
   experience_level: "mid",
   nationality: "",

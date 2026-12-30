@@ -15,6 +15,11 @@ from config import settings
 from database import get_database
 from deps import get_current_user
 from services import search_cache
+from services.job_filters import (
+    level_hidden_query,
+    not_level_hidden,
+    not_level_hidden_for,
+)
 from services.job_age import SAVED_STATUSES, WAITING_STATUSES, age_prefs
 from services.rating import rateable_jobs
 from services import source_errors as se
@@ -53,6 +58,7 @@ async def get_apply_soon_count(db, user_id: str, since: datetime | None = None) 
         "$and": [
             {"$or": [{status_key: {"$exists": False}}, {status_key: "NEW"}]},
             {"$or": open_q["$or"]},
+            await not_level_hidden_for(db, user_id),
         ],
     }
     if since:
@@ -158,13 +164,8 @@ async def manual_search(user=Depends(get_current_user)):
     charged = False
     try:
         # Cards exist but all are off: say so before anything is charged.
-        # The user's own career boards need no country, so they can still be searched. The
-        # built-in boards are filtered by country, so they do not count here.
-        if (
-            user.get("markets")
-            and not search_locations(user)
-            and not user.get("ats_boards")
-        ):
+        # Every board, the user's own too, is filtered by the enabled countries.
+        if user.get("markets") and not search_locations(user):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Switch on at least one country in Settings, then search.",
@@ -178,6 +179,7 @@ async def manual_search(user=Depends(get_current_user)):
                 detail=message,
             )
         charged = True
+        started = datetime.now(timezone.utc)
 
         # Jooble + JSearch + company boards (Greenhouse/Lever/Ashby).
         result_jooble, result_ats, result_js = await asyncio.gather(
@@ -223,8 +225,14 @@ async def manual_search(user=Depends(get_current_user)):
         + result_js["skipped"],
         "ats_boards": result_ats.get("boards", 0),
         # New jobs that were already old on arrival: stored, shown under Old jobs.
-        "new_old": result_ats.get("new_old", 0),
+        "new_old": result_ats.get("new_old", 0) + result_js.get("new_old", 0),
     }
+    hidden = level_hidden_query(user)
+    new_hidden = 0
+    if hidden and stored_now:
+        new_hidden = await db.jobs.count_documents(
+            {"crawled_by": user_id, "crawled_at": {"$gte": started}, "$and": [hidden]}
+        )
 
     await db.users.update_one(
         {"_id": ObjectId(user_id)},
@@ -239,6 +247,8 @@ async def manual_search(user=Depends(get_current_user)):
         "found": result["found"],
         "stored": result["stored"],
         "skipped": result["skipped"],
+        "new_old": result["new_old"],
+        "new_hidden": new_hidden,
         "ats_boards": result.get("ats_boards", 0),
         "searches_remaining": usage.get("search_limit", 0)
         - usage.get("searches_used", 0),
@@ -267,7 +277,11 @@ async def crawl_status(user=Depends(get_current_user)):
     hidden_key = f"hidden_{user_id}"
     rating_key = f"ratings.{user_id}.score"
     status_key = f"status_{user_id}"
-    base_filter = {"crawled_by": user_id, hidden_key: {"$ne": True}}
+    base_filter = {
+        "crawled_by": user_id,
+        hidden_key: {"$ne": True},
+        "$and": [not_level_hidden(user)],
+    }
 
     total_jobs = await db.jobs.count_documents(base_filter)
     apply_soon_count = await get_apply_soon_count(db, user_id)
@@ -308,12 +322,22 @@ async def crawl_status(user=Depends(get_current_user)):
     token_unlimited = is_full or usage.get("unlimited")
     crawl_doc = (
         await db.users.find_one(
-            {"_id": ObjectId(user_id)}, {"tasks": 1, "crawl_status": 1}
+            {"_id": ObjectId(user_id)},
+            {"tasks": 1, "crawl_status": 1, "last_auto_score": 1},
         )
         or {}
     )
     last_errors = (crawl_doc.get("crawl_status") or {}).get("errors") or []
+    # Only the scoring run that followed the last search counts.
+    run = crawl_doc.get("last_auto_score")
+    searched = user.get("last_crawl_at")
+    scoring = (
+        {"scored": run["scored"], "failed": run["failed"]}
+        if run and (not searched or run["at"] >= searched)
+        else None
+    )
     return {
+        "last_search_scoring": scoring,
         "jooble_enabled": settings.jooble_enabled,
         "last_crawl_at": user.get("last_crawl_at"),
         "crawl_in_progress": task_running(crawl_doc, "crawl", CRAWL_STALE_SECONDS),

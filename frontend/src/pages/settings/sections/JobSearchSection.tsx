@@ -13,6 +13,7 @@ export const JOB_SEARCH_FIELDS = [
   "primary_role",
   "secondary_roles",
   "experience_level",
+  "auto_score",
   "work_mode",
   "key_skills",
   "avoid_industries",
@@ -201,6 +202,30 @@ export function JobSearchSection() {
               </button>
             ))}
           </div>
+        )}
+      </EditableRow>
+
+      <EditableRow
+        id="auto-score"
+        label="Auto-scoring"
+        hint="Scoring uses AI credits"
+        summary={
+          prefs.auto_score === false
+            ? "Off. Use Score the rest when you want scores"
+            : "On. The best new jobs are scored after each search"
+        }
+        source={{ auto_score: prefs.auto_score !== false }}
+        onSave={saveRow}
+      >
+        {({ draft, update }) => (
+          <label className="s2-check">
+            <input
+              type="checkbox"
+              checked={draft.auto_score}
+              onChange={(e) => update({ auto_score: e.target.checked })}
+            />
+            Score the best new jobs after a search
+          </label>
         )}
       </EditableRow>
 

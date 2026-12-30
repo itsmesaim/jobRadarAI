@@ -64,6 +64,7 @@ export interface Job {
   apply_pack_ready?: boolean;
   apply_pack_in_progress?: boolean;
   closes_at?: string | null; // closing date parsed from the listing
+  years_asked?: number | null; // more experience than the user's level asks for
   listing_closed?: boolean; // the user's "Build CV" liveness check found it closed
   cv_generated_at?: string; // only present on GET /jobs/apply-packs
   apply_pack_ats?: ApplyPackAts | null;
@@ -138,6 +139,7 @@ export interface JobsResponse {
   pages: number;
   account_total?: number;
   old_total?: number; // jobs in Old jobs
+  filtered_total?: number;
   old_new?: number; // of those, found since you last opened Old jobs
 }
 export interface WorkMode {
@@ -175,6 +177,7 @@ export interface UserPreferences {
   followup_days?: number;
   saved_followup_days?: number;
   use_salary_in_rating?: boolean;
+  auto_score?: boolean;
   key_skills: string[];
   experience_level: "intern" | "graduate" | "junior" | "mid" | "senior";
   nationality: string;

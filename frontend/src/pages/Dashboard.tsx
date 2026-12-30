@@ -27,7 +27,7 @@ import { getReadyGaps } from "../utils/profileCompleteness";
 import { PREFERENCES_KEY } from "../utils/queryKeys";
 
 type ScoreFilterId = "6plus" | "7plus" | "8plus" | "below6" | "unrated" | "all";
-type ViewMode = "active" | "all" | "old";
+type ViewMode = "active" | "all" | "old" | "filtered";
 
 const SCORE_FILTER_OPTS: {
   id: ScoreFilterId;
@@ -349,8 +349,9 @@ export function Dashboard() {
 
   // exclude_terminal = active view + no specific status selected
   const excludeTerminal = viewMode === "active" && !statusFilter;
-  // Active hides Old jobs, Everything shows them too, Old jobs shows only them.
-  const ageParam = viewMode === "old" ? "old" : viewMode === "all" ? "all" : "active";
+  // Active hides Old jobs, Everything shows them too. Old jobs and Hidden by filters
+  // show only their own.
+  const ageParam = viewMode;
 
   const hasActiveFilters =
     scoreFilter !== "all" ||
@@ -423,14 +424,17 @@ export function Dashboard() {
           (res.stored > 0
             ? `Added ${count(res.stored, "new job")} (checked ${checked})`
             : `Checked ${checked}, no new matches`) +
-            (res.new_old > 0 ? ` (${res.new_old} already old, see Old jobs)` : ""),
+            (res.new_old > 0 ? ` (${res.new_old} already old, see Old jobs)` : "") +
+            (res.new_hidden > 0
+              ? ` (${res.new_hidden} above your level, see Hidden by filters)`
+              : ""),
         );
       }
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
       queryClient.invalidateQueries({ queryKey: ["kanban"] });
       queryClient.invalidateQueries({ queryKey: ["crawl-status"] });
 
-      if (res.stored <= 0) return;
+      if (res.stored <= 0 || prefs?.auto_score === false) return;
 
       try {
         const status = await crawlerApi.status();
@@ -587,6 +591,16 @@ export function Dashboard() {
   const followUps: number = usage?.stale_followup_count ?? 0;
 
   const unratedCount = usage?.unrated_count ?? 0;
+  // What the scoring run after the last search did; null when there was none.
+  const scoring = (usage as any)?.last_search_scoring;
+  const scoringNote =
+    prefs?.auto_score === false
+      ? "Auto-scoring is off."
+      : scoring?.scored > 0
+        ? `We scored ${scoring.scored} job${scoring.scored === 1 ? "" : "s"} from your last search.`
+        : scoring?.failed
+          ? "Scoring did not work after your last search."
+          : "These jobs have not been scored yet.";
   const restCredits: number | null = (usage as any)?.score_rest_credits ?? null;
   const restLabel = scoreRestLabel(unratedCount, restCredits);
   const activeAccountCount = usage?.active_count ?? data?.account_total ?? 0;
@@ -646,6 +660,7 @@ export function Dashboard() {
   const invalidateJobs = () => {
     queryClient.invalidateQueries({ queryKey: ["jobs"] });
     queryClient.invalidateQueries({ queryKey: ["kanban"] });
+    queryClient.invalidateQueries({ queryKey: ["crawl-status"] }); // holds the unscored count
   };
 
   return (
@@ -707,8 +722,8 @@ export function Dashboard() {
                   Score your {unratedCount} new job{unratedCount === 1 ? "" : "s"}
                 </h1>
                 <p className="dn-lead">
-                  We scored the closest matches for you. The rest wait here, so you only spend
-                  credits on the jobs you want scored.
+                  {scoringNote} Score the ones waiting here when you want to, so you only spend
+                  credits on jobs you care about.
                 </p>
                 <div className="dn-actions">
                   <button
@@ -851,7 +866,11 @@ export function Dashboard() {
             {data ? (
               <>
                 {data.total} job{data.total === 1 ? "" : "s"}
-                {hasActiveFilters ? " match your filters" : " in your list"}
+                {!hasActiveFilters
+                  ? " in your list"
+                  : data.total === 1
+                    ? " matches your filters"
+                    : " match your filters"}
                 {lastCrawlLabel ? `. ${lastCrawlLabel}.` : "."}
               </>
             ) : (
@@ -1038,6 +1057,18 @@ export function Dashboard() {
                   </span>
                 ) : null}
               </button>
+              <button
+                type="button"
+                className={viewMode === "filtered" ? "on" : ""}
+                onClick={() => {
+                  setViewMode("filtered");
+                  setStatusFilter(undefined);
+                  setJobIdFilter(undefined);
+                  setPage(1);
+                }}
+              >
+                Hidden by filters ({data?.filtered_total ?? 0})
+              </button>
             </div>
             {hasActiveFilters && (
               <button type="button" onClick={clearAllFilters} className="dn-fclear">
@@ -1063,11 +1094,13 @@ export function Dashboard() {
             {hasActiveFilters ? <SlidersHorizontal size={28} /> : <Briefcase size={28} />}
           </div>
           <h2 className="dash-empty-title">
-            {hasActiveFilters
-              ? activeAccountCount > 0
-                ? `${activeAccountCount} job${activeAccountCount === 1 ? " is" : "s are"} hidden by your filters`
-                : "No jobs match these filters"
-              : "No jobs yet"}
+            {viewMode === "filtered"
+              ? "Nothing is hidden by your level"
+              : hasActiveFilters
+                ? activeAccountCount > 0
+                  ? `${activeAccountCount} job${activeAccountCount === 1 ? " is" : "s are"} hidden by your filters`
+                  : "No jobs match these filters"
+                : "No jobs yet"}
           </h2>
           <p className="dash-empty-text">
             {hasActiveFilters
@@ -1126,6 +1159,7 @@ export function Dashboard() {
                   key={job.id}
                   job={job}
                   variant="row"
+                  filtered={viewMode === "filtered"}
                   onStatusChange={invalidateJobs}
                   onHidden={invalidateJobs}
                 />
@@ -1151,6 +1185,7 @@ export function Dashboard() {
                       key={job.id}
                       job={job}
                       variant="row"
+                      filtered={viewMode === "filtered"}
                       onStatusChange={invalidateJobs}
                       onHidden={invalidateJobs}
                     />

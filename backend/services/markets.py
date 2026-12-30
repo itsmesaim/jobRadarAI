@@ -10,7 +10,7 @@ import re
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from services.countries import canonical_country
+from services.countries import ALIASES, COUNTRIES, canonical_country
 from services.work_rights import _ALIAS, _COUNTRY_WORDS, _canon
 from services.work_rights import has_word as _has
 
@@ -276,3 +276,188 @@ def in_the_us(location: str) -> bool:
     if any(_has(location, st) for st in _US_STATES):
         return True
     return any(part.strip() in _US_CODES for part in re.split(r"[,/|]", location))
+
+
+_EU = (
+    "Austria, Belgium, Bulgaria, Croatia, Cyprus, Czech Republic, Denmark, Estonia, "
+    "Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, "
+    "Luxembourg, Malta, Netherlands, Poland, Portugal, Romania, Slovakia, Slovenia, "
+    "Spain, Sweden"
+)
+_EUROPE = (
+    _EU + ", Albania, Andorra, Belarus, Bosnia and Herzegovina, Iceland, Kosovo, "
+    "Liechtenstein, Moldova, Monaco, Montenegro, North Macedonia, Norway, Russia, "
+    "San Marino, Serbia, Switzerland, Ukraine, United Kingdom, Vatican City"
+)
+_MIDDLE_EAST = (
+    "Bahrain, Iran, Iraq, Israel, Jordan, Kuwait, Lebanon, Oman, Palestine, Qatar, "
+    "Saudi Arabia, Syria, Turkey, United Arab Emirates, Yemen"
+)
+_AFRICA = (
+    "Algeria, Angola, Benin, Botswana, Burkina Faso, Burundi, Cameroon, Cape Verde, "
+    "Central African Republic, Chad, Comoros, Congo, Democratic Republic of the Congo, "
+    "Djibouti, Egypt, Equatorial Guinea, Eritrea, Eswatini, Ethiopia, Gabon, Gambia, "
+    "Ghana, Guinea, Guinea-Bissau, Ivory Coast, Kenya, Lesotho, Liberia, Libya, "
+    "Madagascar, Malawi, Mali, Mauritania, Mauritius, Morocco, Mozambique, Namibia, "
+    "Niger, Nigeria, Rwanda, Sao Tome and Principe, Senegal, Seychelles, Sierra Leone, "
+    "Somalia, South Africa, South Sudan, Sudan, Tanzania, Togo, Tunisia, Uganda, "
+    "Zambia, Zimbabwe"
+)
+_SE_ASIA = (
+    "Brunei, Cambodia, Indonesia, Laos, Malaysia, Myanmar, Philippines, Singapore, "
+    "Thailand, Timor-Leste, Vietnam"
+)
+_ASIA = (
+    _SE_ASIA + ", Afghanistan, Armenia, Azerbaijan, Bangladesh, Bhutan, China, "
+    "Georgia, Hong Kong, India, Japan, Kazakhstan, Kyrgyzstan, Macau, Maldives, "
+    "Mongolia, Nepal, North Korea, Pakistan, South Korea, Sri Lanka, Taiwan, "
+    "Tajikistan, Turkmenistan, Uzbekistan"
+)
+_OCEANIA = (
+    "Australia, Fiji, Kiribati, Marshall Islands, Micronesia, Nauru, New Zealand, "
+    "Palau, Papua New Guinea, Samoa, Solomon Islands, Tonga, Tuvalu, Vanuatu"
+)
+_CARIBBEAN = (
+    "Antigua and Barbuda, Bahamas, Barbados, Cuba, Dominica, Dominican Republic, "
+    "Grenada, Haiti, Jamaica, Puerto Rico, Saint Kitts and Nevis, Saint Lucia, "
+    "Saint Vincent and the Grenadines, Trinidad and Tobago"
+)
+_CENTRAL_AMERICA = (
+    "Belize, Costa Rica, El Salvador, Guatemala, Honduras, Nicaragua, Panama"
+)
+_SOUTH_AMERICA = (
+    "Argentina, Bolivia, Brazil, Chile, Colombia, Ecuador, Guyana, Paraguay, Peru, "
+    "Suriname, Uruguay, Venezuela"
+)
+_LATAM = f"{_SOUTH_AMERICA}, {_CENTRAL_AMERICA}, Mexico, Cuba, Dominican Republic"
+_NORTH_AMERICA = "United States, Canada, Mexico"
+_AMERICAS = f"{_NORTH_AMERICA}, {_LATAM}, {_CARIBBEAN}"
+_REGIONS = {
+    "eu": _EU,
+    "european union": _EU,
+    "eea": _EU + ", Iceland, Liechtenstein, Norway",
+    "europe": _EUROPE,
+    "european": _EUROPE,
+    "emea": f"{_EUROPE}, {_MIDDLE_EAST}, {_AFRICA}",
+    "dach": "Germany, Austria, Switzerland",
+    "nordics": "Denmark, Finland, Iceland, Norway, Sweden",
+    "benelux": "Belgium, Netherlands, Luxembourg",
+    "middle east": _MIDDLE_EAST,
+    "mena": f"{_MIDDLE_EAST}, Algeria, Egypt, Libya, Morocco, Tunisia",
+    "gcc": "Bahrain, Kuwait, Oman, Qatar, Saudi Arabia, United Arab Emirates",
+    "gulf": "Bahrain, Kuwait, Oman, Qatar, Saudi Arabia, United Arab Emirates",
+    "africa": _AFRICA,
+    "asia": _ASIA,
+    "southeast asia": _SE_ASIA,
+    "south east asia": _SE_ASIA,
+    "apac": f"{_ASIA}, {_OCEANIA}",
+    "asia pacific": f"{_ASIA}, {_OCEANIA}",
+    "oceania": _OCEANIA,
+    "anz": "Australia, New Zealand",
+    "caribbean": _CARIBBEAN,
+    "central america": _CENTRAL_AMERICA,
+    "south america": _SOUTH_AMERICA,
+    "latin america": _LATAM,
+    "latam": _LATAM,
+    "north america": _NORTH_AMERICA,
+    "americas": _AMERICAS,
+}
+_REMOTE_TEXT = re.compile(
+    r"remote|anywhere|worldwide|\bglobal(?:ly)?\b|work[\s-]+from[\s-]+home|\bwfh\b",
+    re.I,
+)
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"[^\W\d_]+", text.lower()))
+
+
+def _phrases() -> list[tuple[str, frozenset[str]]]:
+    """Every way a country or region is written, longest first."""
+    out = {_words(c): frozenset([c]) for c in COUNTRIES}
+    out |= {_words(a): frozenset([c]) for a, c in ALIASES.items()}
+    out |= {
+        _words(state): frozenset(["United States"])
+        for state in _US_STATES - {"georgia"}
+    }
+    out |= {
+        _words(name): frozenset(c.strip() for c in countries.split(","))
+        for name, countries in _REGIONS.items()
+    }
+    return sorted(out.items(), key=lambda item: len(item[0]), reverse=True)
+
+
+def _named_countries(where: str) -> set[str]:
+    """The countries a location names, through a country, region or US state. A city only
+    counts when none of those is written ("Dublin, Ohio" is not Ireland)."""
+    text = f" {_words(where)} "
+    found: set[str] = set()
+    for phrase, countries in _PHRASES:
+        if f" {phrase} " in text:
+            found |= countries
+            text = text.replace(f" {phrase} ", " | ")
+    if any(part.strip() in _US_CODES for part in re.split(r"[,/|()\-]", where)):
+        found.add("United States")
+    if not found:
+        found = {
+            canonical_country(country) or country.title()
+            for country, words in _COUNTRY_WORDS.items()
+            if any(_has(where, w) for w in words)
+        }
+    return {_canon(c) for c in found}
+
+
+def location_ok(
+    user: dict, location: str, country: str = "", remote: bool = False
+) -> bool:
+    """Is a found job somewhere an enabled card covers? `country` is the source's own
+    answer. "Remote" that names a country or region needs an enabled country in it; with no
+    place the source's `country` must be enabled, or with no country the Remote card. No location at all needs the Remote card too, and no
+    cards at all means no filter."""
+    cards = markets_of(user)
+    if not cards:
+        return True
+    on = [c for c in cards if c.get("active", True)]
+    off = [c for c in cards if not c.get("active", True) and c["country"] != "Remote"]
+    enabled = {_canon(c["country"]) for c in on}
+    where = (location or "").strip()
+    remote = remote or bool(_REMOTE_TEXT.search(where))
+    if not remote:
+        if country:
+            return _canon(country) in enabled
+        if not where:
+            return "remote" in enabled
+
+    places = [c for c in on if c["country"] != "Remote"]
+    card = market_for_job({"markets": places}, {"location": where})
+    if card and not names_other_country(where, card):
+        return True
+    if not remote:
+        return in_the_us(where) and "united states" in enabled
+
+    named = _named_countries(where)
+    if named:
+        return bool(named & enabled)
+    if country:
+        return _canon(country) in enabled
+    # A town on a switched-off card still counts as naming it.
+    return (
+        "remote" in enabled
+        and market_for_job({"markets": off}, {"location": where}) is None
+    )
+
+
+def home_search(user: dict, searched: str, location: str, country: str) -> str:
+    """The search a job belongs under: the one that found it, unless the job really is in
+    another enabled country (then that country's, so rating uses the right work rights)."""
+    on = {"markets": [c for c in markets_of(user) if c.get("active", True)]}
+    real = market_for_job(on, {"location": location, "country": country})
+    found_by = market_for_job(on, {"search_location": searched})
+    if real and found_by and real["country"] == found_by["country"]:
+        return searched
+    if real:
+        return _search_strings(real)[0]
+    return "Remote" if "remote" in location.lower() else searched
+
+
+_PHRASES = _phrases()

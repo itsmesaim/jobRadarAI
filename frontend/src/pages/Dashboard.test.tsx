@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   status: vi.fn(),
   prefs: vi.fn(),
   cv: vi.fn(),
+  unhide: vi.fn(),
+  rateAll: vi.fn(),
 }));
 const unfaked = vi.hoisted(() => [] as string[]);
 vi.mock("../api/index", () => {
@@ -25,7 +27,12 @@ vi.mock("../api/index", () => {
       has: () => true,
     });
   return {
-    jobsApi: api({ list: h.list }),
+    jobsApi: api({
+      list: h.list,
+      unhide: h.unhide,
+      rateAll: h.rateAll,
+      markOldSeen: async () => {},
+    }),
     cvApi: api({ get: () => h.cv() }),
     // Never answers, so the "finish setup first" gate stays out of the way.
     userApi: api({ getPreferences: () => h.prefs() }),
@@ -229,5 +236,116 @@ describe("a new account on a phone", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Upload your CV" }));
     expect(at).toBe("/settings?section=profile");
+  });
+});
+
+describe("jobs hidden by filters", () => {
+  const open = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: /^Filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Hidden by filters (1)" }));
+  };
+
+  it("lists them and brings one back", async () => {
+    h.list.mockImplementation(async (p: { age?: string }) => ({
+      ...page([job({ title: p.age === "filtered" ? "Senior Engineer" : "Data Engineer" })]),
+      filtered_total: 1,
+    }));
+    h.unhide.mockReset().mockResolvedValue(undefined);
+    mount();
+    await open();
+    expect(await screen.findByText("Senior Engineer")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Not for me" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show anyway Senior Engineer" }));
+    await waitFor(() => expect(h.unhide).toHaveBeenCalledWith("j1"));
+  });
+
+  it("updates the count of jobs to score after Show anyway", async () => {
+    h.list.mockResolvedValue({ ...page([job({ title: "Senior Engineer" })]), filtered_total: 1 });
+    h.unhide.mockReset().mockResolvedValue(undefined);
+    mount();
+    await open();
+    await screen.findByText("Senior Engineer");
+    const before = h.status.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Show anyway Senior Engineer" }));
+    await waitFor(() => expect(h.status.mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it("says one job matches, not match", async () => {
+    h.list.mockResolvedValue({
+      ...page([job({ title: "Senior Engineer" })]),
+      total: 1,
+      filtered_total: 1,
+    });
+    mount();
+    await open();
+    expect(await screen.findByText(/1 job matches your filters/)).toBeTruthy();
+  });
+
+  it("marks a job that asks for more years", async () => {
+    h.list.mockResolvedValue(page([job({ years_asked: 5 })]));
+    mount();
+    expect(await screen.findByText("Asks for 5+ years")).toBeTruthy();
+  });
+});
+
+describe("after a search", () => {
+  const search = async (autoScore: boolean) => {
+    h.prefs.mockResolvedValue({
+      ...DEFAULT_PREFS,
+      primary_role: "Developer",
+      experience_level: "junior",
+      nationality: "Irish",
+      markets: [{ country: "Ireland", active: true, sponsorship: "not_needed", cities: [] }],
+      auto_score: autoScore,
+    });
+    h.list.mockResolvedValue(page([job({})]));
+    h.search.mockResolvedValue({ found: 9, stored: 4, new_old: 2, new_hidden: 1 });
+    h.rateAll.mockReset().mockResolvedValue({ will_rate_up_to: 0 });
+    h.status.mockResolvedValue({ rating_limit: 10, ratings_used: 0 });
+    mount();
+    await screen.findByText("Data Engineer");
+    fireEvent.click(screen.getByRole("button", { name: "Look for new jobs" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    await tick(50);
+  };
+
+  it("says how many of the new jobs are old or hidden", async () => {
+    await search(true);
+    expect(toast.success).toHaveBeenCalledWith(
+      "Added 4 new jobs (checked 9 openings) (2 already old, see Old jobs)" +
+        " (1 above your level, see Hidden by filters)",
+    );
+    expect(h.rateAll).toHaveBeenCalled();
+  });
+
+  it("scores nothing when auto-scoring is off", async () => {
+    await search(false);
+    expect(h.rateAll).not.toHaveBeenCalled();
+  });
+});
+
+describe("what the dashboard says about scoring", () => {
+  const lead = async (scoring: object | null, autoScore = true) => {
+    h.prefs.mockResolvedValue({ ...DEFAULT_PREFS, auto_score: autoScore });
+    // limit 1 is the "next step" query: with no strong match the lead is about scoring.
+    h.list.mockImplementation(async (p: { limit: number }) =>
+      page(p.limit === 1 ? [] : [job({})]),
+    );
+    h.status.mockResolvedValue({ unrated_count: 4, last_search_scoring: scoring });
+    mount();
+    await screen.findByRole("heading", { name: "Score your 4 new jobs" });
+  };
+
+  it.each([
+    [{ scored: 3, failed: false }, true, "We scored 3 jobs from your last search."],
+    [{ scored: 1, failed: false }, true, "We scored 1 job from your last search."],
+    [{ scored: 0, failed: true }, true, "Scoring did not work after your last search."],
+    [{ scored: 0, failed: false }, true, "These jobs have not been scored yet."],
+    [null, true, "These jobs have not been scored yet."],
+    [{ scored: 3, failed: false }, false, "Auto-scoring is off."],
+  ])("after %j with auto-scoring %s", async (scoring, autoScore, text) => {
+    await lead(scoring, autoScore);
+    expect(await screen.findByText(new RegExp(text))).toBeTruthy();
+    if (!text.startsWith("We scored")) expect(screen.queryByText(/We scored/)).toBeNull();
   });
 });

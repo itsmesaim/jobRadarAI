@@ -106,3 +106,10 @@ async def test_bulk_scoring_shows_as_running_until_it_ends(mongo_db, monkeypatch
     await rating.rate_all_jobs_for_user({"_id": uid})
     assert "rate_all" in seen[0]
     assert not (await mongo_db.users.find_one({"_id": uid}))["tasks"]
+
+
+async def test_auto_scoring_off_still_searches_but_scores_nothing(world):
+    db, clock, calls = world
+    await _add(db, clock, "Riley", auto_score=False)
+    await scheduler._auto_crawl_and_rate()
+    assert calls["crawled"] == ["Riley"] and calls["rated"] == []

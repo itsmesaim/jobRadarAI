@@ -185,13 +185,14 @@ USER = {"primary_role": "Backend Engineer", "key_skills": ["Python", "FastAPI"]}
 
 def test_relevant_when_a_key_skill_appears():
     assert jooble._is_relevant_job("We use python daily", "", USER)
-    assert indeed.is_relevant_job("We use python daily", USER)
+    # JSearch also reads the title: a merely close one needs two skills (#40).
+    assert indeed.is_relevant_job("Platform Engineer", "Python and FastAPI", USER)
 
 
 def test_irrelevant_when_no_skill_and_no_role_word():
     text = "Forklift driver for our warehouse night shift"
     assert not jooble._is_relevant_job(text, "", USER)
-    assert not indeed.is_relevant_job(text, USER)
+    assert not indeed.is_relevant_job("Forklift Driver", text, USER)
 
 
 def test_role_word_alone_keeps_job():
@@ -207,7 +208,7 @@ def test_short_skill_does_not_match_inside_words():
     user = {"primary_role": "Backend Engineer", "key_skills": ["Go"]}
     text = "Good communication for our Google Ads team"
     assert not jooble._is_relevant_job(text, "", user)
-    assert not indeed.is_relevant_job(text, user)
+    assert not indeed.is_relevant_job("Platform Engineer", text, user)
 
 
 @pytest.mark.parametrize(
@@ -225,7 +226,8 @@ def test_short_skill_does_not_match_inside_words():
 def test_whole_word_skill_still_matches(skill, text):
     user = {"primary_role": "Engineer", "key_skills": [skill]}
     assert jooble._is_relevant_job(text, "", user)
-    assert indeed.is_relevant_job(text, user)
+    backend = {**user, "primary_role": "Backend Engineer"}  # so the text decides
+    assert indeed.is_relevant_job("Platform Engineer", text, backend)
 
 
 # ── search terms ────────────────────────────────────────────────────────────

@@ -114,7 +114,13 @@ export function shortWhy(verdict?: string): string {
   return first.length > 160 ? first.slice(0, 157).trimEnd() + "..." : first;
 }
 
-export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { variant?: "row" }) {
+export function JobCard({
+  job,
+  onStatusChange,
+  onHidden,
+  variant,
+  filtered,
+}: Props & { variant?: "row"; filtered?: boolean }) {
   const navigate = useNavigate();
   const [showRejectPrompt, setShowRejectPrompt] = useState(false);
   const [showHidePrompt, setShowHidePrompt] = useState(false);
@@ -190,6 +196,16 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
       onHidden?.();
     } catch {
       toast.error("Could not remove job");
+    }
+  };
+
+  const showAnyway = async () => {
+    try {
+      await jobsApi.unhide(job.id);
+      toast.success("Back on your list");
+      onHidden?.();
+    } catch {
+      toast.error("Could not bring the job back");
     }
   };
 
@@ -302,6 +318,7 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
             </a>
             {where && <p className="dn-row-where">{where}</p>}
             {why && <p className="dn-row-why">{why}</p>}
+            {!!job.years_asked && <p className="dn-row-where">Asks for {job.years_asked}+ years</p>}
             {job.short_preview && <p className="dn-row-where">{preview}</p>}
           </div>
           <div className="dn-row-actions">
@@ -317,16 +334,30 @@ export function JobCard({ job, onStatusChange, onHidden, variant }: Props & { va
             >
               {saved ? "Saved" : "Save"}
             </button>
-            <button
-              type="button"
-              className="dn-link"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowHidePrompt(true);
-              }}
-            >
-              Not for me
-            </button>
+            {filtered ? (
+              <button
+                type="button"
+                className="dn-link"
+                aria-label={`Show anyway ${title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void showAnyway();
+                }}
+              >
+                Show anyway
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="dn-link"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowHidePrompt(true);
+                }}
+              >
+                Not for me
+              </button>
+            )}
           </div>
         </li>
         {prompts}

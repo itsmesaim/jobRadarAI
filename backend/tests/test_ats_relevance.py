@@ -163,7 +163,8 @@ def test_location_ok_dublin_card():
 def test_location_ok_remote():
     assert not ats._location_ok(DUBLIN, "")
     assert ats._location_ok(REMOTE, "")
-    assert ats._location_ok(REMOTE, "Remote - Europe")
+    # A named region needs an enabled country in it: the Remote card is not enough.
+    assert not ats._location_ok(REMOTE, "Remote - Europe")
 
 
 def test_no_location_preference_keeps_everything():

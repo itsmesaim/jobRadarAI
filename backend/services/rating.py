@@ -27,6 +27,7 @@ from pymongo import ReturnDocument
 from database import get_database
 from services.jd_text import JD_PROMPT_CHARS, is_cut_off, no_short_previews
 from services.markets import market_for_job, salary_text
+from services.job_filters import not_level_hidden
 from services.job_age import age_bucket, age_prefs, engaged_clause
 from config import settings
 from services.ai_usage import (
@@ -1646,6 +1647,7 @@ async def rateable_jobs(
     query = {
         "$and": [
             queue_filter or unrated_jobs_filter(user_id),
+            not_level_hidden(user),  # before auto-scoring, so none is paid for
             no_short_previews(),  # every bulk scoring pass comes through here
         ],
         f"hidden_{user_id}": {"$ne": True},
@@ -1683,10 +1685,24 @@ async def rate_all_jobs_for_user(
     # ponytail: two runs at once share one mark; the slower one sets it again per job.
     user_id = str(user["_id"])
     await _mark_bulk_rating(user_id)
+    result: dict = {"error": "crashed"}
     try:
-        return await _rate_all(user, queue_filter, top_n, include_old)
+        result = await _rate_all(user, queue_filter, top_n, include_old)
+        return result
     finally:
+        if top_n:  # the run a search starts; the dashboard says what it did
+            await _record_auto_score(user_id, result)
         await release_task(user_id, "rate_all")
+
+
+async def _record_auto_score(user_id: str, result: dict) -> None:
+    scored = result.get("rated", 0)
+    failed = not scored and bool(result.get("error") or result.get("errors"))
+    now = datetime.now(timezone.utc)
+    await get_database().users.update_one(
+        {"_id": ObjectId(user_id)},
+        {"$set": {"last_auto_score": {"at": now, "scored": scored, "failed": failed}}},
+    )
 
 
 @traceable(name="rate_all_jobs", run_type="chain")

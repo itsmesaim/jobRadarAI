@@ -103,7 +103,7 @@ async def test_a_missing_company_is_still_refused(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_all_countries_off_still_searches_career_boards(mongo_db, monkeypatch):
+async def test_all_countries_off_searches_nothing_not_even_own_boards(mongo_db, monkeypatch):
     uid = ObjectId()
     card = {"country": "India", "cities": [], "active": False}
     await mongo_db.users.insert_one(
@@ -128,8 +128,8 @@ async def test_all_countries_off_still_searches_career_boards(mongo_db, monkeypa
         transport=httpx.ASGITransport(app=app), base_url="http://t"
     ) as c:
         r = await c.post("/crawler/search")
-    assert r.status_code == 200, r.text
-    assert ran
+    # Boards are filtered by country too, so the search could add nothing (#52).
+    assert r.status_code == 400 and not ran
 
 
 def test_old_text_that_is_no_country_is_named_not_made_a_card():

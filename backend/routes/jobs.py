@@ -23,6 +23,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from services.job_filters import level_hidden_query, not_level_hidden, years_asked
 from services.job_age import (
     age_bucket,
     age_prefs,
@@ -301,6 +302,10 @@ def _format_job(
         "source": job.get("source", "manual"),
         "company": job.get("company", ""),
         "location": job.get("location", ""),
+        # More years than the user's level: the card says so, the job stays.
+        "years_asked": years_asked(
+            {"experience_level": prefs.get("level")}, job.get("full_text", "")
+        ),
         "score": None if in_progress or insufficient else rating.get("score", None),
         "insufficient_info": insufficient,
         "short_preview": is_short_preview(job),
@@ -513,6 +518,7 @@ async def _list_kanban_jobs(
     source: str | None,
     q: str | None,
     prefs: dict | None = None,
+    level_ok: dict | None = None,
 ) -> list[dict]:
     """Return all visible pipeline jobs plus recent NEW jobs.
 
@@ -521,6 +527,7 @@ async def _list_kanban_jobs(
     """
     status_key = f"status_{user_id}"
     hidden_key = f"hidden_{user_id}"
+    level_ok = level_ok or {}
 
     base = _user_job_filter(user_id)
     pipeline_jobs = await db.jobs.find(
@@ -537,6 +544,7 @@ async def _list_kanban_jobs(
                 **base,
                 hidden_key: {"$ne": True},
                 "$or": [{status_key: {"$exists": False}}, {status_key: "NEW"}],
+                "$and": [level_ok],
             }
         )
         .sort("crawled_at", -1)
@@ -580,6 +588,7 @@ async def _old_job_counts(db, user: dict, prefs: dict) -> tuple[int, int]:
             **_user_job_filter(user_id),
             f"hidden_{user_id}": {"$ne": True},
             "$nor": engaged_clause(user_id)["$or"],
+            "$and": [not_level_hidden(user)],
         },
         {"posted_at": 1, "crawled_at": 1},
     ).to_list(length=LIST_SCAN_CAP)
@@ -614,12 +623,19 @@ async def list_jobs(
     exclude_terminal: bool = False,
     job_id: str = None,
     sort: Literal["score", "newest"] = "newest",
-    age: Literal["active", "old", "all"] = "active",
+    age: Literal["active", "old", "all", "filtered"] = "active",
 ):
     db = get_database()
     user_id = str(user["_id"])
     cv_uploaded_at = (user.get("cv") or {}).get("uploaded_at")
-    prefs = age_prefs(user)
+    prefs = {**age_prefs(user), "level": user.get("experience_level")}
+    level_hidden = level_hidden_query(user)
+    level_ok = not_level_hidden(user)
+    listed = {
+        **_user_job_filter(user_id),
+        f"hidden_{user_id}": {"$ne": True},
+        "$and": [level_ok],
+    }
 
     if rating not in ("all", "rated", "unrated"):
         raise HTTPException(
@@ -643,9 +659,7 @@ async def list_jobs(
             "limit": 1,
             "total": len(results),
             "pages": 1,
-            "account_total": await db.jobs.count_documents(
-                {**_user_job_filter(user_id), f"hidden_{user_id}": {"$ne": True}}
-            ),
+            "account_total": await db.jobs.count_documents(listed),
         }
 
     if kanban:
@@ -660,6 +674,7 @@ async def list_jobs(
             source=source,
             q=q,
             prefs=prefs,
+            level_ok=level_ok,
         )
         total = len(results)
         return {
@@ -668,9 +683,7 @@ async def list_jobs(
             "limit": total,
             "total": total,
             "pages": 1,
-            "account_total": await db.jobs.count_documents(
-                {**_user_job_filter(user_id), f"hidden_{user_id}": {"$ne": True}}
-            ),
+            "account_total": await db.jobs.count_documents(listed),
         }
 
     mongo_query = _build_list_query(
@@ -683,6 +696,12 @@ async def list_jobs(
         q=q,
         exclude_terminal=exclude_terminal,
     )
+    # "filtered" is the list of what the level hides; every other view leaves it out.
+    if age == "filtered":
+        only = level_hidden or {"_id": {"$in": []}}
+    else:
+        only = level_ok
+    mongo_query["$and"] = [*mongo_query.get("$and", []), only]
     all_jobs = (
         await db.jobs.find(mongo_query)
         .sort([("posted_at", -1), ("crawled_at", -1)])
@@ -723,9 +742,12 @@ async def list_jobs(
     total = len(filtered)
     skip = (page - 1) * limit
     page_jobs = filtered[skip : skip + limit]
-    account_total = await db.jobs.count_documents(
-        {**_user_job_filter(user_id), f"hidden_{user_id}": {"$ne": True}}
-    )
+    account_total = await db.jobs.count_documents(listed)
+    filtered_total = 0
+    if level_hidden:
+        filtered_total = await db.jobs.count_documents(
+            {**listed, "$and": [level_hidden]}
+        )
 
     old_total, old_new = await _old_job_counts(db, user, prefs)
     return {
@@ -737,6 +759,7 @@ async def list_jobs(
         "account_total": account_total,
         "old_total": old_total,
         "old_new": old_new,
+        "filtered_total": filtered_total,
     }
 
 
@@ -835,6 +858,9 @@ async def rate_all(
     user=Depends(get_current_user),
 ):
     """auto=true is the after-search run: only the best settings.auto_score_top_n jobs are scored."""
+    if auto and not user.get("auto_score", True):
+        return {"message": "Auto-scoring is off.", "queued": 0, "will_rate_up_to": 0}
+
     if scope == "all":
         # Re-rates the user's ENTIRE job history regardless of status/score,
         # expensive and rewrites existing ratings, so admin-only for now.
@@ -2082,12 +2108,13 @@ async def unhide_job(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
     unset = {f"hidden_{user_id}": ""}
+    keep = {f"level_ok_{user_id}": True}  # "Show anyway" for a level-hidden job
     comment = (job.get("rating_feedback") or {}).get(user_id, {}).get("comment")
     hide_reason = comment in _HIDE_REASON_COMMENTS.values()
     if hide_reason:  # an earlier comment it replaced is already gone
         for field in ("comment", "stance", "created_at"):
             unset[f"rating_feedback.{user_id}.{field}"] = ""
-    await db.jobs.update_one({"_id": job["_id"]}, {"$unset": unset})
+    await db.jobs.update_one({"_id": job["_id"]}, {"$unset": unset, "$set": keep})
     if hide_reason:
         background_tasks.add_task(regenerate_calibration_notes, user_id)
     return {"message": "Job restored."}

@@ -195,6 +195,18 @@ describe("Job search", () => {
     );
   });
 
+  it("auto-scoring is on by default and can be switched off on its own", async () => {
+    mount(<JobSearchSection />);
+    await screen.findByText("Key skills");
+    expect(within(row("Auto-scoring")).getByText(/^On/)).toBeTruthy();
+    edit("Auto-scoring");
+    fireEvent.click(screen.getByRole("checkbox"));
+    save();
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences).toHaveBeenCalledWith({ auto_score: false }),
+    );
+  });
+
   it("the rare options sit under Advanced and a bad board link is refused", async () => {
     h.userApi.checkBoard.mockResolvedValue({ ok: false, message: "Not a careers board" });
     mount(<JobSearchSection />);

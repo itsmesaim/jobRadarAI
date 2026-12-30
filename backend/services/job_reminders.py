@@ -19,6 +19,7 @@ from services.email import (
     smtp_configured,
     smtp_missing_reason,
 )
+from services.job_filters import not_level_hidden, not_level_hidden_for
 from services.job_age import is_open, job_age_days, open_fields, open_job_query
 from services.limits import _reset_if_new_day
 
@@ -53,7 +54,9 @@ def _is_users_reminder_slot(user: dict, now_utc: datetime) -> bool:
     return local.hour in hours and local.minute < SWEEP_WINDOW_MINUTES
 
 
-def _high_score_unapplied_filter(user_id: str, *, min_score: int) -> dict:
+def _high_score_unapplied_filter(
+    user_id: str, level_ok: dict, *, min_score: int
+) -> dict:
     rating_key = f"ratings.{user_id}.score"
     status_key = f"status_{user_id}"
     hidden_key = f"hidden_{user_id}"
@@ -67,6 +70,7 @@ def _high_score_unapplied_filter(user_id: str, *, min_score: int) -> dict:
             {"$or": [{status_key: {"$exists": False}}, {status_key: "NEW"}]},
             {"$or": open_q["$or"]},
             no_short_previews(),
+            level_ok,  # never push a job the user's level hides
         ],
     }
 
@@ -76,7 +80,10 @@ async def count_high_score_unapplied_jobs(user_id: str, *, min_score: int) -> in
     # ponytail: stale-by-text can't be a Mongo filter, so count in Python; fine
     # for the few hundred 8+ jobs a user has.
     docs = await db.jobs.find(
-        _high_score_unapplied_filter(user_id, min_score=min_score), open_fields(user_id)
+        _high_score_unapplied_filter(
+            user_id, await not_level_hidden_for(db, user_id), min_score=min_score
+        ),
+        open_fields(user_id),
     ).to_list(length=None)
     return sum(1 for d in docs if is_open(d, user_id))
 
@@ -95,7 +102,11 @@ async def get_high_score_unapplied_jobs(
     jobs = (
         await db.jobs.find(
             {
-                **_high_score_unapplied_filter(user_id, min_score=min_score),
+                **_high_score_unapplied_filter(
+                    user_id,
+                    await not_level_hidden_for(db, user_id),
+                    min_score=min_score,
+                ),
                 f"emailed_{user_id}": {"$exists": False},  # never repeat a job
             }
         )
@@ -131,7 +142,9 @@ async def _digest_stats(user: dict, *, min_score: int) -> dict:
     now = datetime.now(timezone.utc)
     new_today = await db.jobs.count_documents(
         {
-            **_high_score_unapplied_filter(user_id, min_score=min_score),
+            **_high_score_unapplied_filter(
+                user_id, not_level_hidden(user), min_score=min_score
+            ),
             "crawled_at": {"$gte": now - timedelta(days=1)},
         }
     )

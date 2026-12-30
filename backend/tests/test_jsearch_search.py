@@ -264,7 +264,9 @@ async def test_bad_jobs_are_skipped_with_a_reason_each(mongo_db, monkeypatch, ke
         _job(3, job_description="too short"),  # thin description
         _job(4, job_posted_at_datetime_utc=old),  # older than max_job_age_days
         _job(
-            5, job_description="We sell insurance door to door in sunny places. " * 8
+            5,
+            job_title="Insurance Agent",
+            job_description="We sell insurance door to door in sunny places. " * 8,
         ),  # off target
     ]
     monkeypatch.setattr(

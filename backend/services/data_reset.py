@@ -40,7 +40,7 @@ _MAPS = (
 )  # fmt: skip
 _KEYS = (
     "status_{}", "status_at_{}", "hidden_{}", "rejection_reason_{}", "emailed_{}",
-    "closed_{}_at", "reopened_{}_at",
+    "closed_{}_at", "reopened_{}_at", "level_ok_{}",
 )  # fmt: skip
 
 

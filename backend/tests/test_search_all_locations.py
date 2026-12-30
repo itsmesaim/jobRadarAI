@@ -248,6 +248,9 @@ async def test_a_small_cap_is_shared_by_every_location(mongo_db, monkeypatch, so
     def handler(request):
         w.requests.append(request)
         found = jobs()
+        if source == "jsearch":  # each search finds jobs that are really there
+            place = request.url.params["query"].split(" in ", 1)[1]
+            found = [{**j, "job_location": place} for j in found]
         body = {"jobs": found} if source == "jooble" else {"data": {"jobs": found}}
         return httpx.Response(200, json=body)
 

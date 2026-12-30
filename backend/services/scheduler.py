@@ -149,13 +149,14 @@ async def _auto_crawl_and_rate():
                 {"$set": {"last_crawl_at": datetime.now(timezone.utc)}},
             )
 
-            print(
-                f"[scheduler] [{user_id}] → Starting rating of new/pending jobs (the 'queue' for this user)..."
-            )
-            rate_res = await rate_all_jobs_for_user(
-                user, top_n=settings.auto_score_top_n
-            )
-            print(f"[scheduler] [{user_id}] Rating done: {rate_res}")
+            if user.get("auto_score", True):
+                print(
+                    f"[scheduler] [{user_id}] → Starting rating of new/pending jobs (the 'queue' for this user)..."
+                )
+                rate_res = await rate_all_jobs_for_user(
+                    user, top_n=settings.auto_score_top_n
+                )
+                print(f"[scheduler] [{user_id}] Rating done: {rate_res}")
 
             print(f"[scheduler] [{user_id}] ✓ FULL CYCLE OK")
 

@@ -84,6 +84,8 @@ class UserPreferences(BaseModel):
     experience_level: (
         Literal["intern", "graduate", "junior", "mid", "senior"] | None
     ) = None
+    # Score the best new jobs after a search. None = leave what is saved.
+    auto_score: bool | None = None
     # Job ageing, in days. None = leave what is saved.
     job_tag_days: int | None = Field(None, ge=1, le=365)
     job_old_days: int | None = Field(None, ge=1, le=365)
@@ -292,7 +294,9 @@ async def update_preferences(
             if isinstance(s, str) and s.strip()
         ][:40],
     }
-    for key in ("markets", "switching_from", "switching_to", "experience_level"):
+    for key in (
+        "markets", "switching_from", "switching_to", "experience_level", "auto_score",
+    ):  # fmt: skip
         if prefs[key] is not None:
             updates[key] = prefs[key]
     age_keys = ("job_tag_days", "job_old_days", "followup_days", "saved_followup_days")
@@ -452,6 +456,7 @@ async def get_preferences(user=Depends(get_current_user)):
         "followup_days": age_prefs(user)["followup"],
         "saved_followup_days": age_prefs(user)["saved"],
         "use_salary_in_rating": bool(user.get("use_salary_in_rating", False)),
+        "auto_score": bool(user.get("auto_score", True)),
         "key_skills": _items(user, "key_skills"),
         "experience_level": clean_level(user.get("experience_level")),
         "nationality": _text(user, "nationality"),
