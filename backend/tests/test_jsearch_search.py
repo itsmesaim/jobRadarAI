@@ -366,3 +366,55 @@ def test_all_sources_failing_including_jsearch_is_all_failed():
         jsearch=bad("jsearch"),
     )
     assert s["all_failed"] is True
+
+
+# ── slow answers ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.anyio
+async def test_a_slow_answer_gets_the_minute_the_provider_asks_for(
+    mongo_db, monkeypatch, key
+):
+    """The provider answers in up to 15 s, sometimes more, and asks for a 60 s limit."""
+    FakeJSearch(monkeypatch)
+    seen, fake_client = {}, js.httpx.AsyncClient
+    monkeypatch.setattr(
+        js.httpx, "AsyncClient", lambda **kw: seen.update(kw) or fake_client(**kw)
+    )
+    await js.crawl_jobs_for_user_jsearch(await _user(mongo_db))
+    assert seen["timeout"] >= 60
+
+
+@pytest.mark.anyio
+async def test_slow_answers_in_many_places_end_before_the_page_gives_up(
+    mongo_db, monkeypatch, key
+):
+    """Each place may take a minute. The browser waits five, so later places are left out
+    and the user is told; no request is spent on them."""
+    clock = {"now": 0.0}
+    monkeypatch.setattr(js, "monotonic", lambda: clock["now"], raising=False)
+    fake = FakeJSearch(monkeypatch, jobs=[])
+    fake_client = js.httpx.AsyncClient
+
+    class Slow:
+        def __init__(self, **kw):
+            self.inner = fake_client(**kw)
+
+        async def __aenter__(self):
+            await self.inner.__aenter__()
+            return self
+
+        async def __aexit__(self, *a):
+            return await self.inner.__aexit__(*a)
+
+        async def get(self, *a, **kw):
+            clock["now"] += 59
+            return await self.inner.get(*a, **kw)
+
+    monkeypatch.setattr(js.httpx, "AsyncClient", Slow)
+    places = ["Ireland", "Germany", "France", "Spain", "Italy", "Austria", "Poland"]
+    user = await _user(mongo_db, preferred_locations=places)
+    out = await js.crawl_jobs_for_user_jsearch(user)
+    assert clock["now"] < 300
+    assert 1 < len(fake.requests) < len(places)
+    assert out["errors"] == [{"source": "jsearch", "kind": se.NETWORK}]

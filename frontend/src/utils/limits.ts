@@ -13,6 +13,9 @@ export const LIMITS = {
   nationality: 60,
   switching: 100,
   link: 300,
+  nameMin: 2,
+  name: 80,
+  cvLocation: 100,
   city: 60,
   visa: 120,
   notes: 5000,
@@ -56,6 +59,22 @@ export function roleProblem(role: string): string | null {
   if (/[\p{So}\uFE0F\u20E3]/u.test(role)) return "cannot have emojis or symbols";
   if (LINK.test(role)) return "cannot be a web address";
   return /\p{L}/u.test(role) ? null : "needs at least one letter";
+}
+
+type Contact = { name: string; cv_location: string };
+
+/** Why a changed name or location cannot be printed on a CV, or null. */
+export function contactProblem(draft: Contact, saved: Contact): string | null {
+  const [name, place] = [draft.name.trim(), draft.cv_location.trim()];
+  if (name !== saved.name) {
+    if (name.length < LIMITS.nameMin) return `Name needs at least ${LIMITS.nameMin} characters.`;
+    const why = roleProblem(name);
+    const long = tooLong("Name", name, LIMITS.name);
+    if (long || why) return long ?? `Name ${why}.`;
+  }
+  if (!place || place === saved.cv_location) return null;
+  const why = roleProblem(place);
+  return tooLong("Location", place, LIMITS.cvLocation) ?? (why && `Location ${why}.`);
 }
 
 export function newRoleProblem(name: string, role: string): string | null {

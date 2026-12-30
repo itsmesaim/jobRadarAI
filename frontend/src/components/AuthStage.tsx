@@ -196,7 +196,7 @@ export function AuthStage() {
     <div
       className="wf"
       role="img"
-      aria-label="An illustration: a CV is written by one assistant and checked by another, which sends it back with a different complaint each time until it is right. You apply with it and a company replies."
+      aria-label="An illustration: a CV is written by one assistant and checked by another, which finds problems that the first one fixes. You review it, then apply, and a company replies."
     >
       <div className="wf-stage">
         <div className="wf-slot">
@@ -246,8 +246,8 @@ export function AuthStage() {
         </div>
       </div>
       <p className="wf-caption">
-        {APP_NAME} writes your CV, has a second assistant check it, and sends it back until it is
-        right. Then you apply.
+        {APP_NAME} writes your CV, has a second assistant check it, and fixes what it finds. You
+        review it, then apply.
       </p>
     </div>
   );

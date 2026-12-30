@@ -12,6 +12,8 @@ import unicodedata
 
 ROLE_MAX = 80
 CITY_MAX = 60
+NAME_MIN, NAME_MAX = 2, 80  # as at sign-up
+LOCATION_MAX = 100
 
 # field: (name shown to the user, characters)
 TEXT = {
@@ -94,6 +96,25 @@ def settings_problem(sent: dict, saved: dict) -> str | None:
                 return problem
             if field in ROLE_FIELDS and value.strip() and (why := role_problem(value)):
                 return f'{name} "{value}" {why}.'
+    return None
+
+
+def contact_problem(contact: dict) -> str | None:
+    """Why a changed name or CV location cannot be printed, or None. An empty location
+    leaves it off the CV; a CV needs a name."""
+    for key, label, limit in (
+        ("name", "Name", NAME_MAX),
+        ("location", "Location", LOCATION_MAX),
+    ):
+        value = contact.get(key)
+        if value is None:
+            continue
+        if key == "name" and len(value) < NAME_MIN:
+            return f"Name needs at least {NAME_MIN} characters."
+        if problem := _long(label, value, limit):
+            return problem
+        if value and (why := role_problem(value)):  # hidden characters, emojis, links
+            return f"{label} {why}."
     return None
 
 

@@ -156,3 +156,66 @@ def test_a_new_language_needs_only_a_new_entry(monkeypatch):
 def test_text_without_a_listed_name_is_untouched():
     for text in ("Dublin, Ireland", "São Paulo", "القاهرة", "", "Remote"):
         assert places.in_english(text) == text
+
+
+# ── "remote" in Arabic ──────────────────────────────────────────────────────
+
+WITH_REMOTE = {"markets": [*UAE["markets"], {"country": "Remote", "active": True}]}
+
+
+@pytest.mark.parametrize(
+    "where", ["عن بعد", "عن بُعد", "عمل عن بعد", "العمل عن بعد", "العمل من المنزل"]
+)
+def test_remote_in_arabic_needs_the_remote_card(where):
+    assert location_ok(WITH_REMOTE, where)
+    assert not location_ok(UAE, where)
+
+
+def test_remote_in_arabic_that_names_a_place():
+    assert location_ok(UAE, "دبي - عن بعد")
+    assert location_ok(UAE, "عن بعد، الإمارات")
+    assert not location_ok(WITH_REMOTE, "عن بعد - السعودية")
+
+
+def test_a_remote_card_or_label_in_arabic():
+    from services.digest_email import work_mode
+    from services.markets import home_search, split_location
+
+    assert split_location("عن بعد") == ("Remote", "")
+    assert work_mode("دبي (عن بعد)") == "Remote"
+    assert (
+        home_search(WITH_REMOTE, "Dubai, United Arab Emirates", "عن بعد", "")
+        == "Remote"
+    )
+
+
+@pytest.mark.anyio
+async def test_searching_remote_finds_the_arabic_word(mongo_db):
+    await mongo_db.jobs.insert_one(
+        {"title": "Developer", "location": "عن بعد", "crawled_by": "u"}
+    )
+    query = _build_list_query(
+        "u",
+        score_min=0,
+        score_max=10,
+        rating="all",
+        status=None,
+        source=None,
+        q="remote",
+    )
+    assert await mongo_db.jobs.count_documents(query) == 1
+
+
+@pytest.mark.parametrize(
+    "q, where",
+    [("Dubai", "دبي"), ("remote", "عن بعد"), ("UAE", "الشارقة، الإمارات")],
+)
+def test_the_list_keeps_what_the_place_search_found(q, where):
+    from routes.jobs import _dedupe_and_format_jobs
+
+    job = {"_id": "x", "title": "Developer", "company": "Acme", "location": where}
+    rows = _dedupe_and_format_jobs(
+        [job], "u", score_min=0, score_max=10, rating="all", status=None,
+        source=None, q=q,
+    )  # fmt: skip
+    assert len(rows) == 1

@@ -124,6 +124,9 @@ async def upload_cv(
                     detail="We could not read your CV just now. This did not use an upload. Try again in a minute.",
                 )
 
+        # A name or location the user corrected in Settings stays corrected.
+        structured.update(user.get("contact_edits") or {})
+
         # ── store in MongoDB ──────────────────────────────────
         db = get_database()
         update: dict = {

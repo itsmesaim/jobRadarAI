@@ -4,7 +4,7 @@ import toast from "react-hot-toast";
 import { cvApi } from "../../../api/index";
 import { askConfirm } from "../../../components/askConfirm";
 import { APP_NAME } from "../../../config";
-import { PREFERENCES_KEY } from "../../../utils/queryKeys";
+import { PREFERENCES_KEY, refreshCv } from "../../../utils/queryKeys";
 import { DeleteAccountDialog } from "../DeleteAccountDialog";
 import { ResetDataDialog } from "../ResetDataDialog";
 
@@ -18,7 +18,6 @@ export function DangerZone() {
     mutationFn: cvApi.delete,
     onSuccess: () => {
       for (const key of [
-        ["cv"],
         PREFERENCES_KEY,
         ["jobs"],
         ["kanban"],
@@ -27,6 +26,7 @@ export function DangerZone() {
       ]) {
         queryClient.invalidateQueries({ queryKey: key });
       }
+      refreshCv(queryClient);
       toast.success("CV deleted from our servers");
     },
     onError: () => toast.error("Failed to delete CV"),

@@ -44,6 +44,7 @@ vi.mock("react-hot-toast", () => {
   return { default: t };
 });
 
+import toast from "react-hot-toast";
 import { AiSection, pickValue, providerChanged } from "./AiSection";
 import { DocumentsSection, toggleFlagship } from "./DocumentsSection";
 import { JobSearchSection, modeSummary } from "./JobSearchSection";
@@ -150,6 +151,48 @@ describe("Profile", () => {
       link_github: "github.com/me",
       link_website: server.link_website,
     });
+  });
+
+  it("name and location can be corrected", async () => {
+    h.userApi.getPreferences.mockResolvedValue({
+      ...server,
+      name: "Rley Tstr",
+      cv_location: "Dubln",
+    });
+    mount(<ProfileSection />);
+    expect(await screen.findByText("Rley Tstr · Dubln")).toBeTruthy();
+    edit("Name and location");
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "" } });
+    expect((await screen.findByRole("alert")).textContent).toMatch(/at least 2/);
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Riley Tester" } });
+    fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: "Dublin" } });
+    save();
+    await waitFor(() =>
+      expect(h.userApi.updatePreferences).toHaveBeenCalledWith({
+        name: "Riley Tester",
+        cv_location: "Dublin",
+      }),
+    );
+  });
+
+  it("a new CV replaces the template preview, and says one thing", async () => {
+    h.cvApi.upload.mockResolvedValue({ structured: { parse_warnings: ["Check the dates"] } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(["cv-preview", "slate"], { url: "blob:old" });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ProfileSection />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("cv.pdf");
+    const file = new File(["x"], "new.pdf", { type: "application/pdf" });
+    fireEvent.change(screen.getByLabelText("CV file"), { target: { files: [file] } });
+    await waitFor(() => expect(qc.getQueryData(["cv-preview", "slate"])).toBeUndefined());
+    const said = [...vi.mocked(toast).mock.calls, ...vi.mocked(toast.success).mock.calls];
+    expect(said).toHaveLength(1);
+    expect(said[0][0]).toMatch(/Check what we read/);
   });
 
   it("Tidy up only suggests: the notes change after Accept and Save, not before", async () => {

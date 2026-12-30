@@ -44,6 +44,8 @@ PLACES: list[tuple[str, str, list[str]]] = [
     ("Lusail", "Qatar", ["لوسيل"]),
     ("Al Wakrah", "Qatar", ["الوكرة"]),
     ("Al Rayyan", "", ["الريان"]),  # also a district of Riyadh
+    # Not a place, but written where one is expected
+    ("Remote", "", ["العمل عن بعد", "عمل عن بعد", "عن بعد", "العمل من المنزل", "من المنزل"]),
 ]
 # fmt: on
 

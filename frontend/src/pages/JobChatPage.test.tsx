@@ -354,3 +354,41 @@ describe("job page limits and loading", () => {
     expect(screen.queryByText(/0 searches left/)).toBeNull();
   });
 });
+
+describe("the end of a CV build", () => {
+  it("is one message, with the credits in it", async () => {
+    localStorage.setItem("jr-advanced", "0");
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    extra.job = { score: 8 };
+    chat.pack.mockReset().mockResolvedValue({ ats: null, credits_used: 5 });
+    vi.mocked(toast).mockClear();
+    vi.mocked(toast.success).mockClear();
+    mount();
+    await screen.findAllByText("8/10");
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: /Make my CV and cover letter/ }))[0],
+    );
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(toast.success).mock.calls[0][0]).toMatch(/ready.*Used 5 credits/);
+    expect(toast).not.toHaveBeenCalled();
+    extra.job = {};
+  });
+});
+
+describe("the score button in Tools", () => {
+  it.each([
+    [{ score: null }, "Score this job", "Score again"],
+    [{ score: 8 }, "Score again", "Score this job"],
+    [{ score: null, insufficient_info: true }, "Score again", "Score this job"],
+  ])("for %j says %s", async (over, says, not) => {
+    localStorage.setItem("jr-advanced", "0");
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    extra.job = over;
+    mount();
+    expect(await screen.findByRole("button", { name: says })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: not })).toBeNull();
+    expect(screen.queryByText(/Use Score again/)).toBeNull();
+    extra.job = {};
+  });
+});

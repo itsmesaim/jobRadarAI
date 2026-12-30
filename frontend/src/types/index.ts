@@ -165,6 +165,9 @@ export interface UserPreferences {
   link_linkedin: string;
   link_github: string;
   link_website: string;
+  /** Printed at the top of the CV. The name is the account's name too. */
+  name?: string;
+  cv_location?: string;
   /** Old locations that did not fit on the cards. Read only. */
   locations_left_out?: string[];
   switching_from: string;
@@ -318,6 +321,8 @@ export interface DataSummary {
     total: number;
     rated: number;
     manual: number;
+    /** As the Jobs page counts them. The rest of the total is `hidden`. */
+    listed: number;
     hidden: number;
   };
   usage: {

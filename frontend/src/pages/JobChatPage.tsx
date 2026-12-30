@@ -47,7 +47,7 @@ import { KeywordCoverage } from "../components/KeywordCoverage";
 import { BulletReview } from "../components/BulletReview";
 import type { AiModelCatalogEntry, Job, MasterCvProposal, UserPreferences } from "../types";
 import { APP_NAME } from "../config";
-import { PREFERENCES_KEY } from "../utils/queryKeys";
+import { PREFERENCES_KEY, refreshCv } from "../utils/queryKeys";
 import { downloadMessage } from "../utils/downloadMessage";
 import { plural } from "../utils/plural";
 import { saveRowPrefs } from "./settings/savePrefs";
@@ -243,7 +243,7 @@ function MasterCvProposalCard({ proposal }: { proposal: MasterCvProposal }) {
         await userApi.addMasterCvSkills(p);
         toast.success(`Added ${p.items.join(", ")} to your CV skills`);
       }
-      queryClient.invalidateQueries({ queryKey: ["cv"] });
+      refreshCv(queryClient);
       setDone(true);
     } catch (err: unknown) {
       toast.error(getErrorDetail(err) || "Could not update your CV");
@@ -1049,10 +1049,6 @@ function JobChat() {
         "",
         confirmLow || score < 6,
       );
-      if (credits_used)
-        toast(`This pack used ${credits_used} credit${credits_used === 1 ? "" : "s"}`, {
-          duration: 4000,
-        });
       const finalJson = JSON.stringify(
         {
           status: "complete",
@@ -1080,18 +1076,21 @@ function JobChat() {
       if (ats) setPackAts(ats);
       const unaudited = !!ats?.unaudited;
       const needsInput = (ats?.user_questions || []).length > 0;
+      const used = credits_used
+        ? `. Used ${credits_used} credit${credits_used === 1 ? "" : "s"}`
+        : "";
       if (unaudited) {
-        toast("Apply pack ready, ATS screen timed out (unaudited)", {
+        toast(`Apply pack ready, ATS screen timed out (unaudited)${used}`, {
           duration: 7000,
         });
       } else if ((ats?.warnings || []).length > 0) {
-        toast("Apply pack ready, read the warnings before you send it", { duration: 8000 });
+        toast(`Apply pack ready, read the warnings before you send it${used}`, { duration: 8000 });
       } else if (needsInput) {
-        toast("Apply pack ready, some items need your input", {
+        toast(`Apply pack ready, some items need your input${used}`, {
           duration: 6000,
         });
       } else {
-        toast.success("Apply pack ready - download CV and cover below");
+        toast.success(`Apply pack ready - download CV and cover below${used}`);
       }
       queryClient.invalidateQueries({ queryKey: ["job-detail", jobId] });
       queryClient.invalidateQueries({ queryKey: ["crawl-status"] });
@@ -1412,7 +1411,7 @@ function JobChat() {
               {job.verdict}
             </>
           ) : job ? (
-            "Not scored yet. Use Score again in Tools to score it."
+            "Not scored yet. Open Tools and press Score this job."
           ) : (
             "Loading..."
           )}
@@ -1499,7 +1498,7 @@ function JobChat() {
         <button
           type="button"
           className="job-chat-menu-btn"
-          aria-label="Open tools: other jobs, downloads, score again"
+          aria-label="Open tools: other jobs, downloads, scoring"
           onClick={() => {
             setSheetOpen(false);
             setDrawerOpen(true);
@@ -1707,7 +1706,9 @@ function JobChat() {
               onClick={() => rateMutation.mutate()}
             >
               {rateMutation.isPending ? <Loader size={14} className="animate-spin" /> : null}
-              Score again
+              {job && job.score == null && !job.insufficient_info
+                ? "Score this job"
+                : "Score again"}
             </button>
             {(job?.score ?? 0) > 0 && (
               <button type="button" className="btn btn-secondary" onClick={() => void copyPack()}>

@@ -22,7 +22,7 @@ export function Navbar({ onHelpClick }: Props = {}) {
   const links = [
     { to: "/", label: "Jobs", icon: LayoutGrid },
     { to: "/kanban", label: "Applications", icon: Kanban },
-    { to: "/settings", label: "Profile", icon: Settings },
+    { to: "/settings", label: "Settings", icon: Settings },
   ];
 
   const bottomNavLinks = links;

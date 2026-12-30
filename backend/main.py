@@ -142,6 +142,7 @@ async def lifespan(app: FastAPI):
             [("crawled_by", 1), ("content_fingerprint", 1)],
             name="user_content_fingerprint",
         )
+        await db.jobs.create_index([("crawled_by", 1), ("text_key", 1)])
         await db.jobs.create_index([("crawled_by", 1), ("crawled_at", -1)])
     except Exception as exc:
         print(f"[startup] WARNING: job index setup failed: {exc}")

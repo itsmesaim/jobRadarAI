@@ -95,7 +95,8 @@ export function DataPrivacySection({
               marginBottom: "var(--space-4)",
             }}
           >
-            <DataStat label="Jobs saved" value={String(summary.jobs.total)} />
+            <DataStat label="Jobs on your list" value={String(summary.jobs.listed)} />
+            <DataStat label="Hidden jobs" value={String(summary.jobs.hidden)} />
             <DataStat label="Jobs rated" value={String(summary.jobs.rated)} />
             <DataStat label="CV uploaded" value={summary.cv ? "Yes" : "No"} />
             <DataStat label="Skill overrides" value={String(summary.skill_overrides_count)} />

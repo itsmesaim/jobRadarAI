@@ -489,6 +489,117 @@ def test_a_place_less_job_needs_the_reported_country_enabled(where):
     assert location_ok(IRELAND, where, remote=True)  # no country reported
 
 
+@pytest.mark.parametrize(
+    "where", ["Remote - Porto", "Porto (Remote)", "Remote, Krakow", "Remote - بورتو"]
+)
+def test_remote_from_a_town_we_do_not_know_is_refused(where):
+    """It names a place, and nothing says the place is in an enabled country."""
+    assert not location_ok(IRELAND, where)
+    assert not location_ok({"markets": [_card("Remote")]}, where)
+
+
+def test_an_unknown_town_is_fine_when_the_source_names_an_enabled_country():
+    assert location_ok(IRELAND, "Remote - Leixlip", country="Ireland")
+    assert location_ok(IRELAND, "Leixlip", country="Ireland", remote=True)
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "100% Remote",
+        "Remote (Full-time)",
+        "Remote-first",
+        "Remote - Work from home",
+        "Hybrid / Remote",
+        "Remote, CET +/- 2 hours",
+        "Remote position, flexible location",
+    ],
+)
+def test_remote_with_words_that_are_no_place_passes(where):
+    assert location_ok(IRELAND, where)
+
+
+# ── a MERN search and other stacks ──────────────────────────────────────────
+
+MERN = {"primary_role": "MERN Stack Developer", "key_skills": ["React", "Node.js"]}
+JAVA_AND_REACT = "Java and Spring services with a React front end. " * 6
+
+
+@pytest.mark.parametrize(
+    "title,text",
+    [
+        ("Java Full Stack Developer", NO_SKILLS),
+        ("Full Stack Developer (.NET)", NO_SKILLS),
+        ("Java Backend Developer", JAVA_AND_REACT),
+        ("Senior .NET Software Engineer", TWO_SKILLS),
+        ("C# Backend Engineer", NO_SKILLS),
+        ("ASP.NET Web Developer", NO_SKILLS),
+        ("Software Engineer, Java", NO_SKILLS),
+    ],
+)
+def test_a_mern_search_leaves_out_java_and_dotnet_jobs(title, text):
+    assert not is_relevant_job(title, text, MERN)
+    second = {
+        **MERN,
+        "primary_role": "Full Stack Developer",
+        "secondary_roles": ["MERN Developer"],
+    }
+    assert not is_relevant_job(title, text, second)
+
+
+@pytest.mark.parametrize(
+    "title,text",
+    [
+        ("Full Stack Developer (Java / React)", NO_SKILLS),
+        ("Full Stack Engineer - Node.js, .NET", NO_SKILLS),
+        (
+            "Java Full Stack Developer",
+            JAVA_AND_REACT,
+        ),  # full stack, and React in the text
+        ("JavaScript Full Stack Developer", NO_SKILLS),
+        ("Full Stack Developer", JAVA_AND_REACT),
+        ("Backend Engineer", NO_SKILLS),
+    ],
+)
+def test_a_mern_search_keeps_full_stack_jobs_with_node_or_react(title, text):
+    assert is_relevant_job(title, text, MERN)
+
+
+def test_a_mern_developer_who_lists_java_still_gets_java_jobs():
+    user = {**MERN, "key_skills": ["React", "Java"]}
+    assert is_relevant_job("Java Full Stack Developer", NO_SKILLS, user)
+    assert not is_relevant_job(".NET Full Stack Developer", NO_SKILLS, user)
+    user = {**MERN, "secondary_roles": ["Java Developer"]}
+    assert is_relevant_job("Java Backend Developer", NO_SKILLS, user)
+
+
+def test_other_searches_are_not_touched_by_the_mern_rule():
+    assert is_relevant_job("Java Full Stack Developer", NO_SKILLS, FULL_STACK)
+
+
+@pytest.mark.anyio
+async def test_company_boards_use_the_mern_rule_too(mongo_db, monkeypatch):
+    from services import ats_boards_crawler as ats
+
+    listings = [
+        {"title": t, "url": f"https://b.test/{i}", "company": "Acme", "source": "lever",
+         "location": "Dublin, Ireland", "full_text": f"{text} job {i}", "snippet": ""}
+        for i, (t, text) in enumerate(
+            [("Java Full Stack Developer", TWO_SKILLS.replace("React", "Spring")),
+             (".NET Backend Engineer", TWO_SKILLS), ("Backend Engineer", TWO_SKILLS)])
+    ]  # fmt: skip
+
+    async def load(*a, **k):
+        return listings
+
+    monkeypatch.setattr(ats, "_board_listings", load)
+    user = {**MERN, "key_skills": ["React", "Python"], "markets": [_card("Ireland")],
+            "ats_boards": ["lever:acme"]}  # fmt: skip
+    res = await mongo_db.users.insert_one(user)
+    await ats.crawl_jobs_for_user_ats_boards({**user, "_id": res.inserted_id})
+    assert await mongo_db.jobs.distinct("title") == ["Backend Engineer"]
+
+
 # ── other roles find their own titles ───────────────────────────────────────
 
 OWN_TITLES = [

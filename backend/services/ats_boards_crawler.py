@@ -29,6 +29,7 @@ from services.job_dedup import (
     job_exists_for_user,
 )
 from services import search_cache
+from services.cv_parser import flatten_skills
 from services.job_age import age_prefs, listing_age
 from services.jooble_crawler import _clean_html, _is_relevant_job, _mentions
 from services.markets import location_ok as _location_ok
@@ -200,8 +201,43 @@ def title_matches_role(user: dict, title: str) -> bool:
     return any(_mentions(sk, title) for sk in skills)
 
 
-def board_job_ok(user: dict, title: str, location: str) -> bool:
-    return _location_ok(user, location) and title_matches_role(user, title)
+# Stacks that are not JavaScript, by the names a title or a skill list uses for them.
+_OTHER_STACKS = (
+    ("Java", "J2EE", "Java EE", "Spring Boot"),
+    (".NET", "ASP.NET", "VB.NET", "DotNet", "C#"),
+)
+_JS_STACK = (
+    "React", "ReactJS", "Node", "NodeJS", "MongoDB", "JavaScript", "TypeScript",
+    "Next.js", "MERN",
+)  # fmt: skip
+
+
+def names_other_stack(user: dict, title: str, text: str) -> bool:
+    """True for a Java or .NET title when the user searches for MERN or MEAN work and does
+    not list that stack. A title that also names Node or React stays, and so does a full
+    stack title when the job text names one of them."""
+    roles = _target_roles(user)
+    if not any(_MERN.search(r) for r in roles):
+        return False
+    skills = user.get("key_skills") or flatten_skills(
+        ((user.get("cv") or {}).get("structured") or {}).get("skills") or []
+    )
+    own = " | ".join([*roles, *skills])
+    named = [s for s in _OTHER_STACKS if any(_mentions(n, title) for n in s)]
+    if not named or any(_mentions(n, own) for s in named for n in s):
+        return False
+    if any(_mentions(n, title) for n in _JS_STACK):
+        return False
+    full_stack = "fullstack" in _role_words(title)
+    return not (full_stack and any(_mentions(n, text) for n in ("Node", "React")))
+
+
+def board_job_ok(user: dict, title: str, location: str, text: str = "") -> bool:
+    return (
+        _location_ok(user, location)
+        and title_matches_role(user, title)
+        and not names_other_stack(user, title, text)
+    )
 
 
 def _posted_iso(raw) -> str | None:
@@ -523,7 +559,7 @@ async def crawl_jobs_for_user_ats_boards(
                 skipped += 1
                 continue
             # Cheap checks first: a built-in board lists hundreds of jobs for other people.
-            if not board_job_ok(user, title, location):
+            if not board_job_ok(user, title, location, full_text):
                 skipped += 1
                 continue
             if not _is_relevant_job(full_text, job.get("snippet") or "", user):

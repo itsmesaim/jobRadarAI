@@ -42,7 +42,13 @@ from database import get_database
 from deps import get_current_user
 from core.rate_limit import enforce_rate_limit
 from routes.admin import _require_admin
-from services.job_dedup import content_fingerprint, hash_url, job_exists_for_user
+from services.job_dedup import (
+    content_fingerprint,
+    hash_url,
+    job_exists_for_user,
+    same_job,
+    text_key,
+)
 from services.rating import (
     RATING_IN_PROGRESS,
     generate_job_brief,
@@ -462,7 +468,11 @@ def _passes_job_filters(
                 job.get("full_text", ""),
             ]
         ).lower()
-        if q.lower().strip() not in searchable:
+        # The place is matched the way the database search does it, in any language.
+        place = search_pattern(q, canonical_country(q))
+        if q.lower().strip() not in searchable and not re.search(
+            place, job.get("location") or "", re.I
+        ):
             return False
     return True
 
@@ -480,19 +490,10 @@ def _dedupe_and_format_jobs(
     q: str | None,
     prefs: dict | None = None,
 ) -> list[dict]:
-    seen_fingerprints: set[str] = set()
-    results: list[dict] = []
+    shown: list[tuple[dict, dict]] = []
     for job in jobs:
-        fp = job.get("content_fingerprint") or content_fingerprint(
-            job.get("title", ""),
-            job.get("company", ""),
-            job.get("location", ""),
-        )
-        if fp in seen_fingerprints:
-            continue
-
         formatted = _format_job(job, user_id, cv_uploaded_at, prefs)
-        if not _passes_job_filters(
+        if _passes_job_filters(
             job,
             formatted,
             score_min=score_min,
@@ -502,11 +503,20 @@ def _dedupe_and_format_jobs(
             source=source,
             q=q,
         ):
-            continue
+            shown.append((job, formatted))
 
-        seen_fingerprints.add(fp)
-        results.append(formatted)
-    return results
+    # Copies of one job: the one the user saved or applied to stays, else the first.
+    kept: dict[str, list[dict]] = {}
+    copies: set[int] = set()
+    for job, _ in sorted(
+        shown, key=lambda s: s[0].get(f"status_{user_id}") in (None, "NEW")
+    ):
+        same_title = kept.setdefault((job.get("title") or "").strip().lower(), [])
+        if any(same_job(job, other) for other in same_title):
+            copies.add(id(job))
+        else:
+            same_title.append(job)
+    return [formatted for job, formatted in shown if id(job) not in copies]
 
 
 async def _list_kanban_jobs(
@@ -1087,14 +1097,18 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
     db = get_database()
     user_id = str(user["_id"])
 
-    url_hash = hash_url(payload.url or f"{payload.title}:{payload.company}")
+    # No link: the job is known by its title, company and place.
+    named = (payload.title, payload.company, payload.location)
+    url = payload.url or ":".join(part for part in named if part)
 
     if await job_exists_for_user(
         db,
         user_id=user_id,
-        url=payload.url or f"{payload.title}:{payload.company}",
+        url=url,
         title=payload.title,
         company=payload.company,
+        location=payload.location,
+        text=payload.jd_text,
     ):
         raise HTTPException(status_code=409, detail="Job already exists for you.")
 
@@ -1102,8 +1116,9 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
         "title": payload.title,
         "company": payload.company,
         "url": payload.url,
-        "url_hash": url_hash,
-        "content_fingerprint": content_fingerprint(payload.title, payload.company),
+        "url_hash": hash_url(url),
+        "content_fingerprint": content_fingerprint(*named),
+        "text_key": text_key(payload.jd_text),
         "snippet": payload.jd_text[:400],
         "full_text": payload.jd_text,
         "location": payload.location,

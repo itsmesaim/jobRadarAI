@@ -1,3 +1,4 @@
+import { tellOtherTabs } from "../utils/otherTabs";
 import { loginUrlFor } from "../utils/safeRedirect";
 
 type RequestConfig = {
@@ -140,6 +141,7 @@ async function request<T = any>(
     throw err;
   }
 
+  if (method !== "GET") tellOtherTabs();
   return { data: data as T };
 }
 

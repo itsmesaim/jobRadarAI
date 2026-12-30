@@ -8,16 +8,19 @@ import {
   limitKindFor,
   type LimitKind,
 } from "../../../components/LimitContactModal";
-import { PREFERENCES_KEY } from "../../../utils/queryKeys";
+import { PREFERENCES_KEY, refreshCv } from "../../../utils/queryKeys";
 import type { UserPreferences } from "../../../types";
 import { AUTOFILL_LABELS, CV_UPLOAD_MESSAGES } from "../constants";
 import { CharCount } from "../../../components/CharCount";
-import { LIMITS, longField } from "../../../utils/limits";
+import { useAuthStore } from "../../../hooks/useStores";
+import { LIMITS, contactProblem, longField } from "../../../utils/limits";
 import { EditableRow } from "../EditableRow";
 import { usePrefs } from "../usePrefs";
 import { useEffect } from "react";
 
 export const PROFILE_FIELDS = [
+  "name",
+  "cv_location",
   "link_linkedin",
   "link_github",
   "link_website",
@@ -65,12 +68,12 @@ export function CvRow() {
     setUploading(true);
     try {
       const { autofilled_fields, structured } = await cvApi.upload(file);
-      queryClient.invalidateQueries({ queryKey: ["cv"] });
+      refreshCv(queryClient);
       queryClient.invalidateQueries({ queryKey: PREFERENCES_KEY });
       if (autofilled_fields?.length) setAutofilled(autofilled_fields);
-      toast.success("CV uploaded and parsed");
       if (structured?.parse_warnings?.length)
-        toast("Check what we read from your CV", { duration: 8000 });
+        toast("CV uploaded. Check what we read from it", { duration: 8000 });
+      else toast.success("CV uploaded and parsed");
     } catch (err) {
       const detail =
         (err as { response?: { data?: { detail?: string } } }).response?.data?.detail ||
@@ -243,12 +246,56 @@ const short = (s: string, n = 90) => (s.length > n ? `${s.slice(0, n).trimEnd()}
 
 export function ProfileSection() {
   const { prefs, saveRow } = usePrefs();
+  const queryClient = useQueryClient();
+  const { user, setUser } = useAuthStore();
   if (!prefs) return <p className="s2-loading">Loading...</p>;
   const links = [prefs.link_linkedin, prefs.link_github, prefs.link_website].filter(Boolean);
   return (
     <div className="s2-card">
       <h2>Profile</h2>
       <CvRow />
+
+      <EditableRow
+        id="contact"
+        keepDraft
+        label="Name and location"
+        hint="Printed at the top of your CV. A new CV does not undo your edit. An empty location is left off"
+        summary={[prefs.name, prefs.cv_location].filter(Boolean).join(" · ")}
+        source={{ name: prefs.name ?? "", cv_location: prefs.cv_location ?? "" }}
+        onSave={async (draft) => {
+          await saveRow(draft);
+          if (user) setUser({ ...user, name: draft.name.trim() });
+          refreshCv(queryClient);
+        }}
+        validate={(draft) =>
+          contactProblem(draft, { name: prefs.name ?? "", cv_location: prefs.cv_location ?? "" })
+        }
+      >
+        {({ draft, update }) => (
+          <div className="s2-stack">
+            <label>
+              <span>Name</span>
+              <input
+                className="input"
+                autoComplete="name"
+                value={draft.name}
+                onChange={(e) => update({ name: e.target.value })}
+              />
+              <CharCount value={draft.name} max={LIMITS.name} />
+            </label>
+            <label>
+              <span>Location</span>
+              <input
+                className="input"
+                placeholder="Dublin, Ireland"
+                value={draft.cv_location}
+                onChange={(e) => update({ cv_location: e.target.value })}
+              />
+              <CharCount value={draft.cv_location} max={LIMITS.cvLocation} />
+            </label>
+          </div>
+        )}
+      </EditableRow>
 
       <EditableRow
         id="links"

@@ -1548,10 +1548,6 @@
     flex-direction: column;
     gap: 8px;
     margin-top: 14px;
-    position: sticky;
-    bottom: -14px;
-    padding: 10px 0 14px;
-    background: var(--bg-card);
   }
 
   .job-chat-thread {
@@ -2120,10 +2116,7 @@
       justify-content: center;
     }
 
-    /* Sticky action stack ate half the drawer on phones; let it scroll with the content. */
     .job-chat-actions {
-      position: static;
-      padding-bottom: 0;
       display: grid;
       grid-template-columns: 1fr 1fr;
     }
@@ -7438,6 +7431,19 @@
 }
 
 /* Toasts */
+:root {
+  --toast-bottom: 20px;
+}
+@media (max-width: 640px) {
+  :root {
+    --toast-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); /* above the menu */
+  }
+}
+@media (max-width: 960px) {
+  :root:has(.job-chat-shell) {
+    --toast-bottom: calc(200px + env(safe-area-inset-bottom, 0px)); /* and the chat box */
+  }
+}
 @layer components {
   .app-toast {
     --tone: var(--accent);

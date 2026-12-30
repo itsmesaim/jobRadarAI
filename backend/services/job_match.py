@@ -9,6 +9,7 @@ from services.ats_boards_crawler import (
     _TEAM_SPLIT,
     _role_words,
     _target_roles,
+    names_other_stack,
     title_matches_role,
 )
 from services.cv_parser import flatten_skills, search_skills_from_cv
@@ -73,6 +74,8 @@ def is_relevant_job(title: str, full_text: str, user: dict) -> bool:
         all_skills = flatten_skills(structured.get("skills", []))
         skills = [s for s in all_skills if s not in skip][:5]
     roles = _target_roles(user)
+    if names_other_stack(user, title, full_text):
+        return False
     if roles and title_matches_role({**user, "key_skills": skills}, title):
         return True
 

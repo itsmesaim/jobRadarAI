@@ -139,6 +139,40 @@ describe("Account", () => {
     expect(within(data).queryByRole("button", { name: /Delete/ })).toBeNull();
   });
 
+  it("a deleted CV leaves the template preview too", async () => {
+    h.ask.mockResolvedValue(true);
+    h.cvApi.delete.mockResolvedValue({});
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(["cv-preview", "slate"], { url: "blob:old" });
+    qc.setQueryData(["cv-templates"], { has_cv: true });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <AccountSection />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const btn = (await screen.findByRole("button", { name: "Delete CV" })) as HTMLButtonElement;
+    await waitFor(() => expect(btn.disabled).toBe(false));
+    fireEvent.click(btn);
+    await waitFor(() => expect(qc.getQueryData(["cv-preview", "slate"])).toBeUndefined());
+    expect(qc.getQueryState(["cv-templates"])?.isInvalidated).toBe(true);
+  });
+
+  it("shows the jobs on the list and the hidden ones apart", async () => {
+    h.userApi.getDataSummary.mockResolvedValue({
+      jobs: { total: 12, listed: 9, hidden: 3, rated: 4, manual: 0 },
+      cv: null,
+      skill_overrides_count: 0,
+      stored_items: [],
+      third_party_services: [],
+    });
+    mount(<AccountSection />);
+    const stat = (await screen.findByText("Jobs on your list")).parentElement!;
+    expect(stat.textContent).toContain("9");
+    expect(screen.getByText("Hidden jobs").parentElement!.textContent).toContain("3");
+  });
+
   it("Delete CV asks first and does nothing on No", async () => {
     h.ask.mockResolvedValue(false);
     mount(<AccountSection />);

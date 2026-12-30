@@ -62,7 +62,8 @@ from services.cv_latex_boilerplate import (
 )
 from services.countries import canonical_country
 from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_of
-from services.settings_limits import city_problem, settings_problem
+from services.job_filters import not_level_hidden
+from services.settings_limits import city_problem, contact_problem, settings_problem
 from services.text_cleanup import clean_candidate_text
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
 from services.job_age import age_prefs
@@ -96,6 +97,9 @@ class UserPreferences(BaseModel):
     link_linkedin: str | None = Field(None, max_length=300)
     link_github: str | None = Field(None, max_length=300)
     link_website: str | None = Field(None, max_length=300)
+    # Printed at the top of a CV. The name is the account's name too.
+    name: str | None = None
+    cv_location: str | None = None
     primary_role: str = ""
     secondary_roles: list[str] = []
     use_salary_in_rating: bool = False  # opt-in: rating may weigh min_salary
@@ -190,7 +194,7 @@ async def cv_preview(
         content=png,
         media_type="image/png",
         headers={
-            "Cache-Control": "private, max-age=300",
+            "Cache-Control": "no-store",  # a deleted CV must not stay in the browser
             "X-Preview-Sample": "true" if sample else "false",
             "Access-Control-Expose-Headers": "X-Preview-Sample",
         },
@@ -242,6 +246,15 @@ async def update_preferences(
             )
 
     if problem := settings_problem({k: prefs[k] for k in given if k in prefs}, user):
+        raise HTTPException(status_code=422, detail=problem)
+
+    shown = contact_of(user)
+    contact = {
+        key: prefs[field].strip()
+        for key, field in (("name", "name"), ("location", "cv_location"))
+        if prefs[field] is not None and prefs[field].strip() != shown[key]
+    }
+    if problem := contact_problem(contact):
         raise HTTPException(status_code=422, detail=problem)
 
     if prefs["markets"] is not None:
@@ -376,6 +389,12 @@ async def update_preferences(
         for k, v in updates.items()
         if k in given or k not in UserPreferences.model_fields
     }
+    for key, value in contact.items():
+        updates[f"contact_edits.{key}"] = value  # put back when a new CV is read
+        if (user.get("cv") or {}).get("structured"):
+            updates[f"cv.structured.{key}"] = value
+    if "name" in contact:
+        updates["name"] = contact["name"]
     if updates:
         await db.users.update_one({"_id": ObjectId(user["_id"])}, {"$set": updates})
     return {"message": "Preferences updated.", "preferences": prefs}
@@ -465,6 +484,19 @@ def _items(user: dict, key: str) -> list:
     return v if isinstance(v, list) else []
 
 
+def contact_of(user: dict) -> dict[str, str]:
+    """The name and location at the top of this user's CV. Before there is a CV: the
+    account's name, and a location typed in Settings."""
+    typed = user.get("contact_edits") or {}
+    cv = (user.get("cv") or {}).get("structured") or {}
+    return {
+        "name": str(cv.get("name") or typed.get("name") or user.get("name") or ""),
+        "location": str(
+            (cv.get("location") if cv else typed.get("location")) or ""
+        ).strip(),
+    }
+
+
 @router.get("/preferences")
 async def get_preferences(user=Depends(get_current_user)):
     """Everything here goes straight back to PATCH when one row is saved, so an old saved value
@@ -476,6 +508,8 @@ async def get_preferences(user=Depends(get_current_user)):
         **{f"link_{key}": url for key, url in links_of(user).items()},
         "switching_from": _text(user, "switching_from"),
         "switching_to": _text(user, "switching_to"),
+        "name": contact_of(user)["name"],
+        "cv_location": contact_of(user)["location"],
         "primary_role": _text(user, "primary_role"),
         "secondary_roles": _items(user, "secondary_roles"),
         "job_tag_days": age_prefs(user)["tag"],
@@ -1145,8 +1179,13 @@ async def get_data_summary(user=Depends(get_current_user)):
     jobs_manual = await db.jobs.count_documents(
         {"crawled_by": user_id, "source": "manual"}
     )
-    jobs_hidden = await db.jobs.count_documents(
-        {f"hidden_{user_id}": True, "crawled_by": user_id}
+    # What the Jobs page counts: not hidden by hand, and not above the user's level.
+    jobs_listed = await db.jobs.count_documents(
+        {
+            "crawled_by": user_id,
+            f"hidden_{user_id}": {"$ne": True},
+            "$and": [not_level_hidden(user)],
+        }
     )
 
     usage = await get_user_usage(user_id)
@@ -1170,7 +1209,7 @@ async def get_data_summary(user=Depends(get_current_user)):
             f"{settings.app_name} is a job-search tool. Job listings come from "
             "third-party sources, each with its own terms. Your CV and preferences "
             "may be sent to an AI provider to score jobs and write your CV. Read our "
-            "Privacy Policy (/privacy) and Terms (/terms). You can download or "
+            "Privacy Policy and Terms, linked below. You can download or "
             "delete your data below at any time."
         ),
         "account": {
@@ -1191,7 +1230,8 @@ async def get_data_summary(user=Depends(get_current_user)):
             "total": jobs_total,
             "rated": jobs_rated,
             "manual": jobs_manual,
-            "hidden": jobs_hidden,
+            "listed": jobs_listed,
+            "hidden": jobs_total - jobs_listed,
         },
         "usage": {
             "searches_used": usage.get("searches_used", 0),

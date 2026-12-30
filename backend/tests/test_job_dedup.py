@@ -311,6 +311,9 @@ async def test_duplicate_url_insert_returns_false_not_raises(mongo_db):
         async def find_one(self, *a, **k):
             return None
 
+        def find(self, *a, **k):
+            return real.find({"_id": None})
+
         async def insert_one(self, doc):
             return await real.insert_one(doc)
 

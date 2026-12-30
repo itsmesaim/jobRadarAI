@@ -10,6 +10,7 @@ stored on jobs: "jsearch".
 
 import re
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 
 import httpx
 from bson import ObjectId
@@ -30,6 +31,11 @@ BASE_URL = "https://api.openwebninja.com/jsearch"
 SOURCE = "jsearch"
 _COUNTRY_OF_CODE = {code: name for name, code in ISO_CODES.items()}
 CACHE_MAX_AGE = 24 * 3600  # scheduled and manual searches alike
+# The provider's help page asks for 60 s: most answers take up to 15 s, some longer.
+# A timed-out request is not sent again, because it may have been counted already.
+REQUEST_TIMEOUT = 60
+# No new request after this, so the last one still ends inside the browser's 300 s wait.
+RUN_SECONDS = 200
 
 
 MonthlyCapReached = search_plan.MonthlyCapReached  # this month's call budget is spent
@@ -134,7 +140,8 @@ async def crawl_jobs_for_user_jsearch(
     def _at_cap(limit: int | None) -> bool:
         return limit is not None and stored >= limit
 
-    async with httpx.AsyncClient(timeout=20) as client:
+    stop_at = monotonic() + RUN_SECONDS
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
         for i, (term, raw_location) in enumerate(pairs):
             if search_plan.is_extra(term, terms):
                 limit = max_stored
@@ -153,6 +160,10 @@ async def crawl_jobs_for_user_jsearch(
             async def _fetch(query=query, country=country, term=term, call=call):
                 # Counted here, not before the cache lookup: a cached answer costs no request.
                 is_extra = search_plan.is_extra(term, terms)
+                if monotonic() > stop_at:
+                    if is_extra:
+                        raise search_plan.ExtraCallsUsed()
+                    raise httpx.PoolTimeout("no time left in this run")
                 if is_extra:
                     extras.take()
                 if capped:

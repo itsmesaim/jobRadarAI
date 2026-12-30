@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ExternalLink, Building2, MapPin, EyeOff, MessageSquare, Clock } from "lucide-react";
 import toast from "react-hot-toast";
@@ -127,6 +127,8 @@ export function JobCard({
   const openChat = () => navigate(`/jobs/${job.id}`);
 
   const [currentStatus, setCurrentStatus] = useState<JobStatus>(job.status);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => setCurrentStatus(job.status), [job.status]); // changed in another tab
 
   const company = extractCompany(job);
   const title = cleanTitle(job);
@@ -149,6 +151,7 @@ export function JobCard({
   const freshness = getFreshness(job.crawled_at);
 
   const handleStatus = async (status: JobStatus) => {
+    setSaving(true);
     try {
       await jobsApi.updateStatus(job.id, status);
       setCurrentStatus(status);
@@ -164,6 +167,8 @@ export function JobCard({
       }
     } catch {
       toast.error("Failed to update");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -326,6 +331,7 @@ export function JobCard({
               type="button"
               className="dn-btn"
               aria-pressed={saved}
+              disabled={saving}
               aria-label={`${saved ? "Unsave" : "Save"} ${title}`}
               onClick={(e) => {
                 e.stopPropagation();
@@ -719,6 +725,7 @@ export function JobCard({
         <div className="job-card-footer">
           <select
             value={currentStatus}
+            disabled={saving}
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => handleStatus(e.target.value as JobStatus)}
             className="job-card-status-select"

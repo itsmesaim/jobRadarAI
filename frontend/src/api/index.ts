@@ -6,6 +6,7 @@ import api, {
   authHeaders,
   type ApiError,
 } from "./client";
+import { tellOtherTabs } from "../utils/otherTabs";
 import type {
   SearchRequestRow,
   SearchUsage,
@@ -432,6 +433,7 @@ export const jobsApi = {
       throw err;
     }
     if (!result) throw new Error("Apply pack stream ended unexpectedly");
+    tellOtherTabs(); // a GET, but it saved a new pack
     return result;
   },
 

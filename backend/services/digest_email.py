@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 
 from config import settings
+from services.places import in_english
 
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
 # Tokens. One bold element (the navy banner with a big headline); everything
@@ -89,7 +90,7 @@ def score_color(score: float | None) -> str:
 
 
 def work_mode(location: str) -> str:
-    loc = (location or "").lower()
+    loc = in_english(location or "").lower()
     if "hybrid" in loc:
         return "Hybrid"
     if "remote" in loc:

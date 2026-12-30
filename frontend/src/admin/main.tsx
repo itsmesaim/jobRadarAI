@@ -40,7 +40,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
-      <AppToaster top={16} />
+      <AppToaster />
     </QueryClientProvider>
   </React.StrictMode>,
 );

@@ -367,6 +367,16 @@ _REMOTE_TEXT = re.compile(
     r"remote|anywhere|worldwide|\bglobal(?:ly)?\b|work[\s-]+from[\s-]+home|\bwfh\b",
     re.I,
 )
+# Words beside "Remote" that name no place. Anything else is read as a place we do not know.
+_NO_PLACE = frozenset(
+    "remote remotely fully full first only friendly ok possible optional available "
+    "eligible anywhere worldwide world wide global globally international work working "
+    "from home wfh based office virtual telecommute telework distributed hybrid flexible "
+    "flexibility position job role team location locations country countries region any "
+    "all other multiple various many the a an or and of to in on at within with is time "
+    "part permanent contract temporary freelance hours hour hrs timezone timezones zone "
+    "zones utc gmt cet cest eet est edt cst pst pt et bst ist gst".split()
+)
 
 
 def _words(text: str) -> str:
@@ -414,15 +424,16 @@ def location_ok(
 ) -> bool:
     """Is a found job somewhere an enabled card covers? `country` is the source's own
     answer. "Remote" that names a country or region needs an enabled country in it; with no
-    place the source's `country` must be enabled, or with no country the Remote card. No location at all needs the Remote card too, and no
-    cards at all means no filter."""
+    place the source's `country` must be enabled, or with no country the Remote card. A town
+    we do not know ("Remote - Porto") is refused unless the source names an enabled country:
+    it is somewhere, and nothing says it is somewhere the user can work. No location at all
+    needs the Remote card too, and no cards at all means no filter."""
     cards = markets_of(user)
     if not cards:
         return True
     on = [c for c in cards if c.get("active", True)]
-    off = [c for c in cards if not c.get("active", True) and c["country"] != "Remote"]
     enabled = {_canon(c["country"]) for c in on}
-    where = (location or "").strip()
+    where = in_english(location or "").strip()
     remote = remote or bool(_REMOTE_TEXT.search(where))
     if not remote:
         if country:
@@ -442,11 +453,7 @@ def location_ok(
         return bool(named & enabled)
     if country:
         return _canon(country) in enabled
-    # A town on a switched-off card still counts as naming it.
-    return (
-        "remote" in enabled
-        and market_for_job({"markets": off}, {"location": where}) is None
-    )
+    return "remote" in enabled and set(_words(where).split()) <= _NO_PLACE
 
 
 def home_search(user: dict, searched: str, location: str, country: str) -> str:
@@ -460,7 +467,7 @@ def home_search(user: dict, searched: str, location: str, country: str) -> str:
         return searched
     if real:
         return _search_strings(real)[0]
-    return "Remote" if "remote" in location.lower() else searched
+    return "Remote" if "remote" in in_english(location).lower() else searched
 
 
 _PHRASES = _phrases()
