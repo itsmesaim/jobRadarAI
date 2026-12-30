@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  Cpu,
-  Zap,
   Trash2,
   ChevronDown,
   ChevronUp,
@@ -18,8 +16,9 @@ import {
 import { ProgressBar } from "../components/ProgressBar";
 import { AdminModels } from "../components/AdminModels";
 import { SetRatingModelModal } from "../components/SetRatingModelModal";
-import { Overlay } from "../components/Modal";
-import { useIsMobile } from "../hooks/useIsMobile";
+import { Drawer } from "../admin/Drawer";
+import type { Plan } from "../admin/PlansPage";
+import { errText, providerName } from "../admin/names";
 import { useAuthStore } from "../hooks/useStores";
 import { adminApi, jobsApi } from "../api";
 import { getErrorDetail } from "../api/client";
@@ -84,8 +83,14 @@ interface AdminUser {
   last_search_at?: string;
   last_manual_rate_at?: string;
   suspended?: boolean;
+  plan_id?: string | null;
+  plan_name?: string | null;
+  plan_until?: string | null;
+  promo_credits_remaining?: number;
+  free_packs?: number;
   suspended_reason?: string;
   suspended_at?: string;
+  created_at?: string;
   rating_provider?: string;
   rating_model?: string;
   rating_model_request?: { model: string; note: string; requested_at: string } | null;
@@ -106,13 +111,13 @@ function formatTokens(n?: number) {
 
 function formatUsd(n?: number, enabled = true) {
   if (!enabled) return "-";
-  return `$${(n ?? 0).toFixed(4)}`;
+  return `$${(n ?? 0).toFixed(2)}`;
 }
 
 function formatCostLine(tokens?: number, llmCalls?: number, cost?: number, costEnabled = true) {
-  const parts = [`${formatTokens(tokens)} tokens`, `${llmCalls ?? 0} LLM calls`];
+  const parts = [`${formatTokens(tokens)} tokens`, `${llmCalls ?? 0} calls`];
   if (costEnabled) parts.push(formatUsd(cost, true));
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 function formatRelativeTime(value?: string) {
@@ -137,9 +142,12 @@ function isInactive24h(value?: string) {
   return Date.now() - date.getTime() > 24 * 60 * 60 * 1000;
 }
 
-type AccessLevel = "free" | "limited" | "full" | "temp_12h" | "temp_1d";
+type AccessLevel = "free" | "plan" | "limited" | "full" | "temp_12h" | "temp_1d";
 
 interface EditForm {
+  plan_id?: string;
+  plan_days?: string;
+  plan_paid?: string;
   access_level: AccessLevel;
   // The admin pressed a timed button: restart it, even if a pass is already running.
   restart?: boolean;
@@ -155,6 +163,7 @@ interface EditForm {
 
 const ACCESS_LEVELS: { value: AccessLevel; label: string }[] = [
   { value: "free", label: "Free tier" },
+  { value: "plan", label: "Plan" },
   { value: "limited", label: "Custom limits" },
   { value: "full", label: "Full (permanent)" },
   { value: "temp_12h", label: "Full (12h)" },
@@ -173,161 +182,90 @@ function isUserFullAccess(u: AdminUser) {
   return !!u.full_access || !!(u.full_access_until && new Date(u.full_access_until) > new Date());
 }
 
-function UnlimitedBadge() {
+/** "82 of 100" with a thin bar. Red once the limit is reached. */
+function Usage({ used, limit, unlimited }: { used: number; limit: number; unlimited: boolean }) {
+  const full = !unlimited && limit > 0 && used >= limit;
   return (
-    <span
-      style={{
-        fontSize: "var(--text-xs)",
-        fontWeight: 700,
-        color: "var(--success)",
-        background: "var(--success-bg)",
-        border: "1px solid var(--success-border)",
-        borderRadius: "var(--radius-pill)",
-        padding: "1px 6px",
-        lineHeight: 1.6,
-        fontFamily: "sans-serif",
-      }}
-    >
-      ∞
-    </span>
-  );
-}
-
-function DataStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="admin-stat-box">
-      <div
-        style={{
-          fontSize: "var(--text-xs)",
-          color: "var(--text-muted)",
-          marginBottom: "var(--space-1)",
-        }}
-      >
-        {label}
-      </div>
-      <div style={{ fontSize: "var(--text-lg)", fontWeight: 600, color: "var(--text)" }}>
-        {value}
-      </div>
+    <div className={`usr-usage${full ? " is-full" : ""}`}>
+      <span>
+        <b>{used.toLocaleString()}</b> {unlimited ? "no limit" : `of ${limit.toLocaleString()}`}
+      </span>
+      {!unlimited && (
+        <ProgressBar pct={getPct(used, limit)} color={full ? "var(--danger)" : "var(--accent)"} />
+      )}
     </div>
   );
 }
 
-function UsageStat({
-  label,
-  used,
-  limit,
-  unlimited,
-  color,
-  fmt = formatTokens,
-}: {
-  label: string;
-  used: number;
-  limit: number;
-  unlimited: boolean;
-  color: string;
-  fmt?: (n: number) => string;
-}) {
-  const pct = getPct(used, limit);
-  return (
-    <div className="admin-stat-box">
-      <div
-        style={{
-          fontSize: "var(--text-xs)",
-          color: "var(--text-muted)",
-          marginBottom: "var(--space-1)",
-        }}
-      >
-        {label}
-      </div>
-      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
-        <span
-          style={{
-            fontFamily: "monospace",
-            fontWeight: 600,
-            fontSize: "var(--text-base)",
-            color: "var(--text)",
-          }}
-        >
-          {fmt(used)}
-          {!unlimited && ` / ${fmt(limit)}`}
-        </span>
-        {unlimited && (
-          <span
-            style={{
-              fontSize: "var(--text-xs)",
-              fontWeight: 700,
-              color: "var(--success)",
-              background: "var(--success-bg)",
-              border: "1px solid var(--success-border)",
-              borderRadius: "var(--radius-pill)",
-              padding: "1px 6px",
-              lineHeight: 1.6,
-            }}
-          >
-            ∞
-          </span>
-        )}
-      </div>
-      {!unlimited && <ProgressBar pct={pct} color={color} />}
-    </div>
-  );
-}
+type Access = "full" | "plan" | "limited" | "paused";
+const accessOf = (u: AdminUser): Access =>
+  u.suspended ? "paused" : isUserFullAccess(u) ? "full" : u.plan_id ? "plan" : "limited";
 
 function StatusBadge({ user }: { user: AdminUser }) {
-  const isFull = isUserFullAccess(user);
-  if (user.suspended) {
-    return (
-      <span
-        className="badge"
-        style={{
-          background: "var(--danger-bg)",
-          color: "var(--danger)",
-          border: "1px solid var(--danger-border)",
-        }}
-      >
-        Paused
-      </span>
-    );
-  }
-  if (isFull) {
-    const untilText = user.full_access_until
-      ? ` until ${new Date(user.full_access_until).toLocaleDateString()}`
-      : "";
-    return (
-      <span
-        className="badge"
-        style={{
-          background: "var(--success-bg)",
-          color: "var(--success)",
-          border: "1px solid var(--success-border)",
-        }}
-      >
-        Full access{untilText}
-      </span>
-    );
-  }
+  const access = accessOf(user);
+  const end = access === "plan" ? user.plan_until : user.full_access_until;
+  const until = end ? ` until ${new Date(end).toLocaleDateString()}` : "";
   return (
-    <span
-      className="badge"
-      style={{
-        background: "var(--warning-bg)",
-        color: "var(--warning)",
-        border: "1px solid var(--warning-border)",
-      }}
-    >
-      Limited
+    <span className={`usr-status is-${access}`}>
+      {access === "paused"
+        ? "Paused"
+        : access === "full"
+          ? `Full access${until}`
+          : access === "plan"
+            ? `${user.plan_name}${until}`
+            : "Free tier"}
     </span>
+  );
+}
+
+/** The three jobs a user can have an own model for. */
+const USER_MODELS = [
+  { purpose: "rating", label: "Job rating", field: "rating" },
+  { purpose: "apply_pack", label: "CV and cover letter", field: "apply_pack" },
+  { purpose: "cv_parsing", label: "CV reading", field: "cv_parsing" },
+] as const;
+type UserPurpose = (typeof USER_MODELS)[number]["purpose"];
+const requestsOf = (u: AdminUser) =>
+  USER_MODELS.flatMap((m) => {
+    const request = u[`${m.field}_model_request`];
+    return request ? [{ ...m, request }] : [];
+  });
+
+export interface UserFilter {
+  term: string;
+  show: Access | "all" | "asked";
+  seen: "any" | "day" | "week" | "quiet";
+  usage: "any" | "limit" | "recharged";
+}
+const DAY = 24 * 60 * 60 * 1000;
+export function matchesUser(u: AdminUser, f: UserFilter, now = Date.now()) {
+  const text = `${u.name || ""} ${u.email || ""} ${u.admin_notes || ""}`.toLowerCase();
+  const idle = u.last_active_at ? now - new Date(u.last_active_at).getTime() : Infinity;
+  const full = isUserFullAccess(u);
+  return (
+    text.includes(f.term.trim().toLowerCase()) &&
+    (f.show === "all" ||
+      (f.show === "asked" ? requestsOf(u).length > 0 : accessOf(u) === f.show)) &&
+    (f.seen === "any" ||
+      (f.seen === "day" ? idle <= DAY : f.seen === "week" ? idle <= 7 * DAY : idle > 30 * DAY)) &&
+    (f.usage === "any" ||
+      (f.usage === "recharged"
+        ? (u.topup_credits_remaining ?? 0) > 0
+        : (!full && u.search_limit > 0 && u.searches_used >= u.search_limit) ||
+          (!noCreditCap(u) && creditsToday(u) >= creditsPerDay(u))))
   );
 }
 
 function UserEditForm({
   form,
   setForm,
+  plans,
   onSave,
   onCancel,
 }: {
   form: EditForm;
   setForm: (form: EditForm) => void;
+  plans: Plan[];
   onSave: () => void;
   onCancel: () => void;
 }) {
@@ -337,16 +275,7 @@ function UserEditForm({
   };
 
   return (
-    <div
-      style={{
-        marginTop: "var(--space-4)",
-        paddingTop: 14,
-        borderTop: "1px solid var(--border)",
-      }}
-    >
-      <p className="label" style={{ marginBottom: "var(--space-2)" }}>
-        Access level
-      </p>
+    <div>
       <div
         style={{
           display: "flex",
@@ -405,6 +334,56 @@ function UserEditForm({
         </p>
       )}
 
+      {form.access_level === "plan" &&
+        (plans.length === 0 ? (
+          <p className="ad-note" style={{ marginBottom: 16 }}>
+            No plans yet. Add one under <a href="#plans">Plans and offers</a>.
+          </p>
+        ) : (
+          <div className="ops-field-row">
+            <label className="ops-field">
+              <span>Plan</span>
+              <select
+                className="input"
+                value={form.plan_id || ""}
+                onChange={(e) => setForm({ ...form, plan_id: e.target.value })}
+              >
+                <option value="">Pick one</option>
+                {plans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}, {p.daily_credits.toLocaleString()} a day
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="ops-field">
+              <span>For how long</span>
+              <select
+                className="input"
+                value={form.plan_days || ""}
+                onChange={(e) => setForm({ ...form, plan_days: e.target.value })}
+              >
+                <option value="">No end date</option>
+                <option value="7">7 days</option>
+                <option value="30">30 days</option>
+                <option value="90">90 days</option>
+                <option value="365">1 year</option>
+              </select>
+            </label>
+            <label className="ops-field">
+              <span>Paid, USD (empty: a gift)</span>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.plan_paid || ""}
+                onChange={(e) => setForm({ ...form, plan_paid: e.target.value })}
+              />
+            </label>
+          </div>
+        ))}
+
       {form.access_level === "limited" && (
         <div
           style={{
@@ -442,7 +421,7 @@ function UserEditForm({
                 })
               }
               className="input"
-              placeholder="0 = unlimited"
+              min={1}
             />
           </div>
           <div>
@@ -460,7 +439,7 @@ function UserEditForm({
                 })
               }
               className="input"
-              placeholder="0 = unlimited"
+              min={1}
             />
           </div>
         </div>
@@ -480,52 +459,12 @@ function UserEditForm({
 
 const credits = (tokens: number) => Math.floor(tokens / 1000).toLocaleString();
 
-/** Searches (their own limit) and AI credits. Ratings, chat and CVs all draw on credits. */
-function UserUsageStats({ user, isFull }: { user: AdminUser; isFull: boolean }) {
-  return (
-    <>
-      <UsageStat
-        label="Searches today"
-        used={user.searches_used}
-        limit={user.search_limit}
-        unlimited={isFull}
-        color="var(--success)"
-      />
-      <UsageStat
-        label="AI credits today"
-        used={user.daily_tokens_used ?? user.ai_usage?.today?.total_tokens ?? 0}
-        limit={user.daily_token_limit ?? DEFAULT_DAILY_TOKEN_LIMIT}
-        unlimited={isFull || isUnlimitedTokenCap(user.daily_token_limit)}
-        color="var(--accent)"
-        fmt={(n) => credits(n)}
-      />
-      <div className="admin-stat-box">
-        <div
-          style={{
-            fontSize: "var(--text-xs)",
-            color: "var(--text-muted)",
-            marginBottom: "var(--space-1)",
-          }}
-        >
-          Recharged credits
-        </div>
-        <span style={{ fontFamily: "monospace", fontWeight: 600 }}>
-          {(user.topup_credits_remaining ?? 0).toLocaleString()}
-        </span>
-      </div>
-    </>
-  );
-}
-
-/** "Recharged: 120 credits (lifetime)" or null when there is no balance. */
-function topupLabel(u: AdminUser): string | null {
-  const left = u.topup_credits_remaining ?? 0;
-  if (left <= 0) return null;
-  const until = u.topup_expires_at
-    ? `until ${new Date(u.topup_expires_at).toLocaleDateString()}`
-    : "lifetime";
-  return `Recharged: ${left.toLocaleString()} credits (${until})`;
-}
+const creditsToday = (u: AdminUser) =>
+  Math.floor((u.daily_tokens_used ?? u.ai_usage?.today?.total_tokens ?? 0) / 1000);
+const creditsPerDay = (u: AdminUser) =>
+  Math.floor((u.daily_token_limit ?? DEFAULT_DAILY_TOKEN_LIMIT) / 1000);
+const noCreditCap = (u: AdminUser) =>
+  isUserFullAccess(u) || isUnlimitedTokenCap(u.daily_token_limit);
 
 function RechargeBox({
   user,
@@ -562,11 +501,9 @@ function RechargeBox({
     }
   };
   return (
-    <div className="card" style={{ padding: "var(--space-4)", marginTop: "var(--space-3)" }}>
-      <p className="label" style={{ marginBottom: "var(--space-2)" }}>
-        Recharge credits
-      </p>
-      <p style={{ margin: "0 0 var(--space-3)", fontSize: "var(--text-sm)" }}>
+    <section className="usr-sec">
+      <h4>Recharge credits</h4>
+      <p className="ad-muted">
         Balance: <strong>{left.toLocaleString()} credits</strong>
         {left > 0
           ? exp
@@ -575,22 +512,16 @@ function RechargeBox({
           : ""}
         . Spent only after the free daily allowance runs out. 1 credit = 1,000 tokens.
       </p>
-      <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+      <div className="ad-filters">
         <input
           type="number"
           min={1}
           className="input"
-          style={{ maxWidth: 140 }}
           placeholder="Credits"
           value={credits}
           onChange={(e) => setCredits(e.target.value === "" ? "" : parseInt(e.target.value, 10))}
         />
-        <select
-          className="input"
-          style={{ maxWidth: 180 }}
-          value={months}
-          onChange={(e) => setMonths(e.target.value)}
-        >
+        <select className="input" value={months} onChange={(e) => setMonths(e.target.value)}>
           <option value="">Lifetime</option>
           <option value="1">Valid 1 month</option>
           <option value="3">Valid 3 months</option>
@@ -601,7 +532,6 @@ function RechargeBox({
           min={0}
           step="0.01"
           className="input"
-          style={{ maxWidth: 160 }}
           placeholder="Paid, USD (blank = gift)"
           aria-label="Amount the user paid in USD"
           value={paid}
@@ -611,117 +541,12 @@ function RechargeBox({
           Add credits
         </button>
       </div>
-    </div>
-  );
-}
-
-function AdminUserCard({ user, onOpen }: { user: AdminUser; onOpen: () => void }) {
-  const isFull = isUserFullAccess(user);
-  const inactive = isInactive24h(user.last_active_at);
-
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="admin-user-card"
-      style={{
-        width: "100%",
-        textAlign: "left",
-        cursor: "pointer",
-        font: "inherit",
-        color: "inherit",
-        display: "block",
-        appearance: "none",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "var(--space-3)",
-        }}
-      >
-        <span className="ops-avatar" style={{ width: 38, height: 38 }} aria-hidden="true">
-          {(user.name || user.email || "?").slice(0, 1).toUpperCase()}
-        </span>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div
-            style={{
-              fontWeight: 600,
-              fontSize: "var(--text-base)",
-              color: "var(--text)",
-              wordBreak: "break-word",
-            }}
-          >
-            {user.name || "Unnamed"}
-          </div>
-          <div
-            style={{
-              fontSize: "var(--text-xs)",
-              color: "var(--text-muted)",
-              fontFamily: "monospace",
-              marginTop: 2,
-              wordBreak: "break-all",
-            }}
-          >
-            {user.email}
-          </div>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
-          <StatusBadge user={user} />
-          {user.rating_model_request && (
-            <span
-              className="badge"
-              style={{
-                background: "var(--accent-light)",
-                color: "var(--accent)",
-                border: "1px solid var(--border)",
-              }}
-              title={`Requested: ${user.rating_model_request.model}`}
-            >
-              Model requested
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="admin-stat-row">
-        <UserUsageStats user={user} isFull={isFull} />
-      </div>
-
-      <div
-        style={{
-          marginTop: "var(--space-3)",
-          fontSize: "var(--text-xs)",
-          color: inactive ? "var(--text-muted)" : "var(--text-secondary)",
-        }}
-      >
-        Last active: {formatRelativeTime(user.last_active_at)}
-        {inactive && " · idle"}
-        {topupLabel(user) && (
-          <div style={{ color: "var(--success)", fontWeight: 600 }}>{topupLabel(user)}</div>
-        )}
-      </div>
-
-      {user.admin_notes && (
-        <p
-          style={{
-            margin: "8px 0 0",
-            fontSize: "var(--text-xs)",
-            color: "var(--text-secondary)",
-            lineHeight: 1.5,
-          }}
-        >
-          {user.admin_notes}
-        </p>
-      )}
-    </button>
+    </section>
   );
 }
 
 export function buildFormFromUser(u: AdminUser): EditForm {
-  let level: AccessLevel = "limited";
+  let level: AccessLevel = u.plan_id ? "plan" : "limited";
   if (u.full_access) level = "full";
   // A grant that has ended is not temporary access any more.
   else if (u.full_access_until && Date.parse(u.full_access_until) > Date.now()) level = "temp_12h";
@@ -732,6 +557,7 @@ export function buildFormFromUser(u: AdminUser): EditForm {
     daily_token_limit: u.daily_token_limit ?? DEFAULT_DAILY_TOKEN_LIMIT,
     monthly_token_limit: u.monthly_token_limit ?? 0,
     notes: u.admin_notes || "",
+    plan_id: u.plan_id || "",
   };
 }
 
@@ -747,6 +573,7 @@ export function buildAccessPayload(form: EditForm, before: EditForm): Record<str
   const payload: Record<string, unknown> = {};
   if (form.notes !== before.notes) payload.notes = form.notes;
   const level = form.access_level;
+  if (level === "plan") return payload; // the plan has its own request
   const levelChanged = level !== before.access_level;
   if (level === "full") {
     if (levelChanged) payload.full_access = true;
@@ -766,54 +593,26 @@ export function buildAccessPayload(form: EditForm, before: EditForm): Record<str
   return payload;
 }
 
-function ActivityStat({ label, value, stale }: { label: string; value: string; stale?: boolean }) {
-  return (
-    <div className="admin-stat-box">
-      <div
-        style={{
-          fontSize: "var(--text-xs)",
-          color: "var(--text-muted)",
-          marginBottom: "var(--space-1)",
-        }}
-      >
-        {label}
-      </div>
-      <div
-        style={{
-          fontSize: "var(--text-base)",
-          fontWeight: 600,
-          color: stale ? "var(--text-muted)" : "var(--text)",
-        }}
-      >
-        {value}
-      </div>
-    </div>
-  );
-}
-
 function UserDetailModal({
   user,
   basePath,
-  ratingModels,
-  applyPackModels,
-  cvParsingModels,
+  plans,
+  onGive,
+  onDismiss,
   onClose,
   onChanged,
 }: {
   user: AdminUser;
   basePath: string;
-  ratingModels: AiModelCatalogEntry[];
-  applyPackModels: AiModelCatalogEntry[];
-  cvParsingModels: AiModelCatalogEntry[];
+  plans: Plan[];
+  onGive: (purpose: UserPurpose) => void;
+  onDismiss: (user: AdminUser, purpose: UserPurpose) => void;
   onClose: () => void;
   onChanged: () => void;
 }) {
   const [editingAccess, setEditingAccess] = useState(false);
   const [form, setForm] = useState<EditForm>(() => buildFormFromUser(user));
   const [busy, setBusy] = useState(false);
-  const [showSetRatingModel, setShowSetRatingModel] = useState(false);
-  const [showSetApplyPackModel, setShowSetApplyPackModel] = useState(false);
-  const [showSetCvParsingModel, setShowSetCvParsingModel] = useState(false);
 
   useEffect(() => {
     setForm(buildFormFromUser(user));
@@ -826,10 +625,25 @@ function UserDetailModal({
       toast.error("Enter free credits per day and per month.");
       return;
     }
+    const before = buildFormFromUser(user);
+    const onPlan = form.access_level === "plan";
+    if (onPlan && !form.plan_id) {
+      toast.error("Pick a plan.");
+      return;
+    }
     setBusy(true);
     try {
-      const payload = buildAccessPayload(form, buildFormFromUser(user));
-      const res = await adminApi.updateAccess(basePath, user.id, payload);
+      if (onPlan && (form.plan_id !== before.plan_id || form.plan_days || form.plan_paid))
+        await adminApi.setUserPlan(basePath, user.id, {
+          plan_id: form.plan_id!,
+          days: form.plan_days ? Number(form.plan_days) : null,
+          paid_usd: form.plan_paid ? Number(form.plan_paid) : null,
+        });
+      const payload = buildAccessPayload(form, before);
+      const res =
+        onPlan && !Object.keys(payload).length
+          ? null
+          : await adminApi.updateAccess(basePath, user.id, payload);
       const until = payload.full_access_duration_hours ? res?.full_access_until : null;
       toast.success(
         until
@@ -879,48 +693,6 @@ function UserDetailModal({
     }
   };
 
-  const handleSetRatingModel = async (provider: string, model: string) => {
-    setBusy(true);
-    try {
-      await adminApi.setModel(basePath, user.id, { provider, model, purpose: "rating" });
-      toast.success(`Set ${user.email}'s rating model to ${provider}/${model}`);
-      setShowSetRatingModel(false);
-      onChanged();
-    } catch {
-      toast.error("Failed to set rating model");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSetApplyPackModel = async (provider: string, model: string) => {
-    setBusy(true);
-    try {
-      await adminApi.setModel(basePath, user.id, { provider, model, purpose: "apply_pack" });
-      toast.success(`Set ${user.email}'s apply-pack model to ${provider}/${model}`);
-      setShowSetApplyPackModel(false);
-      onChanged();
-    } catch {
-      toast.error("Failed to set apply-pack model");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSetCvParsingModel = async (provider: string, model: string) => {
-    setBusy(true);
-    try {
-      await adminApi.setModel(basePath, user.id, { provider, model, purpose: "cv_parsing" });
-      toast.success(`Set ${user.email}'s CV-parsing model to ${provider}/${model}`);
-      setShowSetCvParsingModel(false);
-      onChanged();
-    } catch {
-      toast.error("Failed to set CV-parsing model");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleDelete = async () => {
     if (
       !window.confirm(
@@ -941,184 +713,76 @@ function UserDetailModal({
     }
   };
 
-  const isFull = isUserFullAccess(user);
-
+  const month = user.ai_usage?.this_month;
+  const life = user.ai_usage?.lifetime;
+  const facts: [string, string][] = [
+    ["Joined", user.created_at ? new Date(user.created_at).toLocaleDateString() : "Unknown"],
+    ["Last active", formatRelativeTime(user.last_active_at)],
+    ["Last login", formatRelativeTime(user.last_login_at)],
+    ["Last own search", formatRelativeTime(user.last_search_at)],
+    ["Last own rating", formatRelativeTime(user.last_manual_rate_at)],
+    [
+      "AI this month",
+      formatCostLine(
+        month?.total_tokens,
+        month?.llm_calls,
+        month?.estimated_cost_usd,
+        user.ai_usage?.cost_estimation_enabled,
+      ),
+    ],
+    [
+      "AI in total",
+      formatCostLine(
+        life?.total_tokens,
+        life?.llm_calls,
+        life?.estimated_cost_usd,
+        user.ai_usage?.cost_estimation_enabled,
+      ),
+    ],
+  ];
   return (
-    <Overlay
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="admin-user-modal-title"
-      onClick={onClose}
-      onEscape={onClose}
-      align="flex-end"
-      dim={0.72}
-      blur
-      padding={0}
-      className="admin-modal-overlay"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="admin-modal"
-        style={{
-          background: "var(--bg-card)",
-          color: "var(--text)",
-          borderRadius: "var(--radius-lg)",
-          width: "100%",
-          maxWidth: 560,
-          maxHeight: "92vh",
-          overflowY: "auto",
-          boxShadow: "var(--shadow-lg)",
-          border: "1px solid var(--border)",
-          padding: "var(--space-6)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: "var(--space-3)",
-            marginBottom: "var(--space-5)",
-          }}
-        >
-          <div style={{ minWidth: 0 }}>
-            <h3
-              id="admin-user-modal-title"
-              style={{
-                margin: 0,
-                fontSize: "var(--text-xl)",
-                fontWeight: 700,
-                color: "var(--text)",
-                wordBreak: "break-word",
-              }}
-            >
-              {user.name || "Unnamed"}
-            </h3>
-            <div
-              style={{
-                fontSize: "var(--text-sm)",
-                color: "var(--text-muted)",
-                fontFamily: "monospace",
-                marginTop: 2,
-                wordBreak: "break-all",
-              }}
-            >
-              {user.email}
-            </div>
-          </div>
+    <Drawer
+      title={user.name || user.email}
+      onClose={onClose}
+      sub={
+        <>
+          <p>{user.email}</p>
           <StatusBadge user={user} />
-        </div>
-
-        {user.suspended && (
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: "var(--radius-sm)",
-              background: "var(--danger-bg)",
-              border: "1px solid var(--danger-border)",
-              color: "var(--danger)",
-              fontSize: "var(--text-xs)",
-              marginBottom: "var(--space-4)",
-              lineHeight: 1.5,
-            }}
-          >
-            Paused {formatRelativeTime(user.suspended_at)}
-            {user.suspended_reason ? `: ${user.suspended_reason}` : ""}
-          </div>
-        )}
-
-        <p className="label" style={{ marginBottom: "var(--space-2)" }}>
-          Activity
+        </>
+      }
+    >
+      {user.suspended && (
+        <p className="ad-note is-bad">
+          Paused {formatRelativeTime(user.suspended_at)}
+          {user.suspended_reason ? `: ${user.suspended_reason}` : ""}
         </p>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
-            gap: "var(--space-3)",
-            marginBottom: "var(--space-5)",
-          }}
-        >
-          <ActivityStat
-            label="Last login"
-            value={formatRelativeTime(user.last_login_at)}
-            stale={isInactive24h(user.last_login_at)}
-          />
-          <ActivityStat
-            label="Last active"
-            value={formatRelativeTime(user.last_active_at)}
-            stale={isInactive24h(user.last_active_at)}
-          />
-          <ActivityStat
-            label="Last manual search"
-            value={formatRelativeTime(user.last_search_at)}
-          />
-          <ActivityStat
-            label="Last manual rate"
-            value={formatRelativeTime(user.last_manual_rate_at)}
-          />
-        </div>
+      )}
 
-        <p className="label" style={{ marginBottom: "var(--space-2)" }}>
-          Usage
-        </p>
-        <div className="admin-stat-row" style={{ marginBottom: "var(--space-5)", marginTop: 0 }}>
-          <UserUsageStats user={user} isFull={isFull} />
-        </div>
-
-        {user.ai_usage && (
-          <div
-            style={{
-              marginBottom: "var(--space-5)",
-              padding: "10px 12px",
-              borderRadius: "var(--radius-sm)",
-              background: "var(--bg-secondary)",
-              border: "1px solid var(--border)",
-              fontSize: "var(--text-xs)",
-              color: "var(--text-secondary)",
-              lineHeight: 1.55,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "var(--space-2)",
-                marginBottom: "var(--space-1)",
-              }}
-            >
-              <Cpu size={13} style={{ color: "var(--accent)" }} />
-              <span style={{ fontWeight: 600, color: "var(--text)" }}>AI usage</span>
-            </div>
-            Today:{" "}
-            {formatCostLine(
-              user.ai_usage.today?.total_tokens,
-              user.ai_usage.today?.llm_calls,
-              user.ai_usage.today?.estimated_cost_usd,
-              user.ai_usage.cost_estimation_enabled,
-            )}
-            <br />
-            Month: {formatTokens(user.ai_usage.this_month?.total_tokens)} tokens
-            {user.ai_usage.cost_estimation_enabled &&
-              ` · ${formatUsd(user.ai_usage.this_month?.estimated_cost_usd)}`}
-            <br />
-            Lifetime: {formatTokens(user.ai_usage.lifetime?.total_tokens)} tokens ·{" "}
-            {user.ai_usage.lifetime?.llm_calls ?? 0} LLM
-            {user.ai_usage.cost_estimation_enabled &&
-              ` · ${formatUsd(user.ai_usage.lifetime?.estimated_cost_usd)}`}
+      <section className="usr-sec">
+        <h4>Today</h4>
+        <div className="usr-today">
+          <div>
+            <span className="ad-muted">Searches</span>
+            <Usage
+              used={user.searches_used}
+              limit={user.search_limit}
+              unlimited={isUserFullAccess(user)}
+            />
           </div>
-        )}
+          <div>
+            <span className="ad-muted">AI credits</span>
+            <Usage
+              used={creditsToday(user)}
+              limit={creditsPerDay(user)}
+              unlimited={noCreditCap(user)}
+            />
+          </div>
+        </div>
+      </section>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: "var(--space-2)",
-          }}
-        >
-          <p className="label" style={{ margin: 0 }}>
-            Access
-          </p>
+      <section className="usr-sec">
+        <h4>
+          Access
           {!editingAccess && (
             <button
               type="button"
@@ -1127,253 +791,98 @@ function UserDetailModal({
                 setForm(buildFormFromUser(user));
                 setEditingAccess(true);
               }}
-              className="btn btn-secondary"
-              style={{ fontSize: "var(--text-xs)", padding: "6px 10px" }}
+              className="ad-btn ad-btn-sm"
             >
               Manage access
             </button>
           )}
-        </div>
-
-        <RechargeBox user={user} basePath={basePath} onChanged={onChanged} />
-
+        </h4>
         {editingAccess ? (
           <UserEditForm
             form={form}
             setForm={setForm}
+            plans={plans}
             onSave={saveAccess}
             onCancel={() => setEditingAccess(false)}
           />
         ) : (
-          <p
-            style={{
-              margin: "0 0 18px",
-              fontSize: "var(--text-sm)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            {user.admin_notes || "No notes."}
-          </p>
+          <p className="ad-muted">{user.admin_notes || "No notes."}</p>
         )}
+      </section>
 
-        <div
-          style={{
-            marginTop: "var(--space-5)",
-            paddingTop: 18,
-            borderTop: "1px solid var(--border)",
-          }}
-        >
-          <p className="label" style={{ marginBottom: "var(--space-3)" }}>
-            Custom rating model
-          </p>
-          <p
-            style={{
-              fontSize: "var(--text-sm)",
-              color: "var(--text-muted)",
-              marginBottom: "var(--space-3)",
-            }}
-          >
-            Current: {user.rating_provider || "default"}
-            {user.rating_model ? ` / ${user.rating_model}` : ""}. Overrides the curated Settings
-            picker with any provider/model you have keys for.
-          </p>
-          {user.rating_model_request && (
-            <p
-              style={{
-                fontSize: "var(--text-sm)",
-                color: "var(--accent)",
-                marginBottom: "var(--space-3)",
-              }}
-            >
-              Requested: <strong>{user.rating_model_request.model}</strong>
-              {user.rating_model_request.note ? `: "${user.rating_model_request.note}"` : ""}
-            </p>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowSetRatingModel(true)}
-            disabled={busy}
-            className="btn btn-secondary"
-          >
-            Set rating model
+      <RechargeBox user={user} basePath={basePath} onChanged={onChanged} />
+
+      <section className="usr-sec">
+        <h4>AI models</h4>
+        {USER_MODELS.map((m) => {
+          const own = [user[`${m.field}_provider`], user[`${m.field}_model`]].filter(Boolean);
+          const request = user[`${m.field}_model_request`];
+          return (
+            <div key={m.purpose} className="usr-model">
+              <div>
+                {m.label}
+                <div className="ad-muted">
+                  {own.length
+                    ? `${providerName(own[0]!)}${own[1] ? `, ${own[1]}` : ""}`
+                    : "Same as everyone"}
+                </div>
+                {request && (
+                  <div className="usr-asked">
+                    Asked for <strong>{request.model}</strong>
+                    {request.note ? `: "${request.note}"` : ""}
+                  </div>
+                )}
+              </div>
+              <span className="usr-model-do">
+                {request && (
+                  <button
+                    type="button"
+                    className="ad-btn ad-btn-sm"
+                    onClick={() => onDismiss(user, m.purpose)}
+                  >
+                    Dismiss
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ad-btn ad-btn-sm"
+                  onClick={() => onGive(m.purpose)}
+                  aria-label={`Change the ${m.label} model`}
+                >
+                  {request ? "Give a model" : "Change"}
+                </button>
+              </span>
+            </div>
+          );
+        })}
+      </section>
+
+      <section className="usr-sec">
+        <h4>Activity</h4>
+        <dl className="usr-facts">
+          {facts.map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section className="usr-sec">
+        <h4>Pause or delete</h4>
+        <div className="ad-filters">
+          <button type="button" onClick={toggleSuspend} disabled={busy} className="ad-btn">
+            <Ban size={14} aria-hidden="true" />
+            {user.suspended ? "Reactivate account" : "Pause account"}
+          </button>
+          <button type="button" onClick={handleDelete} disabled={busy} className="btn btn-danger">
+            <Trash2 size={14} aria-hidden="true" />
+            Delete account
           </button>
         </div>
-
-        <div
-          style={{
-            marginTop: "var(--space-5)",
-            paddingTop: 18,
-            borderTop: "1px solid var(--border)",
-          }}
-        >
-          <p className="label" style={{ marginBottom: "var(--space-3)" }}>
-            Custom apply-pack / tailored CV model
-          </p>
-          <p
-            style={{
-              fontSize: "var(--text-sm)",
-              color: "var(--text-muted)",
-              marginBottom: "var(--space-3)",
-            }}
-          >
-            Current: {user.apply_pack_provider || "default"}
-            {user.apply_pack_model ? ` / ${user.apply_pack_model}` : ""}. Separate from rating, so
-            bulk scoring can stay cheap.
-          </p>
-          {user.apply_pack_model_request && (
-            <p
-              style={{
-                fontSize: "var(--text-sm)",
-                color: "var(--accent)",
-                marginBottom: "var(--space-3)",
-              }}
-            >
-              Requested: <strong>{user.apply_pack_model_request.model}</strong>
-              {user.apply_pack_model_request.note
-                ? `: "${user.apply_pack_model_request.note}"`
-                : ""}
-            </p>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowSetApplyPackModel(true)}
-            disabled={busy}
-            className="btn btn-secondary"
-          >
-            Set apply-pack model
-          </button>
-        </div>
-
-        <div
-          style={{
-            marginTop: "var(--space-5)",
-            paddingTop: 18,
-            borderTop: "1px solid var(--border)",
-          }}
-        >
-          <p className="label" style={{ marginBottom: "var(--space-3)" }}>
-            Custom CV-parsing model
-          </p>
-          <p
-            style={{
-              fontSize: "var(--text-sm)",
-              color: "var(--text-muted)",
-              marginBottom: "var(--space-3)",
-            }}
-          >
-            Current: {user.cv_parsing_provider || "default"}
-            {user.cv_parsing_model ? ` / ${user.cv_parsing_model}` : ""}. Overrides the self-service
-            Settings picker with any provider/model.
-          </p>
-          {user.cv_parsing_model_request && (
-            <p
-              style={{
-                fontSize: "var(--text-sm)",
-                color: "var(--accent)",
-                marginBottom: "var(--space-3)",
-              }}
-            >
-              Requested: <strong>{user.cv_parsing_model_request.model}</strong>
-              {user.cv_parsing_model_request.note
-                ? `: "${user.cv_parsing_model_request.note}"`
-                : ""}
-            </p>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowSetCvParsingModel(true)}
-            disabled={busy}
-            className="btn btn-secondary"
-          >
-            Set CV-parsing model
-          </button>
-        </div>
-
-        {showSetRatingModel && (
-          <SetRatingModelModal
-            userEmail={user.email}
-            defaultProvider={user.rating_provider || ""}
-            defaultModel={user.rating_model || user.rating_model_request?.model || ""}
-            pendingNote={user.rating_model_request?.note}
-            models={ratingModels}
-            busy={busy}
-            onSubmit={handleSetRatingModel}
-            onCancel={() => setShowSetRatingModel(false)}
-          />
-        )}
-
-        {showSetApplyPackModel && (
-          <SetRatingModelModal
-            title="Set apply-pack model"
-            userEmail={user.email}
-            defaultProvider={user.apply_pack_provider || ""}
-            defaultModel={user.apply_pack_model || user.apply_pack_model_request?.model || ""}
-            pendingNote={user.apply_pack_model_request?.note}
-            models={applyPackModels}
-            busy={busy}
-            onSubmit={handleSetApplyPackModel}
-            onCancel={() => setShowSetApplyPackModel(false)}
-          />
-        )}
-
-        {showSetCvParsingModel && (
-          <SetRatingModelModal
-            title="Set CV-parsing model"
-            userEmail={user.email}
-            defaultProvider={user.cv_parsing_provider || ""}
-            defaultModel={user.cv_parsing_model || user.cv_parsing_model_request?.model || ""}
-            pendingNote={user.cv_parsing_model_request?.note}
-            models={cvParsingModels}
-            busy={busy}
-            onSubmit={handleSetCvParsingModel}
-            onCancel={() => setShowSetCvParsingModel(false)}
-          />
-        )}
-
-        <div
-          style={{
-            marginTop: "var(--space-5)",
-            paddingTop: 18,
-            borderTop: "1px solid var(--border)",
-          }}
-        >
-          <p className="label" style={{ marginBottom: "var(--space-3)", color: "var(--danger)" }}>
-            Danger zone
-          </p>
-          <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
-            <button
-              type="button"
-              onClick={toggleSuspend}
-              disabled={busy}
-              className="btn btn-secondary"
-              style={{ gap: "var(--space-2)" }}
-            >
-              <Ban size={14} />
-              {user.suspended ? "Reactivate account" : "Pause account"}
-            </button>
-            <button
-              type="button"
-              onClick={handleDelete}
-              disabled={busy}
-              className="btn btn-danger"
-              style={{ gap: "var(--space-2)" }}
-            >
-              <Trash2 size={14} />
-              Delete account
-            </button>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          className="btn btn-ghost"
-          style={{ width: "100%", marginTop: "var(--space-5)", justifyContent: "center" }}
-        >
-          Close
-        </button>
-      </div>
-    </Overlay>
+      </section>
+    </Drawer>
   );
 }
 
@@ -2112,11 +1621,26 @@ export function AdminPage({ only }: { only: "users" | "models" }) {
   const { user } = useAuthStore();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState("");
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
 
   const basePath = user?.adminBasePath || "";
-  const isMobile = useIsMobile();
+  const [filter, setFilter] = useState<UserFilter>({
+    term: "",
+    show: "all",
+    seen: "any",
+    usage: "any",
+  });
+  const [giving, setGiving] = useState<{ userId: string; purpose: UserPurpose } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [plans, setPlans] = useState<Plan[]>([]);
+  useEffect(() => {
+    if (only !== "users" || !basePath) return;
+    adminApi
+      .plans(basePath)
+      .then((r) => setPlans(r.plans || []))
+      .catch(() => {});
+  }, [only, basePath]);
+  const [sort, setSort] = useState<"active" | "credits" | "name">("active");
   const [aiSummary, setAiSummary] = useState<PlatformAiSummary | null>(null);
   const [ratingModels, setRatingModels] = useState<AiModelCatalogEntry[]>([]);
   const [applyPackModels, setApplyPackModels] = useState<AiModelCatalogEntry[]>([]);
@@ -2156,7 +1680,7 @@ export function AdminPage({ only }: { only: "users" | "models" }) {
     if (!basePath) return;
     setLoading(true);
     try {
-      const data = await adminApi.listUsers(basePath);
+      const data = await adminApi.listUsers(basePath, 1, 200);
       setUsers(data.users || []);
     } catch {
       toast.error("Failed to load users");
@@ -2185,16 +1709,50 @@ export function AdminPage({ only }: { only: "users" | "models" }) {
 
   if (only === "models")
     return (
-      <div className="ad-page ad-panel">
+      <div className="ad-page">
         <AdminModels basePath={basePath} />
       </div>
     );
 
-  const filteredUsers = users.filter(
-    (u) =>
-      u.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      u.email?.toLowerCase().includes(searchTerm.toLowerCase()),
-  );
+  const filteredUsers = users
+    .filter((u) => matchesUser(u, filter))
+    .sort((a, b) =>
+      sort === "name"
+        ? (a.name || a.email).localeCompare(b.name || b.email)
+        : sort === "credits"
+          ? creditsToday(b) - creditsToday(a)
+          : (b.last_active_at || "").localeCompare(a.last_active_at || ""),
+    );
+  const asked = users.flatMap((u) => requestsOf(u).map((r) => ({ user: u, ...r })));
+  const givingUser = users.find((u) => u.id === giving?.userId);
+  const givingModel = USER_MODELS.find((m) => m.purpose === giving?.purpose);
+  const give = async (provider: string, model: string) => {
+    if (!giving) return;
+    setSaving(true);
+    try {
+      await adminApi.setModel(basePath, giving.userId, {
+        provider,
+        model,
+        purpose: giving.purpose,
+      });
+      toast.success(`${givingUser?.email} now uses ${model}`);
+      setGiving(null);
+      handleChanged();
+    } catch (e) {
+      toast.error(errText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const dismiss = async (user: AdminUser, purpose: UserPurpose) => {
+    try {
+      await adminApi.dismissModelRequest(basePath, user.id, purpose);
+      toast.success("Request closed. The user was not told.");
+      handleChanged();
+    } catch (e) {
+      toast.error(errText(e));
+    }
+  };
 
   const selectedUser = users.find((u) => u.id === selectedUserId) || null;
 
@@ -2211,340 +1769,238 @@ export function AdminPage({ only }: { only: "users" | "models" }) {
     );
   }
 
+  const FILTERS: [UserFilter["show"], string][] = [
+    ["all", "All"],
+    ["limited", "Free tier"],
+    ["plan", "On a plan"],
+    ["full", "No limit"],
+    ["paused", "Paused"],
+    ["asked", "Asked for a model"],
+  ];
+  const budget = aiSummary?.monthly_budget_usd;
+
   return (
-    <div className="page-shell admin-page">
-      <div style={{ marginBottom: "var(--space-5)" }}>
-        <h1
-          style={{
-            fontSize: "var(--text-2xl)",
-            fontWeight: 700,
-            margin: "0 0 4px",
-            color: "var(--text)",
-          }}
-        >
-          Admin panel
-        </h1>
-        <p style={{ margin: 0, fontSize: "var(--text-base)", color: "var(--text-muted)" }}>
-          Manage user access, full access or temporary grants (12h / 1 day)
-        </p>
-      </div>
-
-      {aiSummary && (
-        <div
-          className="card"
-          style={{
-            padding: "var(--space-4)",
-            marginBottom: "var(--space-4)",
-            background: "var(--accent-light)",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "var(--space-2)",
-              marginBottom: "var(--space-3)",
-            }}
-          >
-            <Zap size={18} style={{ color: "var(--accent)" }} />
-            <h2
-              style={{
-                margin: 0,
-                fontSize: "var(--text-base)",
-                fontWeight: 600,
-                color: "var(--text)",
-              }}
-            >
-              Platform AI usage
-            </h2>
-          </div>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
-              gap: "var(--space-3)",
-              marginBottom: "var(--space-3)",
-            }}
-          >
-            <DataStat label="Today tokens" value={formatTokens(aiSummary.today?.total_tokens)} />
-            <DataStat
-              label="Month tokens"
-              value={formatTokens(aiSummary.this_month?.total_tokens)}
-            />
-            <DataStat
-              label="LLM calls (lifetime)"
-              value={String(aiSummary.lifetime?.llm_calls ?? 0)}
-            />
-            {aiSummary.cost_estimation_enabled ? (
-              aiSummary.monthly_budget_usd != null && aiSummary.monthly_budget_usd > 0 ? (
-                <DataStat
-                  label="Budget left"
-                  value={formatUsd(aiSummary.monthly_remaining_usd ?? 0, true)}
-                />
-              ) : (
-                <DataStat
-                  label="Month cost (est.)"
-                  value={formatUsd(aiSummary.this_month?.estimated_cost_usd, true)}
-                />
-              )
-            ) : (
-              <DataStat label="Cost (est.)" value="Not configured" />
-            )}
-          </div>
-          <p
-            style={{
-              margin: 0,
-              fontSize: "var(--text-xs)",
-              color: "var(--text-secondary)",
-              lineHeight: 1.5,
-            }}
-          >
-            Rating: {aiSummary.providers?.rating_llm} / {aiSummary.providers?.rating_model}
-            {aiSummary.cost_estimation_enabled
-              ? aiSummary.monthly_budget_usd
-                ? ` · Monthly budget: ${formatUsd(aiSummary.monthly_budget_usd, true)}`
-                : ` · Month cost: ${formatUsd(aiSummary.this_month?.estimated_cost_usd, true)}`
-              : " · Showing tokens only, set AI_COST_PER_1K_* in .env for $ estimates"}
-          </p>
-        </div>
+    <div className="ad-stack">
+      {asked.length > 0 && (
+        <section className="ad-panel">
+          <header className="ad-panel-h">
+            <h2>Asked for a model</h2>
+            <span>What you give here is only for that user</span>
+          </header>
+          {asked.map((a) => (
+            <div key={`${a.user.id}${a.purpose}`} className="usr-model">
+              <div>
+                <strong>{a.request.model}</strong> for {a.label.toLowerCase()}
+                <div className="ad-muted">
+                  {a.user.email}
+                  {a.request.note ? `: "${a.request.note}"` : ""}
+                </div>
+              </div>
+              <span className="usr-model-do">
+                <button className="ad-btn" onClick={() => dismiss(a.user, a.purpose)}>
+                  Dismiss
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => setGiving({ userId: a.user.id, purpose: a.purpose })}
+                >
+                  Give it
+                </button>
+              </span>
+            </div>
+          ))}
+        </section>
       )}
-
-      <input
-        type="text"
-        placeholder="Search users by name or email..."
-        value={searchTerm}
-        onChange={(e) => setSearchTerm(e.target.value)}
-        className="input"
-        style={{ marginBottom: "var(--space-4)", maxWidth: "100%" }}
-      />
-
-      {loading ? (
-        <div
-          style={{
-            padding: "48px 0",
-            textAlign: "center",
-            color: "var(--text-muted)",
-            fontSize: "var(--text-base)",
-          }}
-        >
-          Loading users...
-        </div>
-      ) : filteredUsers.length === 0 ? (
-        <div
-          className="card"
-          style={{
-            padding: "var(--space-8)",
-            textAlign: "center",
-            color: "var(--text-muted)",
-            fontSize: "var(--text-base)",
-          }}
-        >
-          No users found
-        </div>
-      ) : isMobile ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
-          {filteredUsers.map((u) => (
-            <AdminUserCard key={u.id} user={u} onOpen={() => setSelectedUserId(u.id)} />
+      <section className="ad-panel">
+        <div className="ops-seg usr-seg" role="group" aria-label="Show">
+          {FILTERS.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={filter.show === id ? "is-on" : ""}
+              aria-pressed={filter.show === id}
+              onClick={() => setFilter({ ...filter, show: id })}
+            >
+              {label}{" "}
+              <small>{users.filter((u) => matchesUser(u, { ...filter, show: id })).length}</small>
+            </button>
           ))}
         </div>
-      ) : (
-        <div className="card" style={{ overflow: "hidden" }}>
-          <div style={{ overflowX: "auto" }}>
-            <table
-              style={{
-                width: "100%",
-                fontSize: "var(--text-sm)",
-                borderCollapse: "collapse",
-              }}
-            >
+        <div className="ad-filters">
+          <input
+            type="search"
+            aria-label="Search users"
+            placeholder="Search a name, email or note"
+            value={filter.term}
+            onChange={(e) => setFilter({ ...filter, term: e.target.value })}
+            className="input"
+          />
+          <select
+            className="input ad-pick"
+            aria-label="Last active"
+            value={filter.seen}
+            onChange={(e) => setFilter({ ...filter, seen: e.target.value as UserFilter["seen"] })}
+          >
+            <option value="any">Active any time</option>
+            <option value="day">Active today</option>
+            <option value="week">Active this week</option>
+            <option value="quiet">Not seen for 30 days</option>
+          </select>
+          <select
+            className="input ad-pick"
+            aria-label="Usage"
+            value={filter.usage}
+            onChange={(e) => setFilter({ ...filter, usage: e.target.value as UserFilter["usage"] })}
+          >
+            <option value="any">Any usage</option>
+            <option value="limit">Reached a limit today</option>
+            <option value="recharged">Has recharged credits</option>
+          </select>
+          <select
+            className="input ad-pick"
+            aria-label="Sort by"
+            value={sort}
+            onChange={(e) => setSort(e.target.value as typeof sort)}
+          >
+            <option value="active">Last active first</option>
+            <option value="credits">Most credits today</option>
+            <option value="name">Name</option>
+          </select>
+        </div>
+
+        {loading && !users.length ? (
+          <p className="ad-empty">Loading users...</p>
+        ) : filteredUsers.length === 0 ? (
+          <p className="ad-empty">No user matches.</p>
+        ) : (
+          <div className="ad-scroll">
+            <table className="ad-table usr-table">
               <thead>
-                <tr
-                  style={{
-                    background: "var(--bg-secondary)",
-                    borderBottom: "1px solid var(--border)",
-                  }}
-                >
-                  {["User", "Status", "Last active", "Searches", "AI credits", "Notes", ""].map(
-                    (col) => (
-                      <th
-                        key={col}
-                        style={{
-                          textAlign: "left",
-                          padding: "12px 16px",
-                          fontWeight: 600,
-                          color: "var(--text-secondary)",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {col}
-                      </th>
-                    ),
-                  )}
+                <tr>
+                  <th>User</th>
+                  <th>Access</th>
+                  <th>Last active</th>
+                  <th>Searches today</th>
+                  <th>AI credits today</th>
+                  <th className="is-num">This month</th>
+                  <th className="is-num">Recharged</th>
+                  <th>Notes</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredUsers.map((u) => {
-                  const isFull = isUserFullAccess(u);
-                  const searchPct = getPct(u.searches_used, u.search_limit);
-                  const inactive = isInactive24h(u.last_active_at);
-
-                  return (
-                    <tr
-                      key={u.id}
-                      onClick={() => setSelectedUserId(u.id)}
-                      style={{ borderTop: "1px solid var(--border)", cursor: "pointer" }}
-                    >
-                      <td style={{ padding: "14px 16px", minWidth: 180 }}>
-                        <div style={{ fontWeight: 600 }}>{u.name || "Unnamed"}</div>
-                        <div
-                          style={{
-                            fontSize: "var(--text-xs)",
-                            color: "var(--text-muted)",
-                            fontFamily: "monospace",
-                            marginTop: 2,
-                          }}
-                        >
-                          {u.email}
+                {filteredUsers.map((u) => (
+                  <tr key={u.id} onClick={() => setSelectedUserId(u.id)}>
+                    <td>
+                      <button type="button" className="usr-name">
+                        {u.name || "Unnamed"}
+                      </button>
+                      <div className="ad-muted">{u.email}</div>
+                    </td>
+                    <td>
+                      <StatusBadge user={u} />
+                      {requestsOf(u).length > 0 && (
+                        <div className="usr-asked">Asked for a model</div>
+                      )}
+                    </td>
+                    <td className={isInactive24h(u.last_active_at) ? "ad-muted" : ""}>
+                      {formatRelativeTime(u.last_active_at)}
+                    </td>
+                    <td>
+                      <Usage
+                        used={u.searches_used}
+                        limit={u.search_limit}
+                        unlimited={isUserFullAccess(u)}
+                      />
+                    </td>
+                    <td>
+                      <Usage
+                        used={creditsToday(u)}
+                        limit={creditsPerDay(u)}
+                        unlimited={noCreditCap(u)}
+                      />
+                    </td>
+                    <td className="is-num">
+                      {credits(u.ai_usage?.this_month?.total_tokens ?? 0)}
+                      {u.ai_usage?.cost_estimation_enabled && (
+                        <div className="ad-muted">
+                          ${(u.ai_usage?.this_month?.estimated_cost_usd ?? 0).toFixed(2)}
                         </div>
-                      </td>
-                      <td style={{ padding: "14px 16px" }}>
-                        <StatusBadge user={u} />
-                      </td>
-                      <td
-                        style={{
-                          padding: "14px 16px",
-                          minWidth: 110,
-                          color: inactive ? "var(--text-muted)" : "var(--text-secondary)",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {formatRelativeTime(u.last_active_at)}
-                      </td>
-                      <td style={{ padding: "14px 16px", minWidth: 120 }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "var(--space-1)",
-                            fontFamily: "monospace",
-                            fontWeight: 600,
-                          }}
-                        >
-                          {u.searches_used}
-                          {isFull ? (
-                            <UnlimitedBadge />
-                          ) : (
-                            <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
-                              / {u.search_limit}
-                            </span>
+                      )}
+                    </td>
+                    <td className="is-num">
+                      {(u.topup_credits_remaining ?? 0) > 0 ? (
+                        <>
+                          {u.topup_credits_remaining!.toLocaleString()}
+                          {u.topup_expires_at && (
+                            <div className="ad-muted">
+                              until {new Date(u.topup_expires_at).toLocaleDateString()}
+                            </div>
                           )}
-                        </div>
-                        {!isFull && <ProgressBar pct={searchPct} color="var(--success)" />}
-                      </td>
-                      <td style={{ padding: "14px 16px", minWidth: 130 }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "var(--space-1)",
-                            fontFamily: "monospace",
-                            fontWeight: 600,
-                            fontSize: "var(--text-xs)",
-                          }}
-                        >
-                          {credits(u.daily_tokens_used ?? u.ai_usage?.today?.total_tokens ?? 0)}{" "}
-                          today
-                          {isFull || isUnlimitedTokenCap(u.daily_token_limit) ? (
-                            <UnlimitedBadge />
-                          ) : (
-                            <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
-                              / {credits(u.daily_token_limit ?? 0)}
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: "var(--text-xs)",
-                            color: "var(--text-muted)",
-                            marginTop: 2,
-                          }}
-                        >
-                          {credits(u.ai_usage?.this_month?.total_tokens ?? 0)} this month
-                          {u.ai_usage?.cost_estimation_enabled &&
-                            ` · ${formatUsd(u.ai_usage?.this_month?.estimated_cost_usd, true)}`}
-                        </div>
-                        {topupLabel(u) && (
-                          <div
-                            style={{
-                              fontSize: "var(--text-xs)",
-                              color: "var(--success)",
-                              fontWeight: 600,
-                              marginTop: 2,
-                            }}
-                          >
-                            {topupLabel(u)}
-                          </div>
-                        )}
-                      </td>
-                      <td
-                        style={{
-                          padding: "14px 16px",
-                          color: "var(--text-secondary)",
-                          maxWidth: 200,
-                        }}
-                      >
-                        {u.admin_notes || "-"}
-                      </td>
-                      <td style={{ padding: "14px 16px", textAlign: "right" }}>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedUserId(u.id);
-                          }}
-                          className="btn btn-ghost"
-                          style={{ fontSize: "var(--text-xs)", padding: "6px 10px" }}
-                        >
-                          Manage
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                        </>
+                      ) : (
+                        <span className="ad-muted">0</span>
+                      )}
+                    </td>
+                    <td className="usr-notes">{u.admin_notes}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
-        </div>
+        )}
+      </section>
+
+      {aiSummary && (
+        <p className="ad-muted">
+          All users together: {formatTokens(aiSummary.today?.total_tokens)} tokens today,{" "}
+          {formatTokens(aiSummary.this_month?.total_tokens)} this month,{" "}
+          {(aiSummary.lifetime?.llm_calls ?? 0).toLocaleString()} AI calls ever.{" "}
+          {!aiSummary.cost_estimation_enabled
+            ? "Set AI_COST_PER_1K_* in .env to see dollars."
+            : budget
+              ? `$${(aiSummary.monthly_remaining_usd ?? 0).toFixed(2)} left of the $${budget.toFixed(2)} monthly budget.`
+              : `${formatUsd(aiSummary.this_month?.estimated_cost_usd, true)} this month.`}
+        </p>
       )}
 
       {selectedUser && (
         <UserDetailModal
           user={selectedUser}
           basePath={basePath}
-          ratingModels={ratingModels}
-          applyPackModels={applyPackModels}
-          cvParsingModels={cvParsingModels}
+          plans={plans}
+          onGive={(purpose) => setGiving({ userId: selectedUser.id, purpose })}
+          onDismiss={dismiss}
           onClose={() => setSelectedUserId(null)}
           onChanged={handleChanged}
         />
       )}
 
-      <ForceRerateAllPanel />
+      {giving && givingUser && givingModel && (
+        <SetRatingModelModal
+          key={`${giving.userId}${giving.purpose}`}
+          title={`Model for ${givingModel.label.toLowerCase()}`}
+          userEmail={givingUser.email}
+          current={{
+            provider: givingUser[`${givingModel.field}_provider`] || "",
+            model: givingUser[`${givingModel.field}_model`] || "",
+          }}
+          request={givingUser[`${givingModel.field}_model_request`]}
+          models={
+            { rating: ratingModels, apply_pack: applyPackModels, cv_parsing: cvParsingModels }[
+              giving.purpose
+            ]
+          }
+          busy={saving}
+          onSubmit={give}
+          onCancel={() => setGiving(null)}
+        />
+      )}
 
-      <JobCleanupPanel users={users} basePath={basePath} />
-
-      <p
-        style={{
-          marginTop: "var(--space-6)",
-          fontSize: "var(--text-xs)",
-          color: "var(--text-muted)",
-          lineHeight: 1.6,
-          maxWidth: 480,
-        }}
-      >
-        Lifetime limits apply to free users. Use full or temporary options for more access. High
-        numbers (9999) also act as unlimited.
-      </p>
+      <details className="ad-more">
+        <summary>Maintenance: re-rate saved jobs, delete old jobs</summary>
+        <ForceRerateAllPanel />
+        <JobCleanupPanel users={users} basePath={basePath} />
+      </details>
     </div>
   );
 }

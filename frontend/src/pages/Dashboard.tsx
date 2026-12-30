@@ -1208,7 +1208,7 @@ export function Dashboard() {
           AI credits today: {fmtCredits(dailyTokensRemaining ?? 0)} left of{" "}
           {fmtCredits(dailyTokenLimit)}
           {hasTopup
-            ? `, plus ${(usage as any).topup_credits_remaining.toLocaleString()} recharged credits`
+            ? `, plus ${((usage as any).topup_credits_remaining + ((usage as any).promo_credits_remaining ?? 0)).toLocaleString()} extra credits`
             : ""}
           . Scoring, chat and tailored CVs all use them. They reset at midnight.
         </p>

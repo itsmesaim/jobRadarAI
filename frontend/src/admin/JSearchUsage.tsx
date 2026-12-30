@@ -88,13 +88,13 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
   return (
     <div className="ad-stack">
       {!u.key_set && (
-        <p role="alert" className="ad-empty">
+        <p role="alert" className="ad-note">
           JSearch is not connected yet: add OPENWEBNINJA_API_KEY on the server. Until then it is
           skipped and the other job sources keep running.
         </p>
       )}
       {u.free_left <= 0 && u.key_set && (
-        <p role="alert" className="ad-empty">
+        <p role="alert" className="ad-note">
           The monthly request limit is reached. Searches carry on from saved results until the month
           changes
           {u.allow_paid
@@ -104,7 +104,7 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
         </p>
       )}
       {u.warning && u.free_left > 0 && u.key_set && (
-        <p role="alert" className="ad-empty">
+        <p role="alert" className="ad-note">
           {used}% of this month&apos;s free requests are used ({u.requests_used} of {u.free_cap}).
         </p>
       )}
@@ -159,30 +159,30 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
           <h2>Settings</h2>
         </header>
         <div className="ad-grid3">
-          <label>
-            Free requests a month
+          <label className="ops-field">
+            <span>Free requests a month</span>
             <input
-              className="ad-input"
+              className="input"
               aria-label="Free requests a month"
               value={form.free}
               inputMode="numeric"
               onChange={(e) => setForm({ ...form, free: e.target.value })}
             />
           </label>
-          <label>
-            Monthly total, free + paid
+          <label className="ops-field">
+            <span>Monthly total, free + paid</span>
             <input
-              className="ad-input"
+              className="input"
               aria-label="Monthly total"
               value={form.total}
               inputMode="numeric"
               onChange={(e) => setForm({ ...form, total: e.target.value })}
             />
           </label>
-          <label>
-            Daily limit per user (extra roles and manual searches)
+          <label className="ops-field">
+            <span>Daily limit per user (extra roles and manual searches)</span>
             <input
-              className="ad-input"
+              className="input"
               aria-label="Daily limit per user"
               value={form.daily}
               inputMode="numeric"
@@ -190,7 +190,7 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
             />
           </label>
         </div>
-        <label>
+        <label className="ad-switch">
           <input
             type="checkbox"
             checked={form.paid}
@@ -199,11 +199,11 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
           Allow paid requests ($0.005 each, up to the monthly total)
         </label>
         {error && (
-          <p role="alert" className="ad-empty">
+          <p role="alert" className="ad-note">
             {error}
           </p>
         )}
-        <button className="ad-btn" onClick={save}>
+        <button className="btn btn-primary" onClick={save}>
           Save settings
         </button>
       </section>
@@ -211,30 +211,30 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
         <header className="ad-panel-h">
           <h2>Requests ({total})</h2>
         </header>
-        <div className="ad-grid3">
+        <div className="ad-filters">
           <input
-            className="ad-input"
+            className="input"
             aria-label="User"
             placeholder="User email or id"
             value={filter.user}
             onChange={(e) => set({ user: e.target.value })}
           />
           <input
-            className="ad-input"
+            className="input"
             type="date"
             aria-label="From"
             value={filter.date_from}
             onChange={(e) => set({ date_from: e.target.value })}
           />
           <input
-            className="ad-input"
+            className="input"
             type="date"
             aria-label="To"
             value={filter.date_to}
             onChange={(e) => set({ date_to: e.target.value })}
           />
           <select
-            className="ad-input"
+            className="input"
             aria-label="Kind"
             value={filter.tier}
             onChange={(e) => set({ tier: e.target.value })}
@@ -245,7 +245,7 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
             <option value="cache">Cache hits</option>
           </select>
           <select
-            className="ad-input"
+            className="input"
             aria-label="Result"
             value={filter.ok}
             onChange={(e) => set({ ok: e.target.value })}
@@ -255,40 +255,44 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
             <option value="no">Failed</option>
           </select>
         </div>
-        <table className="ad-table">
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>User</th>
-              <th>Location</th>
-              <th>Query</th>
-              <th>Run</th>
-              <th>Result</th>
-              <th>Jobs</th>
-              <th>New</th>
-              <th>Kind</th>
-              <th>Cost</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.id}>
-                <td>{new Date(r.at).toLocaleString()}</td>
-                <td>{r.user_email || r.user_id}</td>
-                <td>{r.location}</td>
-                <td>{r.query}</td>
-                <td>{r.trigger}</td>
-                <td>{r.ok ? "ok" : `failed ${r.status ?? ""}`}</td>
-                <td>{r.jobs_returned}</td>
-                <td>{r.jobs_new}</td>
-                <td>{r.tier}</td>
-                <td>${r.cost_usd.toFixed(3)}</td>
+        <div className="ad-scroll">
+          <table className="ad-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>User</th>
+                <th>Location</th>
+                <th>Query</th>
+                <th>Run</th>
+                <th>Result</th>
+                <th className="is-num">Jobs</th>
+                <th className="is-num">New</th>
+                <th>Kind</th>
+                <th className="is-num">Cost</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>{new Date(r.at).toLocaleString()}</td>
+                  <td>{r.user_email || r.user_id}</td>
+                  <td>{r.location}</td>
+                  <td>{r.query}</td>
+                  <td>{r.trigger}</td>
+                  <td className={r.ok ? "" : "is-bad"}>
+                    {r.ok ? "ok" : `failed ${r.status ?? ""}`}
+                  </td>
+                  <td className="is-num">{r.jobs_returned}</td>
+                  <td className="is-num">{r.jobs_new}</td>
+                  <td>{r.tier}</td>
+                  <td className="is-num">${r.cost_usd.toFixed(3)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         {rows.length === 0 && <p className="ad-empty">No requests match.</p>}
-        <div className="ad-grid3">
+        <div className="ad-pager">
           <button
             className="ad-btn"
             disabled={skip === 0}

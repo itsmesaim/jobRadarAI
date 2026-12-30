@@ -3,6 +3,7 @@
 The route list is read from main.app, so a new admin route is covered without editing this file.
 """
 
+import itertools
 import importlib
 import sys
 
@@ -60,6 +61,9 @@ async def env(app, mongo_db):
         )
 
 
+_YEARS = itertools.count()
+
+
 def _sample(schema: dict, defs: dict):
     """The smallest value that satisfies a JSON schema, so validation never hides the guard."""
     if "$ref" in schema:
@@ -76,6 +80,9 @@ def _sample(schema: dict, defs: dict):
     if kind == "object" or "properties" in schema:
         props = schema.get("properties", {})
         return {k: _sample(props[k], defs) for k in schema.get("required", [])}
+    if schema.get("format") == "date-time":
+        # each one later than the last: an end must come after its start
+        return f"{2030 + next(_YEARS)}-01-01T00:00:00Z"
     if kind == "string":
         return "x" * max(1, schema.get("minLength", 1))
     if kind in ("integer", "number"):
@@ -164,7 +171,7 @@ async def test_free_tier_reset_removes_private_limits(env, monkeypatch):
         "search_limit": 9,
         "rating_limit": 9,
         "daily_token_limit": 7000,
-        "monthly_token_limit": 0,  # unlimited
+        "monthly_token_limit": 90_000,
     }
     assert (await c.patch(url, headers=admin, json=private)).status_code == 200
     await db.users.update_one(

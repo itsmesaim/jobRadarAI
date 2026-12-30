@@ -476,3 +476,13 @@ async def test_admin_model_health_route_is_admin_only(monkeypatch):
         who["u"] = {"_id": "2", "email": "admin@example.com"}
         r = await c.get("/model-health")
     assert r.status_code == 200 and r.json()["results"][0]["ok"] is False
+
+
+@pytest.mark.anyio
+async def test_a_recorded_failure_names_the_provider(events):
+    broken = ModelFallbackLLM(
+        Fake(InvalidModel(), name="m1"), None, "apply_pack", None, False, {}, "openai"
+    )
+    with pytest.raises(ModelUnavailableError):
+        await broken.ainvoke("hi")
+    assert events[0][1]["provider"] == "openai" and events[0][1]["model"] == "m1"

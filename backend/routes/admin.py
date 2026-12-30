@@ -23,7 +23,7 @@ from fastapi import (
     Query,
     status as http_status,
 )
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from database import get_database
 from services.erasure import erase_user_data
@@ -106,9 +106,9 @@ class UserAccessUpdate(BaseModel):
     @field_validator("daily_token_limit", "monthly_token_limit")
     @classmethod
     def _not_empty(cls, v):
-        # Runs only when the field was sent. 0 stays an explicit "unlimited" for one user.
-        if v is None or v < 0:
-            raise ValueError("Enter a number of credits. Empty is not allowed.")
+        # Runs only when the field was sent. Unlimited is only given as full access.
+        if v is None or v < 1:
+            raise ValueError("Enter at least 1 credit. Use full access for no limit.")
         return v
 
 
@@ -600,6 +600,25 @@ async def override_user_model(
     }
 
 
+@router.delete("/users/{user_id}/model-request")
+async def dismiss_model_request(
+    user_id: str,
+    purpose: Literal["rating", "apply_pack", "cv_parsing"],
+    user=Depends(get_current_user),
+):
+    """Close a user's request for a model without giving it. The user gets no mail."""
+    _require_admin(user)
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    target = await get_database().users.find_one_and_update(
+        {"_id": ObjectId(user_id)}, {"$unset": {PURPOSE_USER_FIELDS[purpose][2]: ""}}
+    )
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    await _audit(user, "user_model_dismiss", f"{target.get('email')}: {purpose}")
+    return {"message": "Request closed."}
+
+
 @router.delete("/users/{user_id}")
 async def delete_user(user_id: str, user=Depends(get_current_user)):
     """Permanently delete a user account and all their crawled jobs."""
@@ -836,22 +855,33 @@ async def admin_inbox_update(
 
 
 @router.get("/system-log")
-async def admin_system_log(user=Depends(get_current_user)):
-    """Job-source trouble: daily quota/auth alerts and users whose last crawl failed."""
+async def admin_system_log(
+    days: int | None = Query(None, ge=1, le=365), user=Depends(get_current_user)
+):
+    """Job-source alerts, users whose last crawl failed, admin actions and sent mail,
+    newest first. `days` keeps only that period."""
     _require_admin(user)
     db = get_database()
+    since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+    period = {"at": {"$gte": since}} if since else {}
+    first_day = f"{since:%Y-%m-%d}" if since else ""
     alerts = []
-    for a in await db.source_alerts.find({}).sort("_id", -1).to_list(30):
+    for a in await db.source_alerts.find({}).sort("_id", -1).to_list(500):
         source, _, day = str(a["_id"]).partition(":")
+        if day < first_day:
+            continue
         alerts.append({"source": source, "day": day, "kind": a.get("kind")})
     failed = []
     cursor = (
         db.users.find(
-            {"crawl_status.errors.0": {"$exists": True}},
+            {
+                "crawl_status.errors.0": {"$exists": True},
+                **({"crawl_status.at": {"$gte": since}} if since else {}),
+            },
             {"email": 1, "crawl_status": 1},
         )
         .sort("crawl_status.at", -1)
-        .limit(30)
+        .limit(200)
     )
     async for u in cursor:
         st = u.get("crawl_status") or {}
@@ -870,9 +900,18 @@ async def admin_system_log(user=Depends(get_current_user)):
             "action": a["action"],
             "detail": a["detail"],
         }
-        for a in await db.admin_log.find({}).sort("at", -1).to_list(50)
+        for a in await db.admin_log.find(period).sort("at", -1).to_list(500)
     ]
-    return {"source_alerts": alerts, "failed_crawls": failed, "audit": audit}
+    mail = [
+        {k: m.get(k) for k in ("at", "admin", "audience", "subject", "recipients")}
+        for m in await db.mail_log.find(period).sort("at", -1).to_list(500)
+    ]
+    return {
+        "source_alerts": alerts,
+        "failed_crawls": failed,
+        "audit": audit,
+        "mail": mail,
+    }
 
 
 # ── AI billing ───────────────────────────────────────────────────────────────
@@ -1316,6 +1355,7 @@ async def admin_health_report(user=Depends(get_current_user)):
     from services import ai_billing, api_quota, jsearch_budget, search_cache
     from services.email import smtp_configured
     from services.llm import provider_api_key
+    from services.runtime import COMMITS
     from services.scheduler import scheduler
 
     db = get_database()
@@ -1331,6 +1371,7 @@ async def admin_health_report(user=Depends(get_current_user)):
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     out = {
         "database": database,
+        "commits": COMMITS,
         "smtp": smtp_configured(),
         "providers": {
             p: bool(provider_api_key(p))
@@ -1656,7 +1697,7 @@ async def admin_announcement_delete(
 @router.get("/overview")
 async def admin_overview(user=Depends(get_current_user)):
     _require_admin(user)
-    from services.runtime import STARTED_AT, uptime_seconds
+    from services.runtime import COMMITS, STARTED_AT, uptime_seconds
 
     db = get_database()
     now = datetime.now(timezone.utc)
@@ -1726,6 +1767,10 @@ async def admin_overview(user=Depends(get_current_user)):
     return {
         "uptime_seconds": uptime_seconds(),
         "started_at": STARTED_AT,
+        "commit": COMMITS[0] if COMMITS else None,
+        "model_requests": await db.users.count_documents(
+            {"$or": [{f[2]: {"$ne": None}} for f in PURPOSE_USER_FIELDS.values()]}
+        ),
         "users": {
             "total": await db.users.count_documents({}),
             "new_7d": await db.users.count_documents({"created_at": {"$gte": day(7)}}),
@@ -1767,6 +1812,315 @@ async def admin_overview(user=Depends(get_current_user)):
     }
 
 
+# ── Plans and offers ─────────────────────────────────────────────────────────
+class PlanBody(BaseModel):
+    name: str = Field(..., max_length=40)
+    daily_credits: int = Field(..., ge=1, le=100_000)
+    monthly_credits: int = Field(..., ge=1, le=3_000_000)
+    searches: int = Field(..., ge=1, le=100)
+    price_usd: float | None = Field(None, ge=0, le=10_000)
+
+    @field_validator("name")
+    @classmethod
+    def _named(cls, v):
+        if not v.strip():
+            raise ValueError("Give the plan a name.")
+        return v.strip()
+
+    @model_validator(mode="after")
+    def _month_covers_a_day(self):
+        if self.monthly_credits < self.daily_credits:
+            raise ValueError("A month cannot give less than a day.")
+        return self
+
+
+class UserPlanBody(BaseModel):
+    plan_id: str | None = None  # None: back to the free tier
+    days: int | None = Field(None, ge=1, le=3650)  # None: no end date
+    paid_usd: float | None = Field(None, ge=0, le=1_000_000)
+
+
+def _oid(value: str, what: str) -> ObjectId:
+    if not ObjectId.is_valid(value):
+        raise HTTPException(status_code=404, detail=f"{what} not found.")
+    return ObjectId(value)
+
+
+def _on_plan(plan_id: str) -> dict:
+    now = datetime.now(timezone.utc)
+    return {
+        "plan.id": plan_id,
+        "$or": [{"plan.until": None}, {"plan.until": {"$gt": now}}],
+    }
+
+
+@router.get("/plans")
+async def admin_plans(user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import ai_credits
+    from services.ai_models import chosen_model
+
+    db = get_database()
+    rows = []
+    async for p in db.plans.find({}).sort("daily_credits", 1):
+        pid = str(p.pop("_id"))
+        rows.append(
+            {**p, "id": pid, "users": await db.users.count_documents(_on_plan(pid))}
+        )
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
+    unlimited = []
+    query = {
+        "$or": [
+            {"admin_overrides.full_access": True},
+            {
+                "admin_overrides.full_access_until": {
+                    "$gt": datetime.now(timezone.utc).isoformat()
+                }
+            },
+            {
+                "admin_overrides.daily_token_limit": 0,
+                "admin_overrides.monthly_token_limit": 0,
+            },
+        ]
+    }
+    async for u in db.users.find(
+        query, {"email": 1, "admin_overrides": 1, "usage.ai_month": 1}
+    ):
+        spent = (u.get("usage") or {}).get("ai_month") or {}
+        unlimited.append(
+            {
+                "id": str(u["_id"]),
+                "email": u.get("email"),
+                "until": u["admin_overrides"].get("full_access_until"),
+                "month_cost_usd": (
+                    spent.get("estimated_cost_usd", 0.0)
+                    if spent.get("month") == month
+                    else 0.0
+                ),
+            }
+        )
+    cs = await ai_credits.get_credit_settings()
+    pack = None
+    try:
+        pack = await ai_credits.estimate_credits(
+            "pack", *(await chosen_model({}, "apply_pack"))
+        )
+    except Exception:  # no default model yet: the page shows no CV estimate
+        pass
+    return {
+        "free": {
+            **await _free_tier_fields(),
+            "searches": settings.free_search_limit,
+            "users": await db.users.count_documents({"plan.id": None}),
+        },
+        "plans": rows,
+        "unlimited": unlimited,
+        "total_users": await db.users.count_documents({}),
+        # what one credit really costs us, without the margin
+        "credit_cost_usd": cs["credit_value_usd"] / (1 + cs["margin_pct"] / 100),
+        "pack_credits": pack["credits"] if pack else None,
+    }
+
+
+@router.post("/plans")
+async def admin_plan_create(body: PlanBody, user=Depends(get_current_user)):
+    _require_admin(user)
+    res = await get_database().plans.insert_one(body.model_dump())
+    await _audit(
+        user,
+        "plan_create",
+        f"{body.name}: {body.daily_credits} a day, {body.monthly_credits} a month",
+    )
+    return {"id": str(res.inserted_id)}
+
+
+@router.put("/plans/{plan_id}")
+async def admin_plan_update(
+    plan_id: str, body: PlanBody, user=Depends(get_current_user)
+):
+    _require_admin(user)
+    res = await get_database().plans.update_one(
+        {"_id": _oid(plan_id, "Plan")}, {"$set": body.model_dump()}
+    )
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Plan not found.")
+    await _audit(
+        user,
+        "plan_change",
+        f"{body.name}: {body.daily_credits} a day, {body.monthly_credits} a month",
+    )
+    return {"message": "Saved."}
+
+
+@router.delete("/plans/{plan_id}")
+async def admin_plan_delete(plan_id: str, user=Depends(get_current_user)):
+    _require_admin(user)
+    db, oid = get_database(), _oid(plan_id, "Plan")
+    used = await db.users.count_documents(_on_plan(plan_id))
+    if used:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{used} user{'' if used == 1 else 's'} on this plan. Move them first.",
+        )
+    gone = await db.plans.find_one_and_delete({"_id": oid})
+    if gone:
+        await _audit(user, "plan_delete", gone["name"])
+    return {"message": "Deleted."}
+
+
+@router.put("/users/{user_id}/plan")
+async def admin_set_user_plan(
+    user_id: str, body: UserPlanBody, user=Depends(get_current_user)
+):
+    """Put a user on a plan. Their private limits and full access end: the plan decides."""
+    _require_admin(user)
+    db, oid = get_database(), _oid(user_id, "User")
+    plan = None
+    if body.plan_id:
+        plan = await db.plans.find_one({"_id": _oid(body.plan_id, "Plan")})
+        if not plan:
+            raise HTTPException(status_code=404, detail="Plan not found.")
+    until = (
+        datetime.now(timezone.utc) + timedelta(days=body.days)
+        if plan and body.days
+        else None
+    )
+    change: dict = {
+        "$set": {
+            "admin_overrides.full_access": False,
+            "admin_overrides.full_access_until": None,
+        },
+        "$unset": {
+            f"admin_overrides.{k}": ""
+            for k in ("search_limit", "daily_token_limit", "monthly_token_limit")
+        },
+    }
+    if plan:
+        change["$set"]["plan"] = {"id": str(plan["_id"]), "until": until}
+    else:
+        change["$unset"]["plan"] = ""
+    target = await db.users.find_one_and_update({"_id": oid}, change)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if plan and body.paid_usd:
+        from services import earnings
+
+        await earnings.record_payment(
+            user_id, body.paid_usd, 0, f"{plan['name']} plan", user.get("email", "")
+        )
+    await _audit(
+        user,
+        "user_plan",
+        f"{target.get('email')}: {plan['name'] if plan else 'free tier'}"
+        + (f" until {until:%Y-%m-%d}" if until else "")
+        + (f", paid ${body.paid_usd:.2f}" if plan and body.paid_usd else ""),
+    )
+    return {"message": "Saved.", "until": until}
+
+
+class PromoBody(BaseModel):
+    name: str = Field(..., max_length=60)
+    kind: Literal["credits", "pack"]
+    amount: int = Field(..., ge=1, le=100_000)  # credits, or free CVs, for each person
+    audience: str = "all"  # "all", "free" or a plan id
+    code: str | None = Field(None, max_length=40)  # None: everybody gets it by itself
+    starts_at: datetime
+    ends_at: datetime
+    max_people: int = Field(..., ge=1, le=100_000)  # an offer always has a highest cost
+    message: str = Field("", max_length=600)  # shown to users in the bar at the top
+
+    @field_validator("name")
+    @classmethod
+    def _named(cls, v):
+        if not v.strip():
+            raise ValueError("Give the offer a name.")
+        return v.strip()
+
+    @field_validator("code")
+    @classmethod
+    def _code(cls, v):
+        v = (v or "").strip().upper()
+        if v and not re.fullmatch(r"[A-Z0-9_-]{3,40}", v):
+            raise ValueError("A code is 3 to 40 letters, numbers or dashes.")
+        return v or None
+
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def _utc(cls, v):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+
+    @model_validator(mode="after")
+    def _ends_later(self):
+        if self.ends_at <= max(self.starts_at, datetime.now(timezone.utc)):
+            raise ValueError("The offer must end after it starts, and not in the past.")
+        if self.kind == "pack" and self.amount > 20:
+            raise ValueError("Give at most 20 free CVs to one person.")
+        return self
+
+
+@router.get("/promos")
+async def admin_promos(user=Depends(get_current_user)):
+    _require_admin(user)
+    rows = []
+    async for p in get_database().promos.find({}).sort("starts_at", -1).limit(100):
+        p.pop("announcement_id", None)
+        rows.append({"id": str(p.pop("_id")), **p})
+    return {"promos": rows}
+
+
+@router.post("/promos")
+async def admin_promo_create(body: PromoBody, user=Depends(get_current_user)):
+    _require_admin(user)
+    db = get_database()
+    if body.audience not in ("all", "free") and not (
+        ObjectId.is_valid(body.audience)
+        and await db.plans.find_one({"_id": ObjectId(body.audience)})
+    ):
+        raise HTTPException(status_code=422, detail="Pick who gets the offer.")
+    if body.code and await db.promos.find_one({"code": body.code}):
+        raise HTTPException(status_code=422, detail="This code was used before.")
+    doc = {
+        **body.model_dump(exclude={"message"}),
+        "claimed": 0,
+        "stopped": False,
+        "created_at": datetime.now(timezone.utc),
+    }
+    if body.message.strip():
+        bar = await db.announcements.insert_one(
+            {
+                "title": body.name,
+                "body": body.message.strip(),
+                "kind": "promo",
+                "starts_at": body.starts_at,
+                "ends_at": body.ends_at,
+                "link_url": None,
+                "link_label": None,
+                "active": True,
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+        doc["announcement_id"] = bar.inserted_id
+    res = await db.promos.insert_one(doc)
+    await _audit(
+        user,
+        "offer_create",
+        f"{body.name}: {body.amount} {body.kind} each, up to {body.max_people} people",
+    )
+    return {"id": str(res.inserted_id)}
+
+
+@router.post("/promos/{promo_id}/stop")
+async def admin_promo_stop(promo_id: str, user=Depends(get_current_user)):
+    _require_admin(user)
+    from services import promos
+
+    promo = await promos.stop(_oid(promo_id, "Offer"))
+    if not promo:
+        raise HTTPException(status_code=404, detail="Offer not found.")
+    await _audit(user, "offer_stop", promo["name"])
+    return {"message": "Stopped."}
+
+
 # ── AI events, chat routing, export ──────────────────────────────────────────
 class ChatRoutingBody(BaseModel):
     enabled: bool
@@ -1789,7 +2143,7 @@ async def admin_ai_events(
         query["kind"] = kind
     if operation:
         query["operation"] = operation
-    docs = await get_database().ai_events.find(query).sort("at", -1).to_list(200)
+    docs = await get_database().ai_events.find(query).sort("at", -1).to_list(500)
     return {
         "summary": await ai_events.summary(days),
         "events": [

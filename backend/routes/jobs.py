@@ -17,6 +17,7 @@ from typing import Literal
 
 from bson import ObjectId
 from services.jd_text import MADE_FROM_TEXT, is_incomplete_jd, is_short_preview
+from services import promos
 from services.ai_usage import refund_ai_usage, start_ledger
 from services import ai_events, review
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
@@ -1521,7 +1522,7 @@ async def get_job_apply_pack(
                         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                         detail=hold_msg,
                     )
-                if part == "all":
+                if part == "all" and not promos.is_free_pack(hold_id):
                     allowed, message, remaining = await check_and_increment_apply_pack(
                         user
                     )
@@ -1550,6 +1551,8 @@ async def get_job_apply_pack(
                 ledger = (
                     start_ledger()
                 )  # what this pack charges, so an error can give it back
+                if promos.is_free_pack(hold_id):
+                    promos.charge_nothing()
                 try:
                     result = None
                     # One pack never charges more than 2x its estimate. The rest is absorbed and
@@ -1625,6 +1628,7 @@ async def get_job_apply_pack(
                     print(f"[apply_pack] !!! generation failed for job={job_id}: {exc}")
                     traceback.print_exc()
                     await refund_apply_pack(user_id)
+                    await promos.return_pack(user_id, hold_id)
                     refunded = await refund_ai_usage(user_id, ledger)
                     await ai_events.log_event(
                         "ai_failure",

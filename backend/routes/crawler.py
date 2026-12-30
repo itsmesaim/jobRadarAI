@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from config import settings
 from database import get_database
 from deps import get_current_user
-from services import search_cache
+from services import promos, search_cache
 from services.job_filters import (
     level_hidden_query,
     not_level_hidden,
@@ -307,6 +307,7 @@ async def crawl_status(user=Depends(get_current_user)):
     # existing pipeline jobs aren't silently excluded forever.
     stale_followup_count = await get_stale_followup_count(db, user_id, age_prefs(user))
 
+    await promos.claim_live(user)  # a running offer shows up without spending first
     usage = await get_user_usage(user_id)
     is_full = (
         usage.get("full_access")
@@ -376,6 +377,11 @@ async def crawl_status(user=Depends(get_current_user)):
         # allowance can still spend. Without them the UI showed "used up" after a top-up.
         "topup_credits_remaining": usage.get("topup_credits_remaining", 0),
         "topup_expires_at": usage.get("topup_expires_at"),
+        "promo_credits_remaining": usage.get("promo_credits_remaining", 0),
+        "promo_expires_at": usage.get("promo_expires_at"),
+        "free_packs": usage.get("free_packs", 0),
+        "plan_name": usage.get("plan_name"),
+        "plan_until": usage.get("plan_until"),
         "full_access": is_full,
         "full_access_until": usage.get("full_access_until"),
         "my_jobs": total_jobs,

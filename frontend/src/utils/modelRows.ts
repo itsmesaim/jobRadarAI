@@ -51,3 +51,16 @@ export function patchFor(state: Exclude<UseState, "none">) {
   if (state === "backup") return { active: true, is_backup: true };
   return { active: true, is_default: false, is_backup: false };
 }
+
+export const PROVIDERS = ["openai", "anthropic", "mistral", "deepseek", "xai", "ollama"];
+
+/** Users ask for a model by name only. Empty when the name says nothing. */
+export function guessProvider(model: string): string {
+  const m = model.trim().toLowerCase();
+  if (/^(claude|opus|sonnet|haiku)/.test(m)) return "anthropic";
+  if (/^(gpt|o\d|chatgpt)/.test(m)) return "openai";
+  if (/^(mistral|ministral|magistral|codestral)/.test(m)) return "mistral";
+  if (m.startsWith("deepseek")) return "deepseek";
+  if (m.startsWith("grok")) return "xai";
+  return "";
+}

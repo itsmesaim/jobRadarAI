@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { adminApi } from "../api";
 import { providerName } from "../admin/names";
+import { Drawer } from "../admin/Drawer";
+import { PROVIDERS } from "../utils/modelRows";
 import { AdminCredits } from "./AdminCredits";
 
 export type Tab = "health" | "billing" | "inbox" | "mail" | "news" | "log";
@@ -620,7 +622,7 @@ function NewsTab({ basePath }: { basePath: string }) {
       </div>
 
       <div>
-        <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Published</h3>
+        <h3 className="ops-h">Published</h3>
         {list.length ? (
           list.map((a) => (
             <div key={a.id} className={`ops-card ops-news-item ${a.active ? "" : "is-off"}`}>
@@ -717,7 +719,16 @@ function RenewalRow({
   );
 }
 
+const BILL_PARTS = [
+  ["balances", "Balances"],
+  ["prices", "Prices"],
+  ["credits", "Credits and margin"],
+] as const;
+
 function Billing({ basePath, data, reload }: { basePath: string; data: any; reload: () => void }) {
+  const [part, setPart] = useState<(typeof BILL_PARTS)[number][0]>("balances");
+  const [form, setForm] = useState<"" | "pay" | "price">("");
+  const [paid, setPaid] = useState("");
   const [provider, setProvider] = useState("openai");
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
@@ -747,6 +758,7 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
         note,
       });
       toast.success("Recorded");
+      setForm("");
       setAmount("");
       setNote("");
       reload();
@@ -768,6 +780,7 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
         seller: price.seller,
       });
       toast.success("Price saved");
+      setForm("");
       setPrice({ ...price, model: "", input: "", output: "", cached: "", embedding: "" });
       reload();
     } catch (e) {
@@ -800,367 +813,426 @@ function Billing({ basePath, data, reload }: { basePath: string; data: any; relo
   const totalMonth = data.providers.reduce((t: number, p: any) => t + (p.month_cost_usd || 0), 0);
   const totalWeek = data.providers.reduce((t: number, p: any) => t + (p.week_cost_usd || 0), 0);
   const unpricedN = data.credit_alerts?.catalog_unpriced?.length || 0;
-  return (
-    <div className="bill-grid">
-      <div className="bill-tiles bill-wide">
-        <div className="ops-card">
-          <span className="ops-label">AI cost this month</span>
-          <div className="bill-big">{usd(totalMonth, 2)}</div>
-          <small className="ops-sub">last 7 days {usd(totalWeek, 2)}</small>
-        </div>
-        <div className="ops-card">
-          <span className="ops-label">Providers tracked</span>
-          <div className="bill-big">{data.providers.length}</div>
-          <small className="ops-sub">{data.prices.length} models priced</small>
-        </div>
-        <div
-          className="ops-card"
-          style={unpricedN ? { borderColor: "var(--danger-border)" } : undefined}
-        >
-          <span className="ops-label">Models without a price</span>
-          <div className="bill-big" style={unpricedN ? { color: "var(--danger)" } : undefined}>
-            {unpricedN}
-          </div>
-          <small className="ops-sub">
-            {unpricedN ? "Charged at the safe rate until priced" : "All priced"}
-          </small>
-        </div>
-      </div>
+  const payments = data.providers.find((p: any) => p.provider === paid);
+  const plans = (data.subscriptions || []).reduce(
+    (n: number, r: any) => n + (r.monthly_usd ?? 0),
+    0,
+  );
 
-      <div className="ops-card bill-wide">
-        <span className="ops-label">Job source plans</span>
-        <small className="ops-sub">
-          Set the next payment date and you get an email and an alert on the Overview 5 days before
-          it.
-        </small>
-        {(data.subscriptions || []).map((r: any) => (
-          <RenewalRow
-            key={`${r.source}:${r.renews_on}:${r.monthly_usd}`}
-            row={r}
-            onSave={saveRenewal}
-          />
+  return (
+    <div className="ad-stack">
+      <div className="ops-seg bill-tabs" role="group" aria-label="Part of AI billing">
+        {BILL_PARTS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={part === id ? "is-on" : ""}
+            aria-pressed={part === id}
+            onClick={() => setPart(id)}
+          >
+            {label}
+            {id === "prices" && unpricedN > 0 && (
+              <small className="is-bad">{unpricedN} missing</small>
+            )}
+          </button>
         ))}
       </div>
 
-      {data.providers.length === 0 && (
-        <div className="ops-empty bill-wide">
-          No AI usage yet. Record a payment below to start tracking a balance.
-        </div>
-      )}
-      {data.providers.map((p: any) => (
-        <section key={p.provider} className="ops-card">
-          <div className="ops-item-head">
-            <strong style={{ fontSize: 15 }}>{providerName(p.provider)}</strong>
-            <span className="ops-chip" style={{ color: STATUS_COLOR[p.status] }}>
-              <Dot status={p.status} />
-              {STATUS_LABEL[p.status]}
-            </span>
-            {p.status !== "untracked" && (
-              <span className="ops-head-end">
-                <button className="btn btn-ghost" onClick={() => setLow(p.provider, p.low_usd)}>
-                  Remind below {usd(p.low_usd)}
-                </button>
-              </span>
-            )}
-          </div>
-          {p.status !== "untracked" && (
-            <div className="bill-balance">
-              <span className="bill-big">{usd(p.remaining_usd)}</span>
-              <small className="ops-sub">
-                left of {usd(p.paid_usd)} paid, spent {usd(p.spent_usd, 4)}
-                {p.runway_days != null &&
-                  `, about ${Math.floor(p.runway_days)} days at this week's pace`}
-              </small>
-            </div>
-          )}
-          <div className="ops-sub" style={{ margin: "6px 0 0" }}>
-            This month {usd(p.month_cost_usd, 4)}, last 7 days {usd(p.week_cost_usd, 4)}.
-          </div>
-          {Object.entries(p.paid_totals || {}).map(([currency, t]: [string, any]) => (
-            <div key={currency} className="ops-sub" style={{ margin: "4px 0 0" }}>
-              Paid in total {money(t.total, currency)} ({money(t.net, currency)} +{" "}
-              {money(t.vat, currency)} VAT)
-            </div>
-          ))}
-          {p.unpriced_models.length > 0 && (
-            <div className="ops-banner k-downtime" style={{ marginTop: 10 }}>
-              <div>
-                <strong>No price for {p.unpriced_models.join(", ")}</strong>
-                <p>Their cost is not counted until you add a price.</p>
+      {part === "balances" && (
+        <>
+          <section className="ad-tiles">
+            {[
+              ["AI cost this month", usd(totalMonth), ""],
+              ["AI cost, last 7 days", usd(totalWeek), ""],
+              [
+                "Left with providers",
+                usd(data.providers.reduce((n: number, p: any) => n + (p.remaining_usd ?? 0), 0)),
+                "where you recorded a payment",
+              ],
+              ["Job source plans", `${usd(plans)} a month`, ""],
+            ].map(([label, value, sub]) => (
+              <div key={label} className="ad-tile">
+                <div className="ad-tile-label">{label}</div>
+                <div className="ad-tile-value">{value}</div>
+                {sub && <div className="ad-tile-sub">{sub}</div>}
               </div>
-            </div>
-          )}
-          {p.topups.length > 0 && (
-            <div className="ops-timeline" style={{ marginTop: 10 }}>
-              {p.topups.slice(-3).map((t: any, i: number) => (
-                <div key={i}>
-                  <span className="ops-dot" aria-hidden="true" />
-                  <span>
-                    {t.total_paid != null
-                      ? `${money(t.amount, t.currency)} + ${t.vat_pct}% VAT = ${money(t.total_paid, t.currency)}`
-                      : usd(t.amount_usd)}
-                    {t.seller ? `, ${t.seller}` : ""}
-                    {t.note ? ` (${t.note})` : ""}
-                  </span>
-                  <small>{new Date(t.at).toLocaleDateString()}</small>
-                </div>
+            ))}
+          </section>
+          <section className="ad-panel">
+            <header className="ad-panel-h">
+              <h2>AI providers</h2>
+              <button className="btn btn-primary" onClick={() => setForm("pay")}>
+                Record a payment
+              </button>
+            </header>
+            {data.providers.length === 0 ? (
+              <p className="ad-empty">No AI usage yet. Record a payment to track a balance.</p>
+            ) : (
+              <div className="ad-scroll">
+                <table className="ad-table bill-table">
+                  <thead>
+                    <tr>
+                      <th>Provider</th>
+                      <th>Balance left</th>
+                      <th className="is-num">Lasts</th>
+                      <th className="is-num">7 days</th>
+                      <th className="is-num">This month</th>
+                      <th>Last payment</th>
+                      <th aria-label="Actions" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.providers.map((p: any) => {
+                      const last = p.topups[p.topups.length - 1];
+                      const tracked = p.status !== "untracked";
+                      return (
+                        <tr key={p.provider}>
+                          <td>
+                            <strong>{providerName(p.provider)}</strong>
+                            {p.unpriced_models.length > 0 && (
+                              <button className="ad-link is-bad" onClick={() => setPart("prices")}>
+                                No price: {p.unpriced_models.join(", ")}
+                              </button>
+                            )}
+                          </td>
+                          <td>
+                            {tracked ? (
+                              <div className="bill-left">
+                                <span>
+                                  <b
+                                    style={
+                                      p.status === "ok" ? {} : { color: STATUS_COLOR[p.status] }
+                                    }
+                                  >
+                                    {usd(p.remaining_usd)}
+                                  </b>{" "}
+                                  of {usd(p.paid_usd)}
+                                </span>
+                                <div className="ad-meter">
+                                  <i
+                                    style={{
+                                      width: `${Math.max(0, Math.min(1, (p.remaining_usd ?? 0) / (p.paid_usd || 1))) * 100}%`,
+                                      background:
+                                        p.status === "ok" ? undefined : STATUS_COLOR[p.status],
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="ad-muted">No payment recorded</span>
+                            )}
+                          </td>
+                          <td className="is-num">
+                            {p.runway_days != null ? `${Math.floor(p.runway_days)} days` : ""}
+                          </td>
+                          <td className="is-num">{usd(p.week_cost_usd)}</td>
+                          <td className="is-num">{usd(p.month_cost_usd)}</td>
+                          <td>
+                            {last && (
+                              <button
+                                className="ad-link"
+                                onClick={() => setPaid(paid === p.provider ? "" : p.provider)}
+                                aria-expanded={paid === p.provider}
+                              >
+                                {last.total_paid != null
+                                  ? money(last.total_paid, last.currency)
+                                  : usd(last.amount_usd)}{" "}
+                                on {new Date(last.at).toLocaleDateString()}
+                              </button>
+                            )}
+                          </td>
+                          <td className="is-num">
+                            {tracked && (
+                              <button
+                                className="ad-btn ad-btn-sm"
+                                onClick={() => setLow(p.provider, p.low_usd)}
+                              >
+                                Warn below {usd(p.low_usd)}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {payments && (
+              <div className="bill-paid">
+                <strong>Payments to {providerName(payments.provider)}</strong>
+                {[...payments.topups].reverse().map((t: any, i: number) => (
+                  <div key={i} className="ad-row">
+                    <span>
+                      {t.total_paid != null
+                        ? `${money(t.amount, t.currency)} + ${t.vat_pct}% VAT = ${money(t.total_paid, t.currency)}`
+                        : usd(t.amount_usd)}
+                      {t.seller ? `, ${t.seller}` : ""}
+                      {t.note ? ` (${t.note})` : ""}
+                    </span>
+                    <span className="ad-muted">{new Date(t.at).toLocaleDateString()}</span>
+                  </div>
+                ))}
+                {Object.entries(payments.paid_totals || {}).map(([currency, t]: [string, any]) => (
+                  <div key={currency} className="ad-row">
+                    <strong>{money(t.total, currency)} in total</strong>
+                    <span className="ad-muted">
+                      {money(t.net, currency)} + {money(t.vat, currency)} VAT
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+          <section className="ad-panel">
+            <header className="ad-panel-h">
+              <h2>Job source plans</h2>
+              <span>You get an email 5 days before each payment</span>
+            </header>
+            {(data.subscriptions || []).map((r: any) => (
+              <RenewalRow
+                key={`${r.source}:${r.renews_on}:${r.monthly_usd}`}
+                row={r}
+                onSave={saveRenewal}
+              />
+            ))}
+          </section>
+        </>
+      )}
+
+      {part === "prices" && (
+        <AdminCredits
+          basePath={basePath}
+          part="prices"
+          prices={data.prices}
+          onSetPrice={() => setForm("price")}
+        />
+      )}
+
+      {form === "pay" && (
+        <Drawer
+          title="Record a payment"
+          sub={<p>What you paid a provider. The balance is counted from it.</p>}
+          onClose={() => setForm("")}
+        >
+          <label className="ops-field">
+            <span>Provider</span>
+            <select
+              className="input"
+              value={provider}
+              onChange={(e) => setProvider(e.target.value)}
+            >
+              {PROVIDERS.map((p) => (
+                <option key={p} value={p}>
+                  {providerName(p)}
+                </option>
               ))}
-            </div>
-          )}
-        </section>
-      ))}
-
-      <section className="ops-card">
-        <h3>Record a payment</h3>
-        <p className="ops-sub">
-          Add what you paid a provider so the balance and the runway stay right.
-        </p>
-        <label className="ops-field">
-          <span>Provider</span>
-          <input
-            className="input"
-            value={provider}
-            onChange={(e) => setProvider(e.target.value)}
-            placeholder="openai"
-          />
-        </label>
-        <div className="ops-field-row">
-          <label className="ops-field">
-            <span>Amount before VAT</span>
-            <input
-              className="input"
-              type="number"
-              min="0"
-              step="0.01"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="5.00"
-            />
-          </label>
-          <label className="ops-field">
-            <span>Currency</span>
-            <select
-              className="input"
-              value={pay.currency}
-              onChange={(e) => setPay({ ...pay, currency: e.target.value })}
-            >
-              <option>EUR</option>
-              <option>USD</option>
             </select>
           </label>
-          <label className="ops-field">
-            <span>VAT %</span>
-            <input
-              className="input"
-              type="number"
-              min="0"
-              max="50"
-              step="0.5"
-              value={pay.vat}
-              onChange={(e) => setPay({ ...pay, vat: e.target.value })}
-            />
-          </label>
-        </div>
-        {pay.currency === "EUR" && (
-          <label className="ops-field">
-            <span>Dollars per 1 euro (from your bank statement)</span>
-            <input
-              className="input"
-              type="number"
-              min="0.5"
-              max="2"
-              step="0.0001"
-              value={pay.rate}
-              onChange={(e) => setPay({ ...pay, rate: e.target.value })}
-            />
-          </label>
-        )}
-        <label className="ops-field">
-          <span>Paid to</span>
-          <input
-            className="input"
-            value={pay.seller}
-            onChange={(e) => setPay({ ...pay, seller: e.target.value })}
-            placeholder="Nodion, or the provider itself"
-          />
-        </label>
-        <p className="ops-sub">
-          Total paid:{" "}
-          <strong>
-            {money((Number(amount) || 0) * (1 + (Number(pay.vat) || 0) / 100), pay.currency)}
-          </strong>
-        </p>
-        <label className="ops-field">
-          <span>Note (optional)</span>
-          <input
-            className="input"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Card payment, invoice number"
-          />
-        </label>
-        <div className="ops-actions">
-          <button
-            className="btn btn-primary"
-            disabled={!(Number(amount) > 0) || (pay.currency === "EUR" && !pay.rate)}
-            onClick={topup}
-          >
-            Add payment
-          </button>
-        </div>
-      </section>
-
-      <section className="ops-card">
-        <h3>Set a price by hand</h3>
-        <p className="ops-sub">Per 1 million tokens. Cached input is optional.</p>
-        <div className="ops-field-row">
-          <label className="ops-field">
-            <span>Sold by</span>
-            <input
-              className="input"
-              value={price.seller}
-              onChange={(e) => setPrice({ ...price, seller: e.target.value })}
-              placeholder="Official, or Nodion (Verda)"
-            />
-          </label>
-          <label className="ops-field">
-            <span>Currency</span>
-            <select
-              className="input"
-              value={price.currency}
-              onChange={(e) => setPrice({ ...price, currency: e.target.value })}
-            >
-              <option>EUR</option>
-              <option>USD</option>
-            </select>
-          </label>
-          {price.currency === "EUR" && (
+          <div className="ops-field-row">
             <label className="ops-field">
-              <span>Dollars per 1 euro</span>
+              <span>Amount before VAT</span>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                step="0.01"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="5.00"
+              />
+            </label>
+            <label className="ops-field">
+              <span>Currency</span>
+              <select
+                className="input"
+                value={pay.currency}
+                onChange={(e) => setPay({ ...pay, currency: e.target.value })}
+              >
+                <option>EUR</option>
+                <option>USD</option>
+              </select>
+            </label>
+            <label className="ops-field">
+              <span>VAT %</span>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                max="50"
+                step="0.5"
+                value={pay.vat}
+                onChange={(e) => setPay({ ...pay, vat: e.target.value })}
+              />
+            </label>
+          </div>
+          {pay.currency === "EUR" && (
+            <label className="ops-field">
+              <span>Dollars per 1 euro (from your bank statement)</span>
               <input
                 className="input"
                 type="number"
                 min="0.5"
                 max="2"
                 step="0.0001"
-                value={price.rate}
-                onChange={(e) => setPrice({ ...price, rate: e.target.value })}
+                value={pay.rate}
+                onChange={(e) => setPay({ ...pay, rate: e.target.value })}
               />
             </label>
           )}
-        </div>
-        <div className="ops-field-row">
           <label className="ops-field">
-            <span>Provider</span>
+            <span>Paid to</span>
             <input
               className="input"
-              value={price.provider}
-              onChange={(e) => setPrice({ ...price, provider: e.target.value })}
+              value={pay.seller}
+              onChange={(e) => setPay({ ...pay, seller: e.target.value })}
+              placeholder="Nodion, or the provider itself"
             />
           </label>
-          <label className="ops-field">
-            <span>Model</span>
-            <input
-              className="input"
-              value={price.model}
-              onChange={(e) => setPrice({ ...price, model: e.target.value })}
-              placeholder="gpt-5.4-nano"
-            />
-          </label>
-        </div>
-        <div className="ops-field-row">
-          <label className="ops-field">
-            <span>Input</span>
-            <input
-              className="input"
-              type="number"
-              min="0"
-              step="0.001"
-              value={price.input}
-              onChange={(e) => setPrice({ ...price, input: e.target.value })}
-            />
-          </label>
-          <label className="ops-field">
-            <span>Output</span>
-            <input
-              className="input"
-              type="number"
-              min="0"
-              step="0.001"
-              value={price.output}
-              onChange={(e) => setPrice({ ...price, output: e.target.value })}
-            />
-          </label>
-          <label className="ops-field">
-            <span>Cached input</span>
-            <input
-              className="input"
-              type="number"
-              min="0"
-              step="0.001"
-              value={price.cached}
-              onChange={(e) => setPrice({ ...price, cached: e.target.value })}
-            />
-          </label>
-          <label className="ops-field">
-            <span>Embedding</span>
-            <input
-              className="input"
-              type="number"
-              min="0"
-              step="0.001"
-              value={price.embedding}
-              onChange={(e) => setPrice({ ...price, embedding: e.target.value })}
-              placeholder="Embedding models only"
-            />
-          </label>
-        </div>
-        <div className="ops-actions">
-          <button
-            className="btn btn-primary"
-            disabled={!price.model.trim() || price.input === "" || price.output === ""}
-            onClick={savePrice}
-          >
-            Save price
-          </button>
-        </div>
-      </section>
-      {data.prices.length > 0 && (
-        <section className="ops-card bill-wide">
-          <h3>What each model costs</h3>
           <p className="ops-sub">
-            USD per 1 million tokens. The last column is one CV and cover letter (about 23,000
-            tokens in, 6,000 out).
+            Total paid:{" "}
+            <strong>
+              {money((Number(amount) || 0) * (1 + (Number(pay.vat) || 0) / 100), pay.currency)}
+            </strong>
           </p>
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", textAlign: "left" }}>
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th>Sold by</th>
-                  <th>Input</th>
-                  <th>Output</th>
-                  <th>One CV pack</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.prices.map((m: any) => (
-                  <tr key={`${m.provider}|${m.model}`}>
-                    <td>
-                      {providerName(m.provider)} / {m.model}
-                    </td>
-                    <td>{m.seller || "-"}</td>
-                    <td>{usd(m.input_per_m, 3)}</td>
-                    <td>{usd(m.output_per_m, 3)}</td>
-                    <td>{usd((m.input_per_m * 23000 + m.output_per_m * 6000) / 1e6, 4)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <label className="ops-field">
+            <span>Note (optional)</span>
+            <input
+              className="input"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Card payment, invoice number"
+            />
+          </label>
+          <div className="ops-actions">
+            <button
+              className="btn btn-primary"
+              disabled={!(Number(amount) > 0) || (pay.currency === "EUR" && !pay.rate)}
+              onClick={topup}
+            >
+              Add payment
+            </button>
           </div>
-        </section>
+        </Drawer>
       )}
-      <AdminCredits basePath={basePath} />
+      {form === "price" && (
+        <Drawer title="Set a price by hand" onClose={() => setForm("")}>
+          <p className="ops-sub">Per 1 million tokens. Cached input is optional.</p>
+          <div className="ops-field-row">
+            <label className="ops-field">
+              <span>Sold by</span>
+              <input
+                className="input"
+                value={price.seller}
+                onChange={(e) => setPrice({ ...price, seller: e.target.value })}
+                placeholder="Official, or Nodion (Verda)"
+              />
+            </label>
+            <label className="ops-field">
+              <span>Currency</span>
+              <select
+                className="input"
+                value={price.currency}
+                onChange={(e) => setPrice({ ...price, currency: e.target.value })}
+              >
+                <option>EUR</option>
+                <option>USD</option>
+              </select>
+            </label>
+            {price.currency === "EUR" && (
+              <label className="ops-field">
+                <span>Dollars per 1 euro</span>
+                <input
+                  className="input"
+                  type="number"
+                  min="0.5"
+                  max="2"
+                  step="0.0001"
+                  value={price.rate}
+                  onChange={(e) => setPrice({ ...price, rate: e.target.value })}
+                />
+              </label>
+            )}
+          </div>
+          <div className="ops-field-row">
+            <label className="ops-field">
+              <span>Provider</span>
+              <input
+                className="input"
+                value={price.provider}
+                onChange={(e) => setPrice({ ...price, provider: e.target.value })}
+              />
+            </label>
+            <label className="ops-field">
+              <span>Model</span>
+              <input
+                className="input"
+                value={price.model}
+                onChange={(e) => setPrice({ ...price, model: e.target.value })}
+                placeholder="gpt-5.4-nano"
+              />
+            </label>
+          </div>
+          <div className="ops-field-row">
+            <label className="ops-field">
+              <span>Input</span>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                step="0.001"
+                value={price.input}
+                onChange={(e) => setPrice({ ...price, input: e.target.value })}
+              />
+            </label>
+            <label className="ops-field">
+              <span>Output</span>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                step="0.001"
+                value={price.output}
+                onChange={(e) => setPrice({ ...price, output: e.target.value })}
+              />
+            </label>
+            <label className="ops-field">
+              <span>Cached input</span>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                step="0.001"
+                value={price.cached}
+                onChange={(e) => setPrice({ ...price, cached: e.target.value })}
+              />
+            </label>
+            <label className="ops-field">
+              <span>Embedding</span>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                step="0.001"
+                value={price.embedding}
+                onChange={(e) => setPrice({ ...price, embedding: e.target.value })}
+                placeholder="Embedding models only"
+              />
+            </label>
+          </div>
+          <div className="ops-actions">
+            <button
+              className="btn btn-primary"
+              disabled={!price.model.trim() || price.input === "" || price.output === ""}
+              onClick={savePrice}
+            >
+              Save price
+            </button>
+          </div>
+        </Drawer>
+      )}
+
+      {part === "credits" && <AdminCredits basePath={basePath} />}
     </div>
   );
 }
@@ -1291,7 +1363,7 @@ export function AdminOps({ basePath, only }: { basePath: string; only?: Tab }) {
       {active === "inbox" && box && (
         <div>
           <div className="ops-toolbar">
-            <label style={{ fontSize: 13 }}>
+            <label className="ad-switch">
               <input
                 type="checkbox"
                 checked={showAll}
@@ -1334,7 +1406,7 @@ export function AdminOps({ basePath, only }: { basePath: string; only?: Tab }) {
               </div>
             ))
           ) : (
-            <div className="ops-empty">No open messages. Nice.</div>
+            <div className="ops-empty">No open messages.</div>
           )}
         </div>
       )}

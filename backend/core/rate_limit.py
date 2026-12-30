@@ -27,6 +27,7 @@ _LIMITS: dict[str, tuple[int, int]] = {
     "cv_upload": (20, 60),
     "cv_preview": (30, 60),
     "prefs_save": (20, 60),  # also the notes tidy-up, which calls the LLM
+    "promo_code": (10, 600),  # guessing codes
     "model_request": (3, 3600),  # emails the admin
 }
 

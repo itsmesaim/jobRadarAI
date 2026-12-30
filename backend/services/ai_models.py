@@ -723,6 +723,7 @@ class ModelFallbackLLM:
                 "ai_failure",
                 operation=self._purpose,
                 user=self._user,
+                provider=self._provider,
                 model=_model_name(self._active),
                 detail=f"{which} model {'rate limited (429)' if kind == 'busy' else 'rejected'}: {ai_events.brief(e)}",
             )

@@ -676,6 +676,10 @@ export const userApi = {
     return res.data;
   },
 
+  usePromoCode: async (code: string) => {
+    const res = await api.post("/users/promo-code", { code });
+    return res.data as { message: string; ends_at: string };
+  },
   requestModel: async (requested_model: string, note: string, purpose: ModelPurpose = "rating") => {
     const res = await api.post("/users/rating-model-request", { requested_model, note, purpose });
     return res.data as { message: string; requested_model: string };
@@ -825,6 +829,28 @@ export const adminApi = {
     a.click();
     URL.revokeObjectURL(url);
   },
+  plans: async (basePath: string) => (await api.get(`${basePath}/plans`)).data,
+  savePlan: async (basePath: string, id: string | null, body: Record<string, unknown>) => {
+    if (id) await api.put(`${basePath}/plans/${id}`, body);
+    else await api.post(`${basePath}/plans`, body);
+  },
+  deletePlan: async (basePath: string, id: string) => {
+    await api.delete(`${basePath}/plans/${id}`);
+  },
+  setUserPlan: async (
+    basePath: string,
+    userId: string,
+    body: { plan_id: string | null; days?: number | null; paid_usd?: number | null },
+  ) => {
+    await api.put(`${basePath}/users/${userId}/plan`, body);
+  },
+  promos: async (basePath: string) => (await api.get(`${basePath}/promos`)).data,
+  createPromo: async (basePath: string, body: Record<string, unknown>) => {
+    await api.post(`${basePath}/promos`, body);
+  },
+  stopPromo: async (basePath: string, id: string) => {
+    await api.post(`${basePath}/promos/${id}/stop`);
+  },
   overview: async (basePath: string) => {
     const res = await api.get(`${basePath}/overview`);
     return res.data as any;
@@ -890,9 +916,9 @@ export const adminApi = {
     const res = await api.get(`${basePath}/health-report`);
     return res.data as any;
   },
-  systemLog: async (basePath: string) => {
-    const res = await api.get(`${basePath}/system-log`);
-    return res.data as { source_alerts: any[]; failed_crawls: any[]; audit: any[] };
+  systemLog: async (basePath: string, days?: number) => {
+    const res = await api.get(`${basePath}/system-log`, { params: { days } });
+    return res.data as { source_alerts: any[]; failed_crawls: any[]; audit: any[]; mail: any[] };
   },
   listUsers: async (basePath: string, page = 1, limit = 50) => {
     const res = await api.get(`${basePath}/users`, { params: { page, limit } });
@@ -956,6 +982,9 @@ export const adminApi = {
     const res = await api.delete(`${basePath}/users/${userId}`);
     return res.data as { deleted_user: string; deleted_jobs: number };
   },
+  dismissModelRequest: async (basePath: string, userId: string, purpose: ModelPurpose) => {
+    await api.delete(`${basePath}/users/${userId}/model-request`, { params: { purpose } });
+  },
   setModel: async (
     basePath: string,
     userId: string,
@@ -1006,7 +1035,10 @@ export const adminApi = {
     const res = await api.get(`${basePath}/billing/credit-settings`);
     return res.data as CreditSettings;
   },
-  setCreditSettings: async (basePath: string, data: CreditSettings) => {
+  setCreditSettings: async (
+    basePath: string,
+    data: Pick<CreditSettings, "margin_pct" | "credit_value_usd"> & Partial<CreditSettings>,
+  ) => {
     const res = await api.put(`${basePath}/billing/credit-settings`, data);
     return res.data as CreditSettings;
   },

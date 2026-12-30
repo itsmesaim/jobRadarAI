@@ -28,6 +28,7 @@ export interface CreditsStatus {
   monthly_tokens_remaining?: number | null;
   token_quota_unlimited?: boolean;
   topup_credits_remaining?: number;
+  promo_credits_remaining?: number;
 }
 
 /** One place that decides "out of credits", so the banner, the Score button and the chat page agree.
@@ -37,7 +38,9 @@ export function creditGate(usage: CreditsStatus | undefined, isFull = false) {
   const monthlyLimit = usage?.monthly_token_limit ?? 0;
   const unlimited =
     isFull || !!usage?.token_quota_unlimited || (dailyLimit <= 0 && monthlyLimit <= 0);
-  const hasTopup = (usage?.topup_credits_remaining ?? 0) > 0;
+  // Credits from an offer count the same way: they are spent before the daily ones.
+  const hasTopup =
+    (usage?.topup_credits_remaining ?? 0) + (usage?.promo_credits_remaining ?? 0) > 0;
   const dailyLeft =
     dailyLimit > 0 ? Math.max(0, dailyLimit - (usage?.daily_tokens_used ?? 0)) : null;
   const monthlyLeft =

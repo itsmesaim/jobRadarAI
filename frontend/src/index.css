@@ -2888,7 +2888,7 @@
   .admin-access-btn.is-active {
     background: var(--accent);
     border-color: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
   }
 
@@ -8604,4 +8604,11 @@
     height: 40px;
     max-height: 64px;
   }
+}
+
+.promo-code {
+  display: flex;
+  gap: 8px;
+  max-width: 340px;
+  margin-top: 12px;
 }

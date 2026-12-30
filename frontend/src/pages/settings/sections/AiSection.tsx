@@ -1,3 +1,4 @@
+import { PromoCodeForm } from "../../../components/PromoCodeForm";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
@@ -228,6 +229,20 @@ function Allowance() {
   const monthly = usage?.monthly_token_limit ?? 0;
   const topup =
     (usage as { topup_credits_remaining?: number } | undefined)?.topup_credits_remaining ?? 0;
+  const offer = usage as
+    | {
+        promo_credits_remaining?: number;
+        promo_expires_at?: string | null;
+        free_packs?: number;
+        plan_name?: string | null;
+        plan_until?: string | null;
+      }
+    | undefined;
+  const day = (iso: string) =>
+    new Date(/Z|[+-]\d\d:\d\d$/.test(iso) ? iso : `${iso}Z`).toLocaleString([], {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
   if (!usage)
     return (
       <div className="s2-row" data-tour="credits">
@@ -281,6 +296,29 @@ function Allowance() {
           {topup > 0 &&
             ` You also have ${fmtCredits(topup)} recharged credits, used once the daily ones run out.`}
         </p>
+        {offer?.plan_name && !isFull && (
+          <p className="s2-note">
+            You are on the {offer.plan_name} plan
+            {offer.plan_until ? ` until ${day(offer.plan_until)}` : ""}.
+          </p>
+        )}
+        {(offer?.promo_credits_remaining ?? 0) > 0 && (
+          <p className="s2-note">
+            <strong>{offer!.promo_credits_remaining!.toLocaleString()} offer credits</strong>, used
+            first
+            {offer!.promo_expires_at ? `. They end ${day(offer!.promo_expires_at)}` : ""}.
+          </p>
+        )}
+        {(offer?.free_packs ?? 0) > 0 && (
+          <p className="s2-note">
+            <strong>
+              {offer!.free_packs === 1
+                ? "Your next tailored CV is free."
+                : `Your next ${offer!.free_packs} tailored CVs are free.`}
+            </strong>
+          </p>
+        )}
+        {!isFull && <PromoCodeForm />}
       </div>
     </div>
   );

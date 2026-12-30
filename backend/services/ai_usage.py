@@ -126,6 +126,10 @@ async def refund_ai_usage(user_id: str, ledger: list) -> int:
     inc["usage.ai.estimated_cost_usd"] = -total["cost"]
     if total["topup"]:
         inc["credits_topup.used"] = -total["topup"]
+    for entry in ledger:
+        for key, part in entry.get("_offers", {}).items():
+            field = f"promo_credits.{key}.used"
+            inc[field] = inc.get(field, 0) - part
     await db.users.update_one({"_id": oid}, {"$inc": inc})
     if ids:
         await db.ai_usage_log.update_many(
@@ -212,6 +216,8 @@ async def record_ai_usage(
             "usage.ai_daily": 1,
             "admin_overrides": 1,
             "credits_topup": 1,
+            "promo_credits": 1,
+            "plan": 1,
             "email": 1,
         },
     )
@@ -220,18 +226,25 @@ async def record_ai_usage(
         _has_unlimited_access,
     )  # lazy: limits imports this module
 
-    # Free access: the cost is logged, but no credit, allowance or top-up is used.
-    free = bool(user) and _has_unlimited_access(user)
+    from services import promos
+
+    # Free access or a free CV from an offer: the cost is logged, no credit is used.
+    free = promos.no_charge() or (bool(user) and _has_unlimited_access(user))
     if free:
         credits, absorbed, units = 0, wanted, 0
-    counted = 0 if free else total_tokens  # what the daily and monthly caps count
+    # Offers pay first. What they cover does not touch the daily and monthly caps.
+    offers = {} if free else promos.split_charge(user or {}, total_tokens)
+    for key, part in offers.items():
+        inc[f"promo_credits.{key}.used"] = part
+    rest = total_tokens - sum(offers.values())
+    counted = 0 if free else rest  # what the daily and monthly caps count
     charged = 0
     if not free and user and user.get("credits_topup"):
         from services.limits import topup_charge  # lazy: limits imports this module
 
         from services.limits import _free_units
 
-        charged = topup_charge(user, total_tokens, await _free_units())
+        charged = topup_charge(user, rest, await _free_units(user))
         if charged:
             inc["credits_topup.used"] = charged
 
@@ -256,6 +269,7 @@ async def record_ai_usage(
         "credits_value_usd": credits * cs["credit_value_usd"],
         "units_charged": units,
         "topup_charged": charged,
+        "offer_charged": sum(offers.values()),
     }
     inserted = await db.ai_usage_log.insert_one(log_row)
     ledger = _LEDGER.get()
@@ -273,6 +287,7 @@ async def record_ai_usage(
                 "topup": charged,
                 "credits": credits,
                 "_log": inserted.inserted_id,
+                "_offers": offers,
             }
         )
     inc["usage.ai_daily.total_tokens"] = counted

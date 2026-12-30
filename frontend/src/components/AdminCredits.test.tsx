@@ -30,24 +30,29 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("free credits", () => {
-  for (const field of ["Free credits per day", "Free credits per month"]) {
-    it.each(["", "0"])(`does not save ${field} set to "%s"`, async (value) => {
-      render(<AdminCredits basePath="/adm" />);
-      const input = screen.getByLabelText(field) as HTMLInputElement;
-      await waitFor(() => expect(input.value).not.toBe(""));
-      fireEvent.change(input, { target: { value } });
-      fireEvent.click(screen.getByText("Save pricing"));
-      await waitFor(() => expect(h.toast.error).toHaveBeenCalled());
-      expect(h.adminApi.setCreditSettings).not.toHaveBeenCalled();
-    });
-  }
-
-  it("saves real values", async () => {
+describe("credit pricing", () => {
+  it("saves the margin and value and leaves the free tier alone", async () => {
     render(<AdminCredits basePath="/adm" />);
-    const input = screen.getByLabelText("Free credits per day") as HTMLInputElement;
-    await waitFor(() => expect(input.value).toBe("100"));
+    const input = screen.getByLabelText("Margin (%)") as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe("30"));
+    fireEvent.change(input, { target: { value: "40" } });
     fireEvent.click(screen.getByText("Save pricing"));
-    await waitFor(() => expect(h.adminApi.setCreditSettings).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(h.adminApi.setCreditSettings).toHaveBeenCalledWith("/adm", {
+        margin_pct: 40,
+        credit_value_usd: 0.0005,
+      }),
+    );
+  });
+
+  it("also lists a model that has a price but is not in the suggestions", async () => {
+    render(
+      <AdminCredits
+        basePath="/adm"
+        part="prices"
+        prices={[{ provider: "openai", model: "old-model", input_per_m: 1, output_per_m: 2 }]}
+      />,
+    );
+    expect(await screen.findByText("old-model")).toBeTruthy();
   });
 });

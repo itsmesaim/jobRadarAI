@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 import { adminApi } from "../api";
+import { providerName } from "../admin/names";
 
 const errText = (e: any) => {
   const d = e?.response?.data?.detail;
@@ -13,11 +14,19 @@ type Suggestions = Awaited<ReturnType<typeof adminApi.priceSuggestions>>;
 type Report = Awaited<ReturnType<typeof adminApi.creditReport>>;
 
 /** Credit value and margin, suggested prices (admin approves each), and cost vs credits report. */
-export function AdminCredits({ basePath }: { basePath: string }) {
+export function AdminCredits({
+  basePath,
+  part = "credits",
+  prices = [],
+  onSetPrice,
+}: {
+  basePath: string;
+  part?: "credits" | "prices";
+  prices?: any[];
+  onSetPrice?: () => void;
+}) {
   const [margin, setMargin] = useState("");
   const [value, setValue] = useState("");
-  const [daily, setDaily] = useState("");
-  const [monthly, setMonthly] = useState("");
   const [sug, setSug] = useState<Suggestions | null>(null);
   const [fetching, setFetching] = useState(false);
   const [days, setDays] = useState<7 | 30>(7);
@@ -29,8 +38,6 @@ export function AdminCredits({ basePath }: { basePath: string }) {
       const cs = await adminApi.creditSettings(basePath);
       setMargin(String(cs.margin_pct));
       setValue(String(cs.credit_value_usd));
-      setDaily(String(cs.free_daily_credits));
-      setMonthly(String(cs.free_monthly_credits));
       setSug(await adminApi.priceSuggestions(basePath));
     } catch {
       /* non-fatal */
@@ -47,17 +54,10 @@ export function AdminCredits({ basePath }: { basePath: string }) {
   }, [basePath, days]);
 
   const save = async () => {
-    // Number("") is 0, and 0 would be an unlimited free tier.
-    if (!(Number(daily) >= 1 && Number(monthly) >= 1)) {
-      toast.error("Enter free credits per day and per month (at least 1).");
-      return;
-    }
     try {
       await adminApi.setCreditSettings(basePath, {
         margin_pct: Number(margin),
         credit_value_usd: Number(value),
-        free_daily_credits: Number(daily),
-        free_monthly_credits: Number(monthly),
       });
       toast.success("Saved. New charges use these numbers; old records keep theirs.");
     } catch (e) {
@@ -98,6 +98,137 @@ export function AdminCredits({ basePath }: { basePath: string }) {
   const m = Number(margin) || 0;
   const v = Number(value) || 0;
   const exampleCredits = v > 0 ? Math.ceil((0.01 * (1 + m / 100)) / v) : null;
+  // A model can have a price without being in the list any more, and the other way round.
+  const priceOf = (r: { provider: string; model: string }) =>
+    prices.find((p) => p.provider === r.provider && p.model === r.model);
+  const listed = sug?.rows || [];
+  const priceRows = [
+    ...listed,
+    ...prices
+      .filter((p) => !listed.some((r) => r.provider === p.provider && r.model === p.model))
+      .map((p) => ({ provider: p.provider, model: p.model, stored: p, suggested: null })),
+  ] as typeof listed;
+  if (part === "prices")
+    return (
+      <section className="ops-card bill-wide">
+        <div className="ops-toolbar">
+          <h3 style={{ margin: 0 }}>Model prices, USD per 1M tokens</h3>
+          <button
+            className="btn btn-secondary"
+            disabled={fetching}
+            onClick={fetchPrices}
+            style={{ marginLeft: "auto" }}
+          >
+            {fetching ? "Fetching..." : "Fetch suggested prices"}
+          </button>
+          <button className="btn btn-secondary" onClick={onSetPrice}>
+            Set a price by hand
+          </button>
+        </div>
+        <p className="ops-sub">
+          {sug?.label} One CV pack is about 23,000 tokens in and 6,000 out. Nothing changes until
+          you approve a row.
+          {sug?.fetched_at ? ` Last fetched ${new Date(sug.fetched_at).toLocaleString()}.` : ""}
+        </p>
+        {sug?.error && <p style={{ color: "var(--danger)", fontSize: 13 }}>{sug.error}</p>}
+        {priceRows.length === 0 ? (
+          <div className="ops-empty">
+            No models yet. Add one under AI models, then set its price.
+          </div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="ad-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th className="is-num">Your price, in / out</th>
+                  <th className="is-num">One CV pack</th>
+                  <th>Sold by</th>
+                  <th className="is-num">Suggested</th>
+                  <th>Change</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {priceRows.map((r) => {
+                  const price = priceOf(r);
+                  const changed = !!(r.input_diff_pct || r.output_diff_pct);
+                  return (
+                    <tr key={`${r.provider}|${r.model}`}>
+                      <td>
+                        <strong>{r.model}</strong>{" "}
+                        <span className="ad-muted">{providerName(r.provider)}</span>
+                      </td>
+                      <td className={`is-num${r.stored ? "" : " is-bad"}`}>
+                        {r.stored
+                          ? `${usd(r.stored.input_per_m, 3)} / ${usd(r.stored.output_per_m, 3)}`
+                          : "No price"}
+                      </td>
+                      <td className="is-num">
+                        {r.stored &&
+                          usd(
+                            (r.stored.input_per_m * 23000 + r.stored.output_per_m * 6000) / 1e6,
+                            4,
+                          )}
+                      </td>
+                      <td>{price?.seller}</td>
+                      <td className="is-num">
+                        {r.suggested ? (
+                          `${usd(r.suggested.input_per_m, 3)} / ${usd(r.suggested.output_per_m, 3)}`
+                        ) : (
+                          <span className="ad-muted">Not listed</span>
+                        )}
+                      </td>
+                      <td>
+                        {changed ? (
+                          <span className="ops-chip k-downtime">
+                            {[pct(r.input_diff_pct), pct(r.output_diff_pct)]
+                              .filter(Boolean)
+                              .join(" / ")}
+                          </span>
+                        ) : r.suggested && r.stored ? (
+                          <span className="ops-chip k-feature">matches</span>
+                        ) : null}
+                      </td>
+                      <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
+                        {r.suggested && (!r.stored || changed) && (
+                          <button
+                            className="ad-btn ad-btn-sm"
+                            onClick={() => apply(r.provider, r.model)}
+                          >
+                            Approve
+                          </button>
+                        )}
+                        {r.stored && (
+                          <button
+                            className="ad-btn ad-btn-sm"
+                            onClick={() => showHistory(r.provider, r.model)}
+                          >
+                            History
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {history && (
+          <div className="ops-pre" style={{ marginTop: 10 }}>
+            <strong>{history.key}</strong>
+            {history.rows.length === 0 && <div>No changes recorded yet.</div>}
+            {history.rows.map((h, i) => (
+              <div key={i}>
+                {new Date(h.recorded_at).toLocaleString()}: {usd(h.input_per_m, 3)} in,{" "}
+                {usd(h.output_per_m, 3)} out ({h.source})
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
   return (
     <>
       <section className="ops-card bill-wide">
@@ -128,26 +259,6 @@ export function AdminCredits({ basePath }: { basePath: string }) {
               onChange={(e) => setValue(e.target.value)}
             />
           </label>
-          <label className="ops-field">
-            <span>Free credits per day</span>
-            <input
-              className="input"
-              type="number"
-              min="1"
-              value={daily}
-              onChange={(e) => setDaily(e.target.value)}
-            />
-          </label>
-          <label className="ops-field">
-            <span>Free credits per month</span>
-            <input
-              className="input"
-              type="number"
-              min="1"
-              value={monthly}
-              onChange={(e) => setMonthly(e.target.value)}
-            />
-          </label>
         </div>
         <div className="ops-actions">
           <button className="btn btn-primary" onClick={save}>
@@ -159,114 +270,6 @@ export function AdminCredits({ basePath }: { basePath: string }) {
             </span>
           )}
         </div>
-      </section>
-
-      <section className="ops-card bill-wide">
-        <div className="ops-toolbar">
-          <h3 style={{ margin: 0 }}>Model prices (USD per 1M tokens)</h3>
-          <button
-            className="btn btn-secondary"
-            disabled={fetching}
-            onClick={fetchPrices}
-            style={{ marginLeft: "auto" }}
-          >
-            {fetching ? "Fetching..." : "Fetch suggested prices"}
-          </button>
-        </div>
-        <p className="ops-sub">
-          {sug?.label} Nothing changes until you approve a row.
-          {sug?.fetched_at ? ` Last fetched ${new Date(sug.fetched_at).toLocaleString()}.` : ""}
-        </p>
-        {sug?.error && <p style={{ color: "var(--danger)", fontSize: 13 }}>{sug.error}</p>}
-        {(sug?.rows || []).length === 0 ? (
-          <div className="ops-empty">
-            No models yet. Add one in Users and models, then set its price.
-          </div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table className="ops-table" style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead>
-                <tr style={{ textAlign: "left" }}>
-                  <th>Model</th>
-                  <th>Stored in / out</th>
-                  <th>Suggested (unverified)</th>
-                  <th>Change</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {(sug?.rows || []).map((r) => {
-                  const changed = !!(r.input_diff_pct || r.output_diff_pct);
-                  return (
-                    <tr key={`${r.provider}|${r.model}`}>
-                      <td>
-                        <span className="ops-chip">{r.provider}</span> <code>{r.model}</code>
-                      </td>
-                      <td
-                        style={{
-                          color: r.stored ? undefined : "var(--danger)",
-                          fontWeight: r.stored ? undefined : 600,
-                        }}
-                      >
-                        {r.stored
-                          ? `${usd(r.stored.input_per_m, 3)} / ${usd(r.stored.output_per_m, 3)}`
-                          : "no price"}
-                      </td>
-                      <td>
-                        {r.suggested
-                          ? `${usd(r.suggested.input_per_m, 3)} / ${usd(r.suggested.output_per_m, 3)}`
-                          : "not listed"}
-                      </td>
-                      <td>
-                        {changed ? (
-                          <span className="ops-chip k-downtime">
-                            {[pct(r.input_diff_pct), pct(r.output_diff_pct)]
-                              .filter(Boolean)
-                              .join(" / ")}
-                          </span>
-                        ) : r.suggested && r.stored ? (
-                          <span className="ops-chip k-feature">matches</span>
-                        ) : null}
-                      </td>
-                      <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
-                        {r.suggested && (!r.stored || changed) && (
-                          <button
-                            className="btn btn-primary"
-                            style={{ fontSize: 12, padding: "4px 10px" }}
-                            onClick={() => apply(r.provider, r.model)}
-                          >
-                            Approve
-                          </button>
-                        )}
-                        {r.stored && (
-                          <button
-                            className="btn btn-ghost"
-                            style={{ fontSize: 12 }}
-                            onClick={() => showHistory(r.provider, r.model)}
-                          >
-                            History
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {history && (
-          <div className="ops-pre" style={{ marginTop: 10 }}>
-            <strong>{history.key}</strong>
-            {history.rows.length === 0 && <div>No changes recorded yet.</div>}
-            {history.rows.map((h, i) => (
-              <div key={i}>
-                {new Date(h.recorded_at).toLocaleString()}: {usd(h.input_per_m, 3)} in,{" "}
-                {usd(h.output_per_m, 3)} out ({h.source})
-              </div>
-            ))}
-          </div>
-        )}
       </section>
 
       <section className="ops-card bill-wide">
@@ -297,16 +300,16 @@ export function AdminCredits({ basePath }: { basePath: string }) {
           <div className="ops-empty">No AI usage in this period.</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
-            <table className="ops-table" style={{ width: "100%", borderCollapse: "collapse" }}>
+            <table className="ad-table">
               <thead>
-                <tr style={{ textAlign: "left" }}>
+                <tr>
                   <th>Model</th>
-                  <th>Calls</th>
-                  <th>Our cost</th>
-                  <th>Credits charged</th>
-                  <th>Worth</th>
-                  <th>Net</th>
-                  <th>Absorbed</th>
+                  <th className="is-num">Calls</th>
+                  <th className="is-num">Our cost</th>
+                  <th className="is-num">Credits charged</th>
+                  <th className="is-num">Worth</th>
+                  <th className="is-num">Net</th>
+                  <th className="is-num">Absorbed</th>
                 </tr>
               </thead>
               <tbody>
@@ -316,15 +319,16 @@ export function AdminCredits({ basePath }: { basePath: string }) {
                     style={{ color: x.below_cost ? "var(--danger)" : undefined }}
                   >
                     <td>
-                      <span className="ops-chip">{x.provider}</span> <code>{x.model}</code>
+                      <strong>{x.model}</strong>{" "}
+                      <span className="ad-muted">{providerName(x.provider)}</span>
                       {x.unpriced_calls > 0 && (
                         <b> no price: {x.unpriced_calls} calls at the safe rate</b>
                       )}
                     </td>
-                    <td>{x.calls}</td>
-                    <td>{usd(x.cost_usd)}</td>
-                    <td>{x.credits_charged}</td>
-                    <td>{usd(x.credits_value_usd)}</td>
+                    <td className="is-num">{x.calls}</td>
+                    <td className="is-num">{usd(x.cost_usd)}</td>
+                    <td className="is-num">{x.credits_charged}</td>
+                    <td className="is-num">{usd(x.credits_value_usd)}</td>
                     <td
                       style={{
                         fontWeight: 600,
@@ -333,7 +337,7 @@ export function AdminCredits({ basePath }: { basePath: string }) {
                     >
                       {usd(x.net_usd)}
                     </td>
-                    <td>{x.credits_absorbed}</td>
+                    <td className="is-num">{x.credits_absorbed}</td>
                   </tr>
                 ))}
               </tbody>

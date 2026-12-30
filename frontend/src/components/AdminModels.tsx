@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { adminApi } from "../api";
+import { providerName } from "../admin/names";
 import type { AiProviderStatus, ModelPurpose } from "../types";
+import { Drawer } from "../admin/Drawer";
+import { ChatRouting } from "../admin/ChatRouting";
 import {
+  PROVIDERS,
   USES,
   groupModels,
   patchFor,
@@ -11,7 +15,6 @@ import {
   type UseState,
 } from "../utils/modelRows";
 
-const PROVIDERS = ["openai", "anthropic", "mistral", "deepseek", "xai", "ollama"];
 const EMPTY = { provider: "", model: "", label: "", input: "", output: "" };
 type Price = { input: string; output: string; cached: number | null; saved: boolean };
 
@@ -42,7 +45,7 @@ function ProviderFields(props: {
       <span className="ops-label">{props.summary}</span>
       {props.providers.map((p) => (
         <div key={p.provider} className="mdl-note-row">
-          <span>{p.provider}</span>
+          <span>{providerName(p.provider)}</span>
           <input
             className="input"
             aria-label={`${p.provider} ${props.summary}`}
@@ -70,7 +73,9 @@ export function AdminModels({ basePath }: { basePath: string }) {
   const [providers, setProviders] = useState<AiProviderStatus[]>([]);
   const [form, setForm] = useState(EMPTY);
   const [uses, setUses] = useState<ModelPurpose[]>(["rating"]);
-  const [editing, setEditing] = useState<ModelRow | null>(null);
+  const [editKey, setEditKey] = useState("");
+  const editing = rows.find((r) => r.key === editKey) ?? null;
+  const [adding, setAdding] = useState(false);
   // The price as the server has it, so an untouched price is never written back.
   const [known, setKnown] = useState<Price | null>(null);
   const [priceNote, setPriceNote] = useState("");
@@ -94,7 +99,8 @@ export function AdminModels({ basePath }: { basePath: string }) {
   const reset = () => {
     setForm(EMPTY);
     setUses(["rating"]);
-    setEditing(null);
+    setEditKey("");
+    setAdding(false);
     setKnown(null);
     setPriceNote("");
     lookedUp.current = "";
@@ -229,7 +235,7 @@ export function AdminModels({ basePath }: { basePath: string }) {
           saved: true,
         }
       : null;
-    setEditing(row);
+    setEditKey(row.key);
     setKnown(p);
     setPriceNote("");
     lookedUp.current = row.key;
@@ -240,7 +246,6 @@ export function AdminModels({ basePath }: { basePath: string }) {
       input: p?.input ?? "",
       output: p?.output ?? "",
     });
-    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const remove = async (row: ModelRow) => {
@@ -267,69 +272,97 @@ export function AdminModels({ basePath }: { basePath: string }) {
   });
   const priceField = { type: "number", min: 0, step: "any", required: true } as const;
 
+  const setBackup = async (
+    current: ModelRow | undefined,
+    next: ModelRow | undefined,
+    use: ModelPurpose,
+  ) => {
+    if (next) await setUse(next, use, "backup");
+    else if (current) await setUse(current, use, "on");
+  };
+
   return (
-    <>
-      <form className="ops-card" onSubmit={submit}>
-        <h3>{editing ? `Edit ${editing.label}` : "Add a model"}</h3>
-        <p className="ops-sub">Prices are in USD per 1 million tokens.</p>
-        <div className="ops-field-row">
-          <label className="ops-field">
-            <span>Provider</span>
-            <select {...field("provider")} required onBlur={fillPrice}>
-              <option value="">Pick one</option>
-              {PROVIDERS.map((p) => (
-                <option key={p}>{p}</option>
-              ))}
-            </select>
-          </label>
-          <label className="ops-field">
-            <span>Model id</span>
-            <input {...field("model")} required onBlur={fillPrice} placeholder="gpt-5.4-nano" />
-          </label>
-          <label className="ops-field">
-            <span>Label shown to users</span>
-            <input {...field("label")} placeholder="Same as model id" />
-          </label>
+    <div className="ad-stack">
+      <section className="ad-panel">
+        <header className="ad-panel-h">
+          <h2>Which model does each job</h2>
+          <span>The backup answers when the default fails</span>
+        </header>
+        <div className="ad-scroll">
+          <table className="ad-table mdl-jobs">
+            <thead>
+              <tr>
+                <th>Job</th>
+                <th>Default</th>
+                <th>Backup</th>
+                <th>Users can also pick</th>
+              </tr>
+            </thead>
+            <tbody>
+              {USES.map((u) => {
+                const usable = rows.filter((r) => !["none", "off"].includes(stateOf(r.uses[u.id])));
+                const main = usable.find((r) => stateOf(r.uses[u.id]) === "default");
+                const backup = usable.find((r) => stateOf(r.uses[u.id]) === "backup");
+                const options = (hide?: ModelRow) =>
+                  usable
+                    .filter((r) => r !== hide)
+                    .map((r) => (
+                      <option key={r.key} value={r.key}>
+                        {r.label}
+                      </option>
+                    ));
+                const rest = usable.filter((r) => r !== main && r !== backup);
+                return (
+                  <tr key={u.id}>
+                    <td>
+                      <strong>{u.label}</strong>
+                    </td>
+                    <td>
+                      <select
+                        className="input"
+                        aria-label={`Default model for ${u.label}`}
+                        disabled={!!busy || usable.length === 0}
+                        value={main?.key || ""}
+                        onChange={(e) =>
+                          setUse(
+                            rows.find((r) => r.key === e.target.value)!,
+                            u.id,
+                            "default",
+                          )
+                        }
+                      >
+                        {!main && <option value="">Not set</option>}
+                        {options(backup)}
+                      </select>
+                    </td>
+                    <td>
+                      <select
+                        className="input"
+                        aria-label={`Backup model for ${u.label}`}
+                        disabled={!!busy || usable.length === 0}
+                        value={backup?.key || ""}
+                        onChange={(e) =>
+                          setBackup(
+                            backup,
+                            rows.find((r) => r.key === e.target.value),
+                            u.id,
+                          )
+                        }
+                      >
+                        <option value="">None</option>
+                        {options(main)}
+                      </select>
+                    </td>
+                    <td className="ad-muted">
+                      {rest.map((r) => r.label).join(", ") || "Nothing else"}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
-        <div className="ops-field-row">
-          <label className="ops-field">
-            <span>Input price</span>
-            <input {...field("input")} {...priceField} />
-          </label>
-          <label className="ops-field">
-            <span>Output price</span>
-            <input {...field("output")} {...priceField} />
-          </label>
-        </div>
-        {priceNote && <p className="ops-sub">{priceNote}</p>}
-        {!editing && (
-          <fieldset className="mdl-uses">
-            <legend className="ops-label">Use it for</legend>
-            {USES.map((u) => (
-              <label key={u.id}>
-                <input
-                  type="checkbox"
-                  checked={uses.includes(u.id)}
-                  onChange={(e) =>
-                    setUses((s) => (e.target.checked ? [...s, u.id] : s.filter((x) => x !== u.id)))
-                  }
-                />
-                {u.label}
-              </label>
-            ))}
-          </fieldset>
-        )}
-        <div className="ops-actions">
-          <button className="btn btn-primary" disabled={!!busy || (!editing && !uses.length)}>
-            {busy === "form" ? "Testing..." : editing ? "Save" : "Test and add"}
-          </button>
-          {editing && (
-            <button type="button" className="btn btn-ghost" onClick={reset}>
-              Cancel
-            </button>
-          )}
-        </div>
-      </form>
+      </section>
 
       {testOut && (
         <div className="ops-card" role="status">
@@ -348,71 +381,82 @@ export function AdminModels({ basePath }: { basePath: string }) {
         </div>
       )}
 
-      <div className="mdl-list" style={{ marginTop: 16 }}>
-        {rows.length === 0 && <div className="ops-empty">No models yet. Add one above.</div>}
-        {rows.map((row) => (
-          <div key={row.key} className="mdl-card">
-            <div className="mdl-main">
-              <div className="mdl-title">
-                <strong>{row.label}</strong>
-                <span className="ops-chip">{row.provider}</span>
-              </div>
-              <div className="mdl-sub">
-                <code>{row.model}</code>
-                <span className={row.price?.priced ? "" : "mdl-noprice"}>
-                  {row.price?.priced
-                    ? `$${Number((row.price.input_per_m ?? 0).toFixed(4))} in / $${Number((row.price.output_per_m ?? 0).toFixed(4))} out`
-                    : "No price set"}
-                </span>
-              </div>
-            </div>
-            <div className="mdl-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => test(row)}
-                disabled={!!busy}
-              >
-                Test
-              </button>
-              <button type="button" className="btn btn-ghost" onClick={() => edit(row)}>
-                Edit
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => remove(row)}
-                disabled={!!busy}
-              >
-                Remove
-              </button>
-            </div>
-            <div className="mdl-use-grid">
-              {USES.map((u) => (
-                <label key={u.id} className="ops-field">
-                  <span>{u.label}</span>
-                  <select
-                    className="input"
-                    value={stateOf(row.uses[u.id])}
-                    disabled={!!busy}
-                    onChange={(e) => setUse(row, u.id, e.target.value as UseState)}
-                  >
-                    <option value="none">Not used</option>
-                    <option value="on">Users can pick</option>
-                    <option value="default">Default</option>
-                    <option value="backup">Backup</option>
-                    <option value="off">Disabled</option>
-                  </select>
-                </label>
-              ))}
-            </div>
+      <section className="ad-panel">
+        <header className="ad-panel-h">
+          <h2>Your models</h2>
+          <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
+            Add a model
+          </button>
+        </header>
+        {rows.length === 0 ? (
+          <p className="ad-empty">No models yet. Add the first one.</p>
+        ) : (
+          <div className="ad-scroll">
+            <table className="ad-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Provider</th>
+                  <th>Used for</th>
+                  <th className="is-num">In / out, USD per 1M</th>
+                  <th aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.key}>
+                    <td>
+                      <strong>{row.label}</strong>
+                      {row.label !== row.model && <div className="ad-muted">{row.model}</div>}
+                    </td>
+                    <td>{providerName(row.provider)}</td>
+                    <td>
+                      {USES.filter((u) => row.uses[u.id])
+                        .map((u) => u.label + (stateOf(row.uses[u.id]) === "off" ? " (off)" : ""))
+                        .join(", ")}
+                    </td>
+                    <td className="is-num">
+                      {row.price?.priced ? (
+                        `$${Number((row.price.input_per_m ?? 0).toFixed(4))} / $${Number((row.price.output_per_m ?? 0).toFixed(4))}`
+                      ) : (
+                        <button type="button" className="ad-link is-bad" onClick={() => edit(row)}>
+                          Set a price
+                        </button>
+                      )}
+                    </td>
+                    <td className="mdl-do">
+                      <button
+                        type="button"
+                        className="ad-btn ad-btn-sm"
+                        onClick={() => edit(row)}
+                        aria-label={`Edit ${row.label}`}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="ad-btn ad-btn-sm"
+                        onClick={() => test(row)}
+                        disabled={!!busy}
+                        aria-label={`Test ${row.label}`}
+                      >
+                        Test
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        ))}
-      </div>
+        )}
+      </section>
 
-      <div className="ops-card">
+      <ChatRouting basePath={basePath} models={rows} />
+
+      <section className="ad-panel">
         <div className="mdl-providers">
-          <span className="ops-label">Providers (keys stay in .env)</span>
+          <h2>Providers</h2>
+          <p className="ad-muted">Click one to switch it on or off. Keys stay in .env.</p>
           <div className="mdl-prov-row">
             {providers.map((p) => (
               <button
@@ -430,7 +474,7 @@ export function AdminModels({ basePath }: { basePath: string }) {
                 }
               >
                 <span className="ops-dot" aria-hidden="true" />
-                {p.provider}
+                {providerName(p.provider)}
                 <small>{!p.has_key ? "no key" : p.enabled ? "on" : "off"}</small>
               </button>
             ))}
@@ -456,7 +500,113 @@ export function AdminModels({ basePath }: { basePath: string }) {
             onSaved={reload}
           />
         </details>
-      </div>
-    </>
+      </section>
+
+      {(editing || adding) && (
+        <Drawer
+          title={editing ? editing.label : "Add a model"}
+          sub={
+            <p>{editing ? editing.model : "It is tested with one tiny call before it is added."}</p>
+          }
+          onClose={reset}
+        >
+          <form onSubmit={submit}>
+            <p className="ops-sub">Prices are in USD per 1 million tokens.</p>
+            <div className="ops-field-row">
+              <label className="ops-field">
+                <span>Provider</span>
+                <select {...field("provider")} required onBlur={fillPrice}>
+                  <option value="">Pick one</option>
+                  {PROVIDERS.map((p) => (
+                    <option key={p} value={p}>
+                      {providerName(p)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="ops-field">
+                <span>Model id</span>
+                <input {...field("model")} required onBlur={fillPrice} placeholder="gpt-5.4-nano" />
+              </label>
+              <label className="ops-field">
+                <span>Label shown to users</span>
+                <input {...field("label")} placeholder="Same as model id" />
+              </label>
+            </div>
+            <div className="ops-field-row">
+              <label className="ops-field">
+                <span>Input price</span>
+                <input {...field("input")} {...priceField} />
+              </label>
+              <label className="ops-field">
+                <span>Output price</span>
+                <input {...field("output")} {...priceField} />
+              </label>
+            </div>
+            {priceNote && <p className="ops-sub">{priceNote}</p>}
+            {editing ? (
+              <fieldset className="mdl-states">
+                <legend className="ops-label">Used for (saved at once)</legend>
+                {USES.map((u) => (
+                  <label key={u.id}>
+                    <span>{u.label}</span>
+                    <select
+                      className="input"
+                      value={stateOf(editing.uses[u.id])}
+                      disabled={!!busy}
+                      onChange={(e) => setUse(editing, u.id, e.target.value as UseState)}
+                    >
+                      <option value="none">Not used</option>
+                      <option value="on">Users can pick</option>
+                      <option value="default">Default</option>
+                      <option value="backup">Backup</option>
+                      <option value="off">Disabled</option>
+                    </select>
+                  </label>
+                ))}
+              </fieldset>
+            ) : (
+              <fieldset className="mdl-uses">
+                <legend className="ops-label">Use it for</legend>
+                {USES.map((u) => (
+                  <label key={u.id}>
+                    <input
+                      type="checkbox"
+                      checked={uses.includes(u.id)}
+                      onChange={(e) =>
+                        setUses((s) =>
+                          e.target.checked ? [...s, u.id] : s.filter((x) => x !== u.id),
+                        )
+                      }
+                    />
+                    {u.label}
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            <div className="ops-actions">
+              <button className="btn btn-primary" disabled={!!busy || (!editing && !uses.length)}>
+                {busy === "form" ? "Testing..." : editing ? "Save" : "Test and add"}
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={reset}>
+                Cancel
+              </button>
+            </div>
+          </form>
+          {editing && (
+            <section className="usr-sec">
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={!!busy}
+                onClick={() => remove(editing)}
+              >
+                Remove this model
+              </button>
+            </section>
+          )}
+        </Drawer>
+      )}
+    </div>
   );
 }

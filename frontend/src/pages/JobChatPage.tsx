@@ -622,6 +622,13 @@ function JobChat() {
 
   // What a pack costs on the user's chosen model, shown before the click (credits only, never a price).
   const [packEst, setPackEst] = useState<number | null>(null);
+  // An offer from the admin can pay for the whole pack.
+  const packCost =
+    ((usage as { free_packs?: number } | undefined)?.free_packs ?? 0) > 0
+      ? "free, from an offer"
+      : packEst != null
+        ? `about ${packEst} credits`
+        : null;
   useEffect(() => {
     userApi
       .getAiModels("apply_pack")
@@ -1771,9 +1778,7 @@ function JobChat() {
               >
                 {packBusy ? <Loader size={14} className="animate-spin" /> : <Sparkles size={14} />}
                 {checkingText ?? "Build CV + cover"}
-                {packEst != null && (
-                  <span style={{ opacity: 0.8, fontWeight: 400 }}>· about {packEst} credits</span>
-                )}
+                {packCost && <span style={{ opacity: 0.8, fontWeight: 400 }}>· {packCost}</span>}
               </button>
             )}
           </div>
@@ -1945,7 +1950,7 @@ function JobChat() {
                             className="chip chip-primary"
                             onClick={() => void runPack(false, false)}
                           >
-                            Build CV + cover{packEst != null ? ` · about ${packEst} credits` : ""}
+                            Build CV + cover{packCost ? ` · ${packCost}` : ""}
                           </button>
                         )}
                       </div>

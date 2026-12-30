@@ -21,6 +21,7 @@ from config import settings
 from database import get_database
 from services.ai_usage import format_ai_usage
 from services.user_time import user_day_start_utc
+from services import plans, promos
 
 
 def _current_month_key() -> str:
@@ -55,11 +56,16 @@ def _has_unlimited_access(user: dict) -> bool:
     return False
 
 
-async def _free_units() -> tuple[int, int]:
-    """The admin-set free tier in quota units (falls back to config if the DB cannot be read)."""
+async def _free_units(user: dict | None = None) -> tuple[int, int]:
+    """What the user's plan gives in quota units: the free tier without a plan (falls back to
+    config if the DB cannot be read)."""
     try:
-        from services import ai_credits
+        from services import ai_credits, plans
 
+        plan = await plans.plan_of(user or {})
+        if plan:
+            unit = max(1, settings.credit_tokens)
+            return plan["daily_credits"] * unit, plan["monthly_credits"] * unit
         t = await ai_credits.get_free_tier()
         return t["daily_units"], t["monthly_units"]
     except Exception:
@@ -103,6 +109,13 @@ def ai_token_limit_message(kind: str, limit: int) -> str:
     )
 
 
+def _extra(quota: dict) -> int:
+    """Units on top of the allowance: recharged ones and those from offers."""
+    return quota.get("topup_tokens_remaining", 0) + quota.get(
+        "promo_tokens_remaining", 0
+    )
+
+
 async def _pack_estimate_credits(user: dict) -> int | None:
     """Credits one pack is expected to use on THIS user's model at its real price.
     None when no estimate exists (the callers then use the old fixed figures)."""
@@ -123,6 +136,8 @@ async def pack_cost_note(user: dict) -> str:
     """Plain-words cost of a tailored CV with what the user really has left."""
     if _has_unlimited_access(user):
         return "This is free for you."
+    if promos.packs_left(await _get_fresh_user(str(user["_id"]))):
+        return "This is free: you have an offer for a free CV."
     if not settings.credits_only:
         left = await get_remaining_apply_packs(user)
         return f"This uses 1 of your CV packs. You have {left} left today."
@@ -137,7 +152,7 @@ async def pack_cost_note(user: dict) -> str:
     ]
     if not left:
         return f"This uses about {typical} of your AI credits."
-    have = min(left) + quota.get("topup_tokens_remaining", 0)
+    have = min(left) + _extra(quota)
     return (
         f"This uses about {typical} of your AI credits. "
         f"You have {to_credits(have):,} left."
@@ -159,7 +174,7 @@ async def revise_rounds_allowed(user: dict) -> int:
     ]
     if not left:
         return cap
-    have = min(left) + quota.get("topup_tokens_remaining", 0)
+    have = min(left) + _extra(quota)
     est = await _pack_estimate_credits(user)
     pack = est * settings.credit_tokens if est else settings.apply_pack_typical_tokens
     per_round = max(1, int(pack * 0.35))
@@ -176,7 +191,7 @@ async def check_apply_pack_credits(user: dict) -> tuple[bool, str]:
         for r in (quota["daily_tokens_remaining"], quota["monthly_tokens_remaining"])
         if r is not None
     ]
-    have = (min(left) if left else 0) + quota.get("topup_tokens_remaining", 0)
+    have = (min(left) if left else 0) + _extra(quota)
     est = await _pack_estimate_credits(user)
     # Room to finish: the estimate for this user's model (a pro model needs more than a cheap one).
     need = (
@@ -279,14 +294,15 @@ async def check_ai_token_quota(user: dict) -> tuple[bool, str]:
     if not user:
         return True, ""
 
-    user = await _reset_if_new_day(user)
+    user = await promos.claim_live(await _reset_if_new_day(user))
     usage = user.get("usage", {})
     daily_used = int(usage.get("ai_daily", {}).get("total_tokens", 0) or 0)
     monthly_used = _effective_monthly_tokens(usage)
-    daily_limit, monthly_limit = _get_token_limits(user, await _free_units())
+    daily_limit, monthly_limit = _get_token_limits(user, await _free_units(user))
 
-    if topup_remaining(user) > 0:
-        return True, ""  # free allowance spent, but they have recharged credits
+    # Free allowance spent, but they have recharged credits or an offer.
+    if topup_remaining(user) + promos.credits_left(user) > 0:
+        return True, ""
     if daily_limit > 0 and daily_used >= daily_limit:
         return False, ai_token_limit_message("daily", daily_limit)
     if monthly_limit > 0 and monthly_used >= monthly_limit:
@@ -333,9 +349,17 @@ async def reserve_credits(user: dict, operation: str) -> tuple[bool, str, str]:
     """Atomically hold credits. Returns (ok, message, hold_id). Release with release_credits."""
     if _has_unlimited_access(user) or not user.get("_id"):
         return True, "", ""
-    size, need = await _hold_size(user, operation)
-    free_units = await _free_units()
     oid = ObjectId(str(user["_id"]))
+    stored = await _get_fresh_user(str(oid))
+    if not stored:
+        return True, "", ""
+    stored = await promos.claim_live(stored)
+    if operation == "pack":
+        free_pack = await promos.take_pack(stored)
+        if free_pack:
+            return True, "", free_pack
+    size, need = await _hold_size(user, operation)
+    free_units = await _free_units(stored)
     users = get_database().users
     hold_id = uuid.uuid4().hex
     # Compare-and-swap on credit_hold_rev: a parallel reserve or release makes us re-read.
@@ -356,7 +380,7 @@ async def reserve_credits(user: dict, operation: str) -> tuple[bool, str, str]:
         if not left:
             return True, "", ""  # no cap at all
         kind, limit, free = min(left, key=lambda x: x[2])
-        have = free + topup_remaining(fresh)
+        have = free + topup_remaining(fresh) + promos.credits_left(fresh)
         now = time.time()
         live = [h for h in fresh.get("credit_holds") or [] if h["until"] > now]
         available = have - sum(h["tokens"] for h in live)
@@ -386,7 +410,7 @@ async def reserve_credits(user: dict, operation: str) -> tuple[bool, str, str]:
 
 
 async def release_credits(user_id: str, hold_id: str) -> None:
-    if not hold_id:
+    if not hold_id or promos.is_free_pack(hold_id):
         return
     await get_database().users.update_one(
         {"_id": ObjectId(user_id)},
@@ -447,11 +471,13 @@ async def get_ai_token_quota(user: dict) -> dict:
             "daily_tokens_remaining": None,
             "monthly_tokens_remaining": None,
             "topup_tokens_remaining": 0,
+            "promo_tokens_remaining": 0,
+            "promo_expires_at": None,
             "topup_expires_at": None,
             "unlimited": True,
         }
 
-    daily_limit, monthly_limit = _get_token_limits(user or {}, await _free_units())
+    daily_limit, monthly_limit = _get_token_limits(user or {}, await _free_units(user))
     daily_remaining = None if daily_limit == 0 else max(0, daily_limit - daily_used)
     monthly_remaining = (
         None if monthly_limit == 0 else max(0, monthly_limit - monthly_used)
@@ -465,6 +491,8 @@ async def get_ai_token_quota(user: dict) -> dict:
         "daily_tokens_remaining": daily_remaining,
         "monthly_tokens_remaining": monthly_remaining,
         "topup_tokens_remaining": topup_remaining(user or {}),
+        "promo_tokens_remaining": promos.credits_left(user or {}),
+        "promo_expires_at": promos.ends_at(user or {}),
         "topup_expires_at": ((user or {}).get("credits_topup") or {}).get("expires_at"),
         "unlimited": False,
     }
@@ -583,14 +611,12 @@ async def check_and_increment_search(user: dict) -> tuple[bool, str, int]:
     user = await _reset_if_new_day(user)
     usage = user.get("usage", {})
     current = usage.get("searches", 0)
-    overrides = user.get("admin_overrides", {})
-
-    limit = overrides.get("search_limit", settings.free_search_limit)
+    limit = plans.search_limit(user, await plans.plan_of(user))
 
     if current >= limit:
         return (
             False,
-            f"Free search limit reached ({limit}/day). Contact us for more access.",
+            f"Search limit reached ({limit}/day). Contact us for more access.",
             0,
         )
 
@@ -598,7 +624,7 @@ async def check_and_increment_search(user: dict) -> tuple[bool, str, int]:
     if used is None:
         return (
             False,
-            f"Free search limit reached ({limit}/day). Contact us for more access.",
+            f"Search limit reached ({limit}/day). Contact us for more access.",
             0,
         )
     return True, "", limit - used
@@ -929,12 +955,18 @@ async def get_user_usage(user_id: str) -> dict:
     usage = user.get("usage", {})
     token_quota = await get_ai_token_quota(user)
     ratings_used = await _effective_ratings_used(user, usage)
+    plan = await plans.plan_of(user)
 
     return {
         "email": user.get("email"),
         "searches_used": usage.get("searches", 0),
         "ratings_used": ratings_used,
-        "search_limit": overrides.get("search_limit", settings.free_search_limit),
+        "search_limit": plans.search_limit(user, plan),
+        "plan_id": str(plan["_id"]) if plan else None,
+        "plan_name": plan["name"] if plan else None,
+        "plan_until": (user.get("plan") or {}).get("until") if plan else None,
+        "promo_credits_remaining": to_credits(token_quota["promo_tokens_remaining"]),
+        "free_packs": promos.packs_left(user),
         "rating_limit": (
             9999
             if settings.credits_only
@@ -1044,6 +1076,7 @@ async def admin_update_user_limits(
         ):
             updates.pop(f"admin_overrides.{name}", None)
             unset[f"admin_overrides.{name}"] = ""
+        unset["plan"] = ""
 
     change = {k: v for k, v in (("$set", updates), ("$unset", unset)) if v}
     if change:

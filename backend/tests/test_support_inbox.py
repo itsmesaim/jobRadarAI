@@ -360,3 +360,67 @@ async def test_export_csv_json_admin_only_and_formula_safe(env):
         assert (await c.get(f"/adm/export/{name}?format=csv")).status_code == 200
     users = (await c.get("/adm/export/users?format=csv")).text
     assert "password" not in users.lower() and "u@example.com" in users
+
+
+# ── Admin console: version, log period, model requests ───────────────────────
+@pytest.mark.anyio
+async def test_overview_shows_the_running_commit_and_open_model_requests(
+    env, monkeypatch
+):
+    from services import runtime
+
+    c, db, who, uid, aid = env
+    who["id"] = aid
+    one = {"hash": "abc1234", "subject": "Fix it", "at": "2026-12-30T10:00:00+00:00"}
+    monkeypatch.setattr(runtime, "COMMITS", [one])
+    await db.users.update_one(
+        {"_id": uid}, {"$set": {"rating_model_request": {"model": "claude-opus"}}}
+    )
+    o = (await c.get("/adm/overview")).json()
+    assert o["commit"] == one and o["model_requests"] == 1
+    assert (await c.get("/adm/health-report")).json()["commits"] == [one]
+    monkeypatch.setattr(runtime, "COMMITS", [])
+    assert (await c.get("/adm/overview")).json()["commit"] is None
+
+
+def test_commits_are_read_from_git_and_empty_without_it(tmp_path):
+    from services import runtime
+
+    assert runtime.read_commits(tmp_path) == []  # not a checkout: no crash
+
+
+@pytest.mark.anyio
+async def test_system_log_period_leaves_older_entries_out(env):
+    from datetime import datetime, timedelta, timezone
+
+    c, db, who, uid, aid = env
+    who["id"] = aid
+    now = datetime.now(timezone.utc)
+    for age in (1, 20):
+        at = now - timedelta(days=age)
+        await db.admin_log.insert_one({"at": at, "action": "x", "detail": str(age)})
+        await db.mail_log.insert_one({"at": at, "subject": str(age), "recipients": 1})
+        await db.source_alerts.insert_one({"_id": f"jsearch:{at:%Y-%m-%d}"})
+    week = (await c.get("/adm/system-log?days=7")).json()
+    assert [a["detail"] for a in week["audit"]] == ["1"]
+    assert [m["subject"] for m in week["mail"]] == ["1"]
+    assert len(week["source_alerts"]) == 1
+    everything = (await c.get("/adm/system-log")).json()
+    assert len(everything["audit"]) == 2 and len(everything["source_alerts"]) == 2
+
+
+@pytest.mark.anyio
+async def test_admin_can_dismiss_one_model_request(env):
+    c, db, who, uid, aid = env
+    ask = {"model": "claude-opus", "note": ""}
+    await db.users.update_one(
+        {"_id": uid},
+        {"$set": {"rating_model_request": ask, "apply_pack_model_request": ask}},
+    )
+    url = f"/adm/users/{uid}/model-request?purpose=rating"
+    assert (await c.delete(url)).status_code == 403
+    who["id"] = aid
+    assert (await c.delete(url)).status_code == 200
+    u = await db.users.find_one({"_id": uid})
+    assert "rating_model_request" not in u and u["apply_pack_model_request"] == ask
+    assert (await c.delete("/adm/users/nope/model-request?purpose=rating")).status_code == 404
