@@ -1874,6 +1874,9 @@ async def update_status(
     return {"message": "Status updated.", "status": payload.status}
 
 
+MAX_CHAT_MESSAGE = 4000  # services.job_chat._MAX_MSG; refused, never cut
+
+
 class JobChatMessage(BaseModel):
     message: str = ""
 
@@ -1921,6 +1924,12 @@ async def post_job_chat(
     if not job or job.get("crawled_by") != user_id:
         raise HTTPException(status_code=404, detail="Job not found.")
 
+    length = len(payload.message.strip())
+    if length > MAX_CHAT_MESSAGE:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Your message is {length} characters. The limit is {MAX_CHAT_MESSAGE}.",
+        )
     msg = sanitize_user_message(payload.message)
     if not msg:
         raise HTTPException(status_code=400, detail="Message required.")

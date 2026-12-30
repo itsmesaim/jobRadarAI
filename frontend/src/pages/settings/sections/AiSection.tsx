@@ -228,6 +228,13 @@ function Allowance() {
   const monthly = usage?.monthly_token_limit ?? 0;
   const topup =
     (usage as { topup_credits_remaining?: number } | undefined)?.topup_credits_remaining ?? 0;
+  if (!usage)
+    return (
+      <div className="s2-row" data-tour="credits">
+        <div className="s2-k">Your allowance</div>
+        <div className="s2-v s2-wide">Loading...</div>
+      </div>
+    );
   const left = (limit: number, used: number) =>
     isFull || limit <= 0 ? "" : `${fmtCredits(Math.max(0, limit - used))} left`;
   return (

@@ -14,6 +14,8 @@ import { EXPERIENCE_LEVELS } from "../settings/constants";
 import { saveRowPrefs, saveRowPrefsWith } from "../settings/savePrefs";
 import { ANSWERS } from "../settings/sections/CountriesSection";
 import { CvRow } from "../settings/sections/ProfileSection";
+import { CharCount } from "../../components/CharCount";
+import { LIMITS, newRoleProblem, splitList } from "../../utils/limits";
 import { firstStep, stepProblem, WIZARD_STEPS, type StepId, type WizardForm } from "./steps";
 
 function RemoveCountry({ name, onClick }: { name: string; onClick: () => void }) {
@@ -82,6 +84,7 @@ export function Wizard() {
     if (id === "role")
       await saveRowPrefs({
         primary_role: form.primary_role.trim(),
+        ...(form.extra_roles?.length ? { secondary_roles: form.extra_roles } : {}),
         experience_level: form.experience_level || "mid",
       });
     if (id === "countries")
@@ -154,8 +157,21 @@ export function Wizard() {
               value={form.primary_role}
               placeholder="e.g. Backend Developer"
               onChange={(e) => set({ primary_role: e.target.value })}
+              onPaste={(e) => {
+                const [first, ...rest] = splitList(e.clipboardData.getData("text"));
+                if (!rest.length) return;
+                e.preventDefault();
+                const extra = rest
+                  .filter((r) => !newRoleProblem("Role", r))
+                  .slice(0, LIMITS.otherRoles);
+                set({ primary_role: first, extra_roles: extra });
+              }}
             />
+            <CharCount value={form.primary_role} max={LIMITS.role} />
           </label>
+          {!!form.extra_roles?.length && (
+            <p className="s2-note">Also searching for: {form.extra_roles.join(", ")}</p>
+          )}
           <div role="radiogroup" aria-label="Experience level" className="s2-pills">
             {EXPERIENCE_LEVELS.map((l) => (
               <button

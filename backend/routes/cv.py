@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from database import get_database
 from deps import get_current_user
+from services.settings_limits import settings_problem
 from services.countries import canonical_country
 from services.markets import MAX_MARKETS, Market, markets_of, split_location
 from services.cv_parser import flatten_skills, process_cv, search_skills_from_cv
@@ -169,6 +170,8 @@ def _autofill_preferences_from_cv(structured: dict, user: dict | None = None) ->
         experience
         and experience[0].get("title")
         and not str(user.get("primary_role") or "").strip()
+        # A title the Settings save would refuse is left out, never cut.
+        and not settings_problem({"primary_role": experience[0]["title"]}, {})
     ):
         fields["primary_role"] = experience[0]["title"]
 

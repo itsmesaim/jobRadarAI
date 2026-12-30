@@ -71,7 +71,9 @@ function FlagshipEditor({
         Pick the work you want to be known for, in order. Scores rank matching jobs higher, and your
         tailored CV and cover letter lead with #1.
       </p>
-      {!cv?.structured ? (
+      {cv === undefined ? (
+        <p className="settings-pick-empty">Loading your CV...</p>
+      ) : !cv?.structured ? (
         <p className="settings-pick-empty">
           Upload a CV and we will list your projects and jobs here.
         </p>

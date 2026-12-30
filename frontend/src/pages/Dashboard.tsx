@@ -716,6 +716,10 @@ export function Dashboard() {
                   </button>
                 </div>
               </>
+            ) : statusQ.isPending || nextQ.isPending ? (
+              <h1 id="dn-next-h" className="dn-title">
+                Loading...
+              </h1>
             ) : unratedCount > 0 ? (
               <>
                 <h1 id="dn-next-h" className="dn-title">

@@ -16,6 +16,7 @@ const chat = vi.hoisted(() => ({
   pack: vi.fn(),
   rate: vi.fn(),
   listing: vi.fn(async (): Promise<{ status?: string }> => ({})),
+  status: vi.fn(async (): Promise<object> => ({})),
 }));
 const unfaked = vi.hoisted(() => [] as string[]);
 vi.mock("../api/index", () => {
@@ -53,7 +54,7 @@ vi.mock("../api/index", () => {
     }),
     cvApi: api({}),
     authApi: api({}),
-    crawlerApi: api({ status: async () => ({}) }),
+    crawlerApi: api({ status: () => chat.status() }),
     supportApi: api({}),
     hasCv: () => true,
   };
@@ -328,5 +329,28 @@ describe("making a CV while the job link is checked", () => {
     answer({});
     await waitFor(() => expect(button.textContent).toContain("Writing your CV"));
     extra.job = {};
+  });
+});
+
+describe("job page limits and loading", () => {
+  it("shows a long message whole and will not send it", async () => {
+    h.getPreferences.mockResolvedValue({ ...DEFAULT_PREFS });
+    chat.post.mockClear();
+    mount();
+    const box = (await screen.findByPlaceholderText(/Ask a follow-up/)) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "x".repeat(4001) } });
+    expect(box.value.length).toBe(4001);
+    expect(screen.getByText(/4001\/4000/)).toBeTruthy();
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value.length).toBe(4001);
+    expect(chat.post).not.toHaveBeenCalled();
+  });
+
+  it("does not warn that everything is used up while usage is unknown", async () => {
+    h.getPreferences.mockResolvedValue({ ...DEFAULT_PREFS });
+    chat.status.mockReturnValueOnce(new Promise(() => {}));
+    mount();
+    await screen.findByPlaceholderText(/Ask a follow-up/);
+    expect(screen.queryByText(/0 searches left/)).toBeNull();
   });
 });

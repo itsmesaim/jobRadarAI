@@ -1,3 +1,4 @@
+import { useBrowserTimezone } from "./hooks/useBrowserTimezone";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "./queryClient";
@@ -50,6 +51,7 @@ function Account({ children }: { children: React.ReactNode }) {
 
 function Layout({ children }: { children: React.ReactNode }) {
   const [showWelcome, setShowWelcome] = useState(false);
+  useBrowserTimezone();
   return (
     <div className="app-shell">
       <Navbar onHelpClick={() => setShowWelcome(true)} />

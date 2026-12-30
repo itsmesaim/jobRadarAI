@@ -39,7 +39,7 @@ class Market(BaseModel):
     @field_validator("cities", mode="before")
     @classmethod
     def _clean_cities(cls, v):
-        cities = [str(c).strip()[:60] for c in v or []]
+        cities = [str(c).strip() for c in v or []]  # length: settings_limits
         return list(dict.fromkeys(c for c in cities if c))
 
     @field_validator("sponsorship", mode="before")

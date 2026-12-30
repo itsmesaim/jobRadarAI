@@ -28,7 +28,10 @@ describe("country cards", () => {
     expect(parseSalary("")).toBeNull();
     expect(parseSalary("0")).toBeNull();
     expect(parseSalary("60000")).toBe(60000);
-    expect(parseCities("a, b, a,, c,d,e,f")).toEqual(["a", "b", "c", "d", "e"]);
+    // A sixth city is kept and reported, never dropped without a word (G5).
+    const six = parseCities("a, b, a,, c,d,e,f");
+    expect(six).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(marketsError([{ ...india[0], cities: six }])).toContain("up to 5 cities");
   });
   it("cannot add a ninth card or the same country twice", () => {
     let cards = india;

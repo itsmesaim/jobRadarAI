@@ -20,6 +20,8 @@ export function Tag({
         background: color,
         color: textColor,
         padding: "3px 8px 3px 10px",
+        maxWidth: "100%",
+        overflowWrap: "anywhere",
         borderRadius: "var(--radius-pill)",
         fontSize: "var(--text-xs)",
         fontWeight: 500,
@@ -50,10 +52,13 @@ export function TagInput({
   onChange,
   onAdd,
   placeholder,
+  onPasteList,
 }: {
   value: string;
   onChange: (v: string) => void;
   onAdd: () => void;
+  /** Given text with commas or new lines when it is pasted: a text box would join the lines. */
+  onPasteList?: (text: string) => void;
   placeholder: string;
 }) {
   return (
@@ -63,6 +68,12 @@ export function TagInput({
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onPaste={(e) => {
+          const pasted = e.clipboardData.getData("text");
+          if (!onPasteList || !/[,\n\r]/.test(pasted)) return;
+          e.preventDefault();
+          onPasteList(value + pasted);
+        }}
         onKeyDown={(e) => {
           if (e.key !== "Enter") return;
           e.preventDefault(); // inside a row's form, Enter would also save the row

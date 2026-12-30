@@ -1,3 +1,4 @@
+import { LIMITS, tooLong } from "./limits";
 import type { Market } from "../types";
 import { COUNTRY_LIST } from "./countryList";
 
@@ -63,7 +64,7 @@ export const addMarket = (markets: Market[], country: string): Market[] =>
       ];
 
 export const parseCities = (text: string): string[] =>
-  [...new Set(text.split(",").map((c) => c.trim()))].filter(Boolean).slice(0, MAX_CITIES);
+  [...new Set(text.split(/[,\n]/).map((c) => c.trim()))].filter(Boolean);
 
 /** Empty or zero means "not given", never 0. */
 export const parseSalary = (text: string): number | null => {
@@ -73,6 +74,13 @@ export const parseSalary = (text: string): number | null => {
 
 /** The server refuses an amount without its currency and period. */
 export const marketsError = (markets: Market[]): string | null => {
+  for (const m of markets) {
+    if (m.cities.length > MAX_CITIES) return `${m.country}: up to ${MAX_CITIES} cities.`;
+    const long =
+      m.cities.map((c) => tooLong("City", c, LIMITS.city)).find(Boolean) ??
+      tooLong("Visa or permit", m.visa_type ?? "", LIMITS.visa);
+    if (long) return `${m.country}: ${long}`;
+  }
   const bad = markets.find((m) => m.salary_amount && (!m.salary_currency || !m.salary_period));
   return bad ? `${bad.country}: pick the salary currency and per year or per month.` : null;
 };

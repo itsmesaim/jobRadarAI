@@ -1,3 +1,5 @@
+import { LIMITS } from "../utils/limits";
+import { CharCount } from "./CharCount";
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { Market } from "../types";
@@ -84,11 +86,11 @@ export function MarketCards({
               <input
                 id={`visa-${i}`}
                 className="input"
-                maxLength={120}
                 placeholder="e.g. EU Blue Card"
                 value={m.visa_type}
                 onChange={(e) => set(i, { visa_type: e.target.value })}
               />
+              <CharCount value={m.visa_type} max={LIMITS.visa} />
             </section>
           )}
 

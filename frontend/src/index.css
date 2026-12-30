@@ -8074,6 +8074,7 @@
 }
 .s2-v {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .s2-empty {
   color: var(--danger);
@@ -8554,5 +8555,47 @@
   .s2-wizard {
     padding: 24px 18px 20px;
     border-radius: 16px;
+  }
+}
+
+/* G13: at 360px all the top bar buttons fit, Sign out included. The logo keeps its mark. */
+@media (max-width: 400px) {
+  /* Hidden to the eye only: the link keeps its name. */
+  .nav-brand svg + span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .nav-actions {
+    gap: 2px !important;
+  }
+  .nav-actions .btn {
+    padding-inline: 9px !important;
+  }
+}
+
+/* G13: short or zoomed screens. The chat box stays above the bottom bar: extra rows give up
+   their height first, the sign-in reminder waits for another page. */
+@media (max-width: 960px) and (max-height: 500px) {
+  .app-shell:has(.job-chat-shell) > .mfa-nudge {
+    display: none;
+  }
+  .job-chat-shell .job-chat-bar {
+    padding-block: 2px;
+  }
+  .job-chat-shell .job-chat-quickbar {
+    padding-block: 2px;
+  }
+  .job-chat-shell .job-chat-composer {
+    padding-block: 4px;
+  }
+  .job-chat-shell .job-chat-composer-box {
+    padding-block: 2px;
+  }
+  .job-chat-shell .job-chat-composer textarea {
+    height: 40px;
+    max-height: 64px;
   }
 }

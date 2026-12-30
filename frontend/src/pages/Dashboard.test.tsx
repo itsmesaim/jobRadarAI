@@ -349,3 +349,14 @@ describe("what the dashboard says about scoring", () => {
     if (!text.startsWith("We scored")) expect(screen.queryByText(/We scored/)).toBeNull();
   });
 });
+
+describe("before the answers arrive", () => {
+  it("does not say there are no matches while loading", async () => {
+    h.list.mockReturnValue(new Promise(() => {}));
+    h.status.mockReturnValue(new Promise(() => {}));
+    mount();
+    await tick(50);
+    expect(screen.queryByText("No strong matches are waiting right now.")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Loading..." })).toBeTruthy();
+  });
+});

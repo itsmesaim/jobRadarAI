@@ -16,6 +16,7 @@ Also adds about_me to UserPreferences.
 """
 import logging
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Literal
 
 from bson import ObjectId
@@ -61,6 +62,7 @@ from services.cv_latex_boilerplate import (
 )
 from services.countries import canonical_country
 from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_of
+from services.settings_limits import city_problem, settings_problem
 from services.text_cleanup import clean_candidate_text
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
 from services.job_age import age_prefs
@@ -195,6 +197,24 @@ async def cv_preview(
     )
 
 
+class TimezoneDefault(BaseModel):
+    timezone: str = Field(..., max_length=64)
+
+
+@router.post("/timezone-default", status_code=status.HTTP_204_NO_CONTENT)
+async def timezone_default(payload: TimezoneDefault, user=Depends(get_current_user)):
+    """The browser's zone, for a user who has none (G14, #115). The filter in the update is
+    what keeps a saved one, even against a save running at the same moment."""
+    try:
+        ZoneInfo(payload.timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(status_code=422, detail="Unknown timezone.")
+    await get_database().users.update_one(
+        {"_id": ObjectId(user["_id"]), "timezone": {"$in": [None, ""]}},
+        {"$set": {"timezone": payload.timezone}},
+    )
+
+
 # ── Preferences ───────────────────────────────────────────────────────────────
 
 
@@ -221,7 +241,12 @@ async def update_preferences(
                 status_code=422, detail="Notes must be 5000 characters or fewer."
             )
 
+    if problem := settings_problem({k: prefs[k] for k in given if k in prefs}, user):
+        raise HTTPException(status_code=422, detail=problem)
+
     if prefs["markets"] is not None:
+        if problem := city_problem(prefs["markets"], markets_of(user)):
+            raise HTTPException(status_code=422, detail=problem)
         # A country already saved may be sent back unchanged; a new one must be on the list.
         kept = {m.get("country") for m in markets_of(user)}
         for card in prefs["markets"]:
@@ -276,7 +301,7 @@ async def update_preferences(
         "about_me_from_cv": prefs.get("about_me_from_cv", ""),
         "showcase_projects": [
             p.strip() for p in (prefs.get("showcase_projects") or []) if str(p).strip()
-        ][:12],
+        ],
         "email_reminders_enabled": prefs["email_reminders_enabled"],
         "reminder_hours": reminder_hours,
         "timezone": prefs["timezone"],
@@ -292,7 +317,7 @@ async def update_preferences(
             s.strip()
             for s in (prefs.get("ats_boards") or [])
             if isinstance(s, str) and s.strip()
-        ][:40],
+        ],
     }
     for key in (
         "markets", "switching_from", "switching_to", "experience_level", "auto_score",
@@ -1056,6 +1081,15 @@ async def mark_notifications_seen(user=Depends(get_current_user)):
 async def add_skill_override(payload: SkillOverride, user=Depends(get_current_user)):
     db = get_database()
     skill_key = payload.skill.lower().strip()
+    for name, value, limit in (
+        ("Skill", skill_key, 60),
+        ("Experience", payload.context, 500),
+    ):
+        if len(value) > limit:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{name} is {len(value)} characters. The limit is {limit}.",
+            )
 
     # Whole-dict write, not a dotted path: "node.js" must stay one key, not
     # nest as {"node": {"js": ...}}. ponytail: read-modify-write, a user

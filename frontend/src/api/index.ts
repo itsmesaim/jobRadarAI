@@ -495,6 +495,9 @@ export const crawlerApi = {
 /** The server answers {filename: null, structured: null} for a user with no CV. */
 export const hasCv = (d: any): boolean => !!d && !!(d.filename || d.structured);
 
+/** A settings save that has not answered in this long has failed. */
+export const SAVE_TIMEOUT = 20_000;
+
 export const cvApi = {
   upload: async (file: File) => {
     const form = new FormData();
@@ -539,8 +542,12 @@ export const userApi = {
     return res.data as UserPreferences;
   },
   updatePreferences: async (prefs: Partial<UserPreferences>) => {
-    const res = await api.patch("/users/preferences", prefs);
+    // Saves wait for each other, so a stuck one must end soon (G11).
+    const res = await api.patch("/users/preferences", prefs, { timeout: SAVE_TIMEOUT });
     return res.data;
+  },
+  defaultTimezone: async (timezone: string) => {
+    await api.post("/users/timezone-default", { timezone });
   },
   tidyNotes: async (text: string) => {
     const res = await api.post("/users/notes/tidy", { text });
@@ -636,7 +643,11 @@ export const userApi = {
     return res.data as { overrides: { skill: string; context: string }[] };
   },
   addSkillOverride: async (skill: string, context: string) => {
-    const res = await api.post("/users/skill-overrides", { skill, context });
+    const res = await api.post(
+      "/users/skill-overrides",
+      { skill, context },
+      { timeout: SAVE_TIMEOUT },
+    );
     return res.data;
   },
   deleteSkillOverride: async (skill: string) => {

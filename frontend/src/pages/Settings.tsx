@@ -32,10 +32,14 @@ export function SettingsPage() {
   // ?section=<id>, or an old ?group=<id> from a bookmark or an email.
   const section = resolveSection(params.get("section") ?? params.get("group"));
   const Body = PORTED[section ?? "profile"];
-  const { data: cv } = useQuery({ queryKey: ["cv"], queryFn: cvApi.get, retry: false });
+  const { data: cv, isPending: cvLoading } = useQuery({
+    queryKey: ["cv"],
+    queryFn: cvApi.get,
+    retry: false,
+  });
   const { data: raw } = useQuery({ queryKey: PREFERENCES_KEY, queryFn: userApi.getPreferences });
   // Gaps are shown only once both answers are in, so "Ready" never flashes as "N left".
-  const gaps = raw ? getReadyGaps(cv, fromServer(raw)) : [];
+  const gaps = raw && !cvLoading ? getReadyGaps(cv, fromServer(raw)) : [];
   const go = (id: string) => setParams({ section: id }, { replace: true });
   return (
     <LeaveGuardProvider>

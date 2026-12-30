@@ -123,6 +123,13 @@ describe("Profile", () => {
     expect(await screen.findByText(/5 skills in 2 groups, 0 projects/)).toBeTruthy();
   });
 
+  it("does not say there is no CV while it is still loading", async () => {
+    h.cvApi.get.mockReturnValue(new Promise(() => {}));
+    mount(<ProfileSection />);
+    expect(await screen.findByText("Used to score jobs and write tailored CVs")).toBeTruthy();
+    expect(screen.queryByText(/No CV yet/)).toBeNull();
+  });
+
   it("checks a CV file before upload", () => {
     expect(uploadProblem({ name: "cv.pdf", size: 1000 })).toBeNull();
     expect(uploadProblem({ name: "cv.exe", size: 1000 })).toMatch(/Only PDF/);
@@ -205,6 +212,22 @@ describe("Job search", () => {
     await waitFor(() =>
       expect(h.userApi.updatePreferences).toHaveBeenCalledWith({ auto_score: false }),
     );
+  });
+
+  it("a stuck save ends with a clear error and keeps what was typed", async () => {
+    const slow = "This is taking too long. Try again.";
+    h.userApi.updatePreferences.mockRejectedValue(
+      Object.assign(new Error(slow), { response: { status: 408, data: { detail: slow } } }),
+    );
+    mount(<JobSearchSection />);
+    await screen.findByText("Key skills");
+    edit("Role");
+    const input = screen.getByRole("textbox", { name: "Primary role" }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Data Engineer" } });
+    save();
+    expect((await screen.findByRole("alert")).textContent).toBe(slow);
+    expect(input.value).toBe("Data Engineer");
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("the rare options sit under Advanced and a bad board link is refused", async () => {

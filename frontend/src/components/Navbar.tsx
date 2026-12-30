@@ -78,6 +78,7 @@ export function Navbar({ onHelpClick }: Props = {}) {
           </div>
 
           <div
+            className="nav-actions"
             style={{
               display: "flex",
               alignItems: "center",

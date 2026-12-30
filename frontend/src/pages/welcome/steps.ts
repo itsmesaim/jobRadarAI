@@ -1,5 +1,7 @@
 import type { Market, UserPreferences } from "../../types";
 import type { ReadyGap } from "../../utils/profileCompleteness";
+import { LIMITS, newRoleProblem, tooLong } from "../../utils/limits";
+import { marketsError } from "../../utils/markets";
 import { isUnknownCountry, needsAnswer } from "../../utils/profileCompleteness";
 
 /** The four questions of the first-time setup, in order. Step 5 is the done screen. */
@@ -43,6 +45,8 @@ export function firstStep(gaps: ReadyGap[]): StepId {
 
 export interface WizardForm {
   primary_role: string;
+  /** Roles pasted together with the first one. */
+  extra_roles?: string[];
   experience_level: UserPreferences["experience_level"] | "";
   markets: Market[];
   nationality: string;
@@ -55,15 +59,21 @@ export function stepProblem(step: StepId, form: WizardForm, hasCv: boolean): str
       return hasCv ? null : "Upload your CV to continue.";
     case "role":
       if (!form.primary_role.trim()) return "Add the role you are looking for.";
+      {
+        const bad = newRoleProblem("Role", form.primary_role.trim());
+        if (bad) return bad;
+      }
       return form.experience_level ? null : "Pick your experience level.";
     case "countries": {
       if (!form.markets.some((m) => m.active && !isUnknownCountry(m)))
         return "Add a country to search.";
       const open = form.markets.find(needsAnswer);
-      return open ? `Say if you can work in ${open.country}.` : null;
+      if (open) return `Say if you can work in ${open.country}.`;
+      return marketsError(form.markets);
     }
     case "nationality":
-      return form.nationality.trim() ? null : "Add your nationality.";
+      if (!form.nationality.trim()) return "Add your nationality.";
+      return tooLong("Nationality", form.nationality.trim(), LIMITS.nationality);
     default:
       return null;
   }

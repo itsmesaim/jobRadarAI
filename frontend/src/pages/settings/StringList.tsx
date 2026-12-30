@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { CharCount } from "../../components/CharCount";
+import { splitList, tooLong } from "../../utils/limits";
 import { usePending } from "./pending";
 import { Tag, TagInput } from "./widgets";
 
@@ -12,6 +14,8 @@ export function StringList({
   max,
   check,
   tone,
+  entryMax,
+  split,
 }: {
   value: string[];
   onChange: (next: string[]) => void;
@@ -20,6 +24,10 @@ export function StringList({
   max?: number;
   check?: (entry: string) => Promise<string | null>;
   tone?: { color: string; textColor: string };
+  /** Longest entry that may be added. Entries already there are left alone. */
+  entryMax?: number;
+  /** Commas and new lines in what is typed or pasted separate entries. */
+  split?: boolean;
 }) {
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -36,14 +44,17 @@ export function StringList({
 
   const refuse = (entry: string, why: string) => {
     setProblem(why);
-    setRefused(entry); // already answered: on its own it does not turn Save on
-    setText((typed) => typed || entry); // give it back to be corrected
+    // Given back to be corrected, all of them: nothing refused is lost.
+    const back = (typed: string) => (split && typed ? `${typed}, ${entry}` : typed || entry);
+    setRefused(back); // already answered: on its own it does not turn Save on
+    setText(back);
     return false;
   };
   const checkAndAdd = async (v: string) => {
-    let bad: string | null = null;
+    if (latest.current.includes(v)) return true;
+    let bad: string | null = entryMax ? tooLong(`"${v.slice(0, 30)}..."`, v, entryMax) : null;
     try {
-      bad = check ? await check(v) : null;
+      bad ??= check ? await check(v) : null;
     } catch {
       bad = "Could not check that. Try again.";
     }
@@ -54,13 +65,21 @@ export function StringList({
     return true;
   };
   /** Adds what is typed. False: it was refused. */
-  const add = (): Promise<boolean> => {
-    const v = text.trim();
+  const add = (from = text): Promise<boolean> => {
+    const v = from.trim();
     if (!v) return Promise.resolve(true);
     setText("");
+    setRefused("");
     setProblem(null);
     setChecking((n) => n + 1);
-    const job = checkAndAdd(v).finally(() => {
+    const all = async () => {
+      let ok = true;
+      for (const part of splitList(v)) ok = (await checkAndAdd(part)) && ok;
+      return ok;
+    };
+    // One entry goes straight through: an extra step here shows the refusal before
+    // "Checking..." is gone.
+    const job = (split ? all() : checkAndAdd(v)).finally(() => {
       running.current.delete(job);
       setChecking((n) => n - 1);
     });
@@ -88,8 +107,10 @@ export function StringList({
         value={text}
         onChange={setText}
         onAdd={() => void add()}
+        onPasteList={split ? (pasted) => void add(pasted) : undefined}
         placeholder={placeholder}
       />
+      {entryMax && <CharCount value={typed} max={entryMax} />}
       {checking > 0 && <p className="s2-note">Checking...</p>}
       {problem && (
         <p role="alert" className="s2-error">

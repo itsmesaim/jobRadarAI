@@ -6,6 +6,9 @@ import { userApi } from "../../../api/index";
 import type { UserPreferences } from "../../../types";
 import { EXPERIENCE_LEVELS } from "../constants";
 import { EditableRow } from "../EditableRow";
+import { errorText } from "../useRowDraft";
+import { CharCount } from "../../../components/CharCount";
+import { LIMITS, longField, newRoleProblem, splitList } from "../../../utils/limits";
 import { StringList, listSummary } from "../StringList";
 import { usePrefs } from "../usePrefs";
 
@@ -62,7 +65,7 @@ function SkillOverrides() {
       setAdding(false);
       toast.success("Skill override saved");
     },
-    onError: () => toast.error("Failed to save override"),
+    onError: (e) => void toast.error(errorText(e)),
   });
   const remove = useMutation({
     mutationFn: (s: string) => userApi.deleteSkillOverride(s),
@@ -109,11 +112,19 @@ function SkillOverrides() {
               value={context}
               onChange={(e) => setContext(e.target.value)}
             />
+            <CharCount value={skill} max={LIMITS.overrideSkill} />
+            <CharCount value={context} max={LIMITS.overrideContext} />
             <div className="s2-actions">
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!skill.trim() || !context.trim() || add.isPending}
+                disabled={
+                  !skill.trim() ||
+                  !context.trim() ||
+                  skill.trim().length > LIMITS.overrideSkill ||
+                  context.trim().length > LIMITS.overrideContext ||
+                  add.isPending
+                }
                 onClick={() => add.mutate()}
               >
                 {add.isPending ? "Saving..." : "Save"}
@@ -153,6 +164,11 @@ export function JobSearchSection() {
         emptyText="No role yet"
         source={{ primary_role: prefs.primary_role, secondary_roles: prefs.secondary_roles }}
         onSave={saveRow}
+        validate={(draft) =>
+          draft.primary_role === prefs.primary_role
+            ? null
+            : newRoleProblem("Primary role", draft.primary_role)
+        }
       >
         {({ draft, update }) => (
           <div className="s2-stack">
@@ -162,7 +178,21 @@ export function JobSearchSection() {
                 className="input"
                 value={draft.primary_role}
                 onChange={(e) => update({ primary_role: e.target.value })}
+                onPaste={(e) => {
+                  const [first, ...rest] = splitList(e.clipboardData.getData("text"));
+                  if (!rest.length) return;
+                  e.preventDefault();
+                  // Anything not accepted as another role stays in the box, to be seen.
+                  const others = rest.filter((r) => !newRoleProblem("Role", r));
+                  const room = Math.max(0, LIMITS.otherRoles - draft.secondary_roles.length);
+                  const added = others.slice(0, room);
+                  update({
+                    primary_role: [first, ...rest.filter((r) => !added.includes(r))].join(", "),
+                    secondary_roles: [...new Set([...draft.secondary_roles, ...added])],
+                  });
+                }}
               />
+              <CharCount value={draft.primary_role} max={LIMITS.role} />
             </label>
             <div>
               <span className="s2-label">Also search for</span>
@@ -171,6 +201,10 @@ export function JobSearchSection() {
                 value={draft.secondary_roles}
                 onChange={(secondary_roles) => update({ secondary_roles })}
                 placeholder="e.g. AI Engineer"
+                split
+                max={LIMITS.otherRoles}
+                entryMax={LIMITS.role}
+                check={async (role) => newRoleProblem(`"${role}"`, role)}
               />
             </div>
           </div>
@@ -271,6 +305,8 @@ export function JobSearchSection() {
             value={draft.key_skills}
             onChange={(key_skills) => update({ key_skills })}
             placeholder="e.g. React"
+            max={LIMITS.skills}
+            entryMax={LIMITS.skill}
             tone={{ color: "var(--accent-light)", textColor: "var(--accent)" }}
           />
         )}
@@ -289,7 +325,9 @@ export function JobSearchSection() {
             label="Industries to avoid"
             value={draft.avoid_industries}
             onChange={(avoid_industries) => update({ avoid_industries })}
-            placeholder="e.g. Payments, Healthcare compliance"
+            placeholder="e.g. Payments"
+            max={LIMITS.industries}
+            entryMax={LIMITS.industry}
             tone={{ color: "var(--danger-bg)", textColor: "var(--danger)" }}
           />
         )}
@@ -327,7 +365,8 @@ export function JobSearchSection() {
                 value={draft.ats_boards}
                 onChange={(ats_boards) => update({ ats_boards })}
                 placeholder="https://boards.greenhouse.io/stripe"
-                max={40}
+                max={LIMITS.boards}
+                entryMax={LIMITS.board}
                 check={checkBoardEntry}
               />
             )}
@@ -345,6 +384,16 @@ export function JobSearchSection() {
             emptyText="Not changing"
             source={{ switching_from: prefs.switching_from, switching_to: prefs.switching_to }}
             onSave={saveRow}
+            validate={(draft) =>
+              longField(
+                draft,
+                { switching_from: prefs.switching_from, switching_to: prefs.switching_to },
+                {
+                  switching_from: ["From", LIMITS.switching],
+                  switching_to: ["To", LIMITS.switching],
+                },
+              )
+            }
           >
             {({ draft, update }) => (
               <div className="s2-stack">
@@ -352,21 +401,21 @@ export function JobSearchSection() {
                   <span>From</span>
                   <input
                     className="input"
-                    maxLength={100}
                     placeholder="e.g. Java backend"
                     value={draft.switching_from}
                     onChange={(e) => update({ switching_from: e.target.value })}
                   />
+                  <CharCount value={draft.switching_from} max={LIMITS.switching} />
                 </label>
                 <label>
                   <span>To</span>
                   <input
                     className="input"
-                    maxLength={100}
                     placeholder="e.g. AI engineering"
                     value={draft.switching_to}
                     onChange={(e) => update({ switching_to: e.target.value })}
                   />
+                  <CharCount value={draft.switching_to} max={LIMITS.switching} />
                 </label>
               </div>
             )}

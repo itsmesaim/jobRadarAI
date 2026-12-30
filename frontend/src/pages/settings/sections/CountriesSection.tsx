@@ -16,6 +16,8 @@ import {
   suggestCountry,
 } from "../../../utils/markets";
 import { isUnknownCountry, needsAnswer } from "../../../utils/profileCompleteness";
+import { CharCount } from "../../../components/CharCount";
+import { LIMITS, longField } from "../../../utils/limits";
 import { EditableRow } from "../EditableRow";
 import { usePrefs } from "../usePrefs";
 import { errorText } from "../useRowDraft";
@@ -178,11 +180,11 @@ function MarketEditor({
             </span>
             <input
               className="input"
-              maxLength={120}
               placeholder="e.g. EU Blue Card"
               value={draft.visa_type}
               onChange={(e) => update({ visa_type: e.target.value })}
             />
+            <CharCount value={draft.visa_type} max={LIMITS.visa} />
           </label>
         </div>
       )}
@@ -378,16 +380,26 @@ export function CountriesSection() {
           emptyText="Not set"
           source={{ nationality: prefs.nationality }}
           onSave={saveRow}
+          validate={(draft) =>
+            longField(
+              draft,
+              { nationality: prefs.nationality },
+              { nationality: ["Nationality", LIMITS.nationality] },
+            )
+          }
         >
           {({ draft, update }) => (
-            <input
-              className="input"
-              aria-label="Nationality"
-              placeholder="e.g. Indian"
-              value={draft.nationality}
-              onChange={(e) => update({ nationality: e.target.value })}
-              style={{ maxWidth: 320 }}
-            />
+            <div>
+              <input
+                className="input"
+                aria-label="Nationality"
+                placeholder="e.g. Indian"
+                value={draft.nationality}
+                onChange={(e) => update({ nationality: e.target.value })}
+                style={{ maxWidth: 320 }}
+              />
+              <CharCount value={draft.nationality} max={LIMITS.nationality} />
+            </div>
           )}
         </EditableRow>
 

@@ -1,3 +1,5 @@
+import { CharCount } from "../components/CharCount";
+import { LIMITS } from "../utils/limits";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { NotFound } from "../components/NotFound";
@@ -612,7 +614,9 @@ function JobChat() {
         usage?.apply_packs_remaining ??
           (usage?.apply_pack_limit ?? 0) - (usage?.apply_packs_used ?? 0),
       );
+  // Until the usage is in, nothing is known to be used up (G9).
   const showLimitWarn =
+    !!usage &&
     !isFull && (searchesLeft <= 1 || ratingsLeft <= 2 || gate.nearLimit || packsLeft <= 0);
 
   // What a pack costs on the user's chosen model, shown before the click (credits only, never a price).
@@ -899,6 +903,7 @@ function JobChat() {
   const send = (preset?: string) => {
     const text = (preset ?? input).trim();
     if (!text || chatMutation.isPending || packBusy || rateMutation.isPending) return;
+    if (!preset && text.length > LIMITS.chat) return; // the counter says why
     if (!preset) setInput("");
     setShowRefuseChips(false);
 
@@ -1133,7 +1138,7 @@ function JobChat() {
 
   const pasteJdModal = showPasteJd && (
     <ManualJDModal
-      canRate={!isFull ? ratingsLeft > 0 : true}
+      canRate={!usage || isFull || ratingsLeft > 0}
       ratingsRemaining={ratingsLeft}
       onLimitReached={setLimitKind}
       onClose={() => {
@@ -1406,7 +1411,11 @@ function JobChat() {
               {job.verdict}
             </>
           ) : (
+            job ? (
             "Not scored yet. Use Score again in Tools to score it."
+          ) : (
+            "Loading..."
+          )
           )}
         </p>
       )}
@@ -1961,7 +1970,7 @@ function JobChat() {
             <div className="job-chat-composer-box">
               <textarea
                 value={input}
-                onChange={(e) => setInput(e.target.value.slice(0, 4000))}
+                onChange={(e) => setInput(e.target.value)}
                 placeholder="Ask a follow-up, or paste application form questions…"
                 rows={2}
                 onKeyDown={(e) => {
@@ -1974,12 +1983,15 @@ function JobChat() {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!input.trim() || chatMutation.isPending}
+                disabled={
+                  !input.trim() || input.trim().length > LIMITS.chat || chatMutation.isPending
+                }
                 onClick={() => send()}
               >
                 <Send size={14} /> Send
               </button>
             </div>
+            <CharCount value={input} max={LIMITS.chat} />
             <p className="job-chat-hint">
               {packReady
                 ? "Your CV and cover letter are ready: Download my CV at the top, both files in Tools. Or ask a follow-up."

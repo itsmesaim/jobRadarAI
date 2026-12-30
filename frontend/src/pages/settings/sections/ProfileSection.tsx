@@ -11,6 +11,8 @@ import {
 import { PREFERENCES_KEY } from "../../../utils/queryKeys";
 import type { UserPreferences } from "../../../types";
 import { AUTOFILL_LABELS, CV_UPLOAD_MESSAGES } from "../constants";
+import { CharCount } from "../../../components/CharCount";
+import { LIMITS, longField } from "../../../utils/limits";
 import { EditableRow } from "../EditableRow";
 import { usePrefs } from "../usePrefs";
 import { useEffect } from "react";
@@ -37,7 +39,11 @@ export function uploadProblem(file: { name: string; size: number }): string | nu
 export function CvRow() {
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
-  const { data: cv } = useQuery({ queryKey: ["cv"], queryFn: cvApi.get, retry: false });
+  const { data: cv, isPending: cvLoading } = useQuery({
+    queryKey: ["cv"],
+    queryFn: cvApi.get,
+    retry: false,
+  });
   const [uploading, setUploading] = useState(false);
   const [step, setStep] = useState(0);
   const [limit, setLimit] = useState<LimitKind | null>(null);
@@ -108,6 +114,8 @@ export function CvRow() {
               {cv.filename}
               <span className="s2-note"> · {counts}</span>
             </>
+          ) : cvLoading ? (
+            <span className="s2-note">Loading...</span>
           ) : (
             <span className="s2-empty">No CV yet. PDF, Word, ODT, TXT or TeX, max 5MB.</span>
           )}
@@ -115,7 +123,7 @@ export function CvRow() {
         <button
           type="button"
           className="btn btn-secondary"
-          disabled={uploading}
+          disabled={uploading || cvLoading}
           onClick={() => fileRef.current?.click()}
         >
           <Upload size={13} /> {cv ? "Replace" : "Upload"}
@@ -184,11 +192,11 @@ function NotesEditor({ value, onChange }: { value: string; onChange: (v: string)
         className="input"
         aria-label="Your notes"
         rows={6}
-        maxLength={5000}
         placeholder="e.g. Looking to move from backend into AI engineering. Not interested in pure enterprise Java roles."
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
+      <CharCount value={value} max={LIMITS.notes} />
       {tidied === null ? (
         <button
           type="button"
@@ -206,7 +214,7 @@ function NotesEditor({ value, onChange }: { value: string; onChange: (v: string)
             type="button"
             className="btn btn-primary btn-sm"
             onClick={() => {
-              onChange(tidied.slice(0, 5000));
+              onChange(tidied); // too long shows as a problem, it is not cut
               setTidied(null);
             }}
           >
@@ -256,6 +264,21 @@ export function ProfileSection() {
           link_website: prefs.link_website,
         }}
         onSave={saveRow}
+        validate={(draft) =>
+          longField(
+            draft,
+            {
+              link_linkedin: prefs.link_linkedin,
+              link_github: prefs.link_github,
+              link_website: prefs.link_website,
+            },
+            {
+              link_linkedin: ["LinkedIn", LIMITS.link],
+              link_github: ["GitHub", LIMITS.link],
+              link_website: ["Portfolio", LIMITS.link],
+            },
+          )
+        }
       >
         {({ draft, update }) => (
           <div className="s2-stack">
@@ -271,11 +294,11 @@ export function ProfileSection() {
                 <input
                   className="input"
                   inputMode="url"
-                  maxLength={300}
                   placeholder={example}
                   value={draft[key] ?? ""}
                   onChange={(e) => update({ [key]: e.target.value })}
                 />
+                <CharCount value={draft[key] ?? ""} max={LIMITS.link} />
               </label>
             ))}
           </div>
@@ -292,6 +315,9 @@ export function ProfileSection() {
         emptyText="No notes yet"
         source={{ about_me: prefs.about_me }}
         onSave={saveRow}
+        validate={(draft) =>
+          longField(draft, { about_me: prefs.about_me }, { about_me: ["Notes", LIMITS.notes] })
+        }
       >
         {({ draft, update }) => (
           <NotesEditor value={draft.about_me} onChange={(about_me) => update({ about_me })} />
@@ -307,16 +333,21 @@ export function ProfileSection() {
         emptyText="Upload a CV and the summary appears here"
         source={{ about_me_from_cv: prefs.about_me_from_cv }}
         onSave={saveRow}
+        validate={(draft) =>
+          longField(draft, { about_me_from_cv: prefs.about_me_from_cv }, { about_me_from_cv: ["Summary", LIMITS.notes] })
+        }
       >
         {({ draft, update }) => (
-          <textarea
-            className="input"
-            aria-label="Summary from your CV"
-            rows={5}
-            maxLength={5000}
-            value={draft.about_me_from_cv}
-            onChange={(e) => update({ about_me_from_cv: e.target.value })}
-          />
+          <div>
+            <textarea
+              className="input"
+              aria-label="Summary from your CV"
+              rows={5}
+              value={draft.about_me_from_cv}
+              onChange={(e) => update({ about_me_from_cv: e.target.value })}
+            />
+            <CharCount value={draft.about_me_from_cv} max={LIMITS.notes} />
+          </div>
         )}
       </EditableRow>
     </div>

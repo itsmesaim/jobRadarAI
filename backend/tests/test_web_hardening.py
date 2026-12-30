@@ -256,9 +256,10 @@ async def test_zip_bomb_docx_is_refused_quickly(api):
 @pytest.mark.anyio
 async def test_long_inputs_are_bounded(api):
     c, db, a, b, ids = api
+    before = len(rt.PROMPTS)
     r = await c.post(f"/jobs/{ids['a']}/chat", json={"message": "why? " * 200_000})
-    assert r.status_code == 200
-    assert all(len(h) < 60_000 for _, h in rt.PROMPTS)
+    assert r.status_code == 422  # refused, never cut without a word (G5)
+    assert len(rt.PROMPTS) == before
     r = await c.post(
         "/jobs/manual",
         json={"title": "Dev", "company": "Acme", "jd_text": "a" * 40_001},

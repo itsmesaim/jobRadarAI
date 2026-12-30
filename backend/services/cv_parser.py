@@ -82,6 +82,11 @@ def _visible_text(page) -> str:
 
 def extract_text_from_pdf(pdf_bytes: bytes) -> str:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError(
+            "This PDF is password protected. Save a copy without a password and upload that."
+        )
     pages = []
     link_notes = []
     for page in doc.pages(0, min(len(doc), _MAX_PAGES)):
