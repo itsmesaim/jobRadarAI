@@ -34,7 +34,10 @@ KEEP = {
 
 _USER_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{24}(?![0-9a-f])")
 # Where a job holds one user's data: {field}.{user} and {prefix}{user}{suffix}.
-_MAPS = ("ratings", "job_threads", "apply_pack_cache", "apply_pack_generating")
+_MAPS = (
+    "ratings", "rating_feedback", "job_threads", "apply_pack_cache",
+    "apply_pack_generating",
+)  # fmt: skip
 _KEYS = (
     "status_{}", "status_at_{}", "hidden_{}", "rejection_reason_{}", "emailed_{}",
     "closed_{}_at", "reopened_{}_at",

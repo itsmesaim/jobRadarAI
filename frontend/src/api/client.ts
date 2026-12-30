@@ -19,6 +19,12 @@ export function getErrorDetail(err: unknown): string | undefined {
   return (err as ApiError | undefined)?.response?.data?.detail;
 }
 
+/** FastAPI answers a 422 with a list of field errors: every caller wants text. */
+export function detailText(detail: unknown): string | undefined {
+  if (!Array.isArray(detail)) return typeof detail === "string" ? detail : undefined;
+  return detail.map((e) => String(e?.msg ?? "").replace(/^Value error, /, "")).join(". ");
+}
+
 const TOO_SLOW = "This is taking too long. Try again.";
 export const READ_TIMEOUT = 30_000;
 /** Writes, uploads, AI calls and PDFs: longer than any of them should take. */
@@ -127,6 +133,8 @@ async function request<T = any>(
   }
 
   if (!res.ok) {
+    const body = data as { detail?: unknown } | undefined;
+    if (body?.detail) body.detail = detailText(body.detail);
     const err = new Error(res.statusText) as ApiError;
     err.response = { status: res.status, data: data as { detail?: string } };
     throw err;

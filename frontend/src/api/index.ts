@@ -1,4 +1,11 @@
-import api, { deadline, WORK_TIMEOUT, buildUrl, authHeaders, type ApiError } from "./client";
+import api, {
+  detailText,
+  deadline,
+  WORK_TIMEOUT,
+  buildUrl,
+  authHeaders,
+  type ApiError,
+} from "./client";
 import type {
   SearchRequestRow,
   SearchUsage,
@@ -94,7 +101,7 @@ async function downloadFile(
     let detail = res.statusText;
     try {
       const data = await res.json();
-      detail = data?.detail || detail;
+      detail = detailText(data?.detail) || detail;
     } catch {
       /* body wasn't JSON, keep statusText */
     }
@@ -359,7 +366,7 @@ export const jobsApi = {
       let detail = res.statusText;
       try {
         const data = await res.json();
-        detail = data?.detail || detail;
+        detail = detailText(data?.detail) || detail;
       } catch {
         /* body wasn't JSON, keep statusText */
       }
@@ -564,7 +571,7 @@ export const userApi = {
     limit.stop();
     if (!res.ok) {
       const body = await res.json().catch(() => null);
-      throw new Error(body?.detail || "Could not draw the preview. Try again.");
+      throw new Error(detailText(body?.detail) || "Could not draw the preview. Try again.");
     }
     return {
       url: URL.createObjectURL(await res.blob()),

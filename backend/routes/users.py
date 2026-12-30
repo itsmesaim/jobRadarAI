@@ -1326,8 +1326,6 @@ async def reset_my_data(
         await release_task(user_id, "reset")
 
 
-
-
 @router.delete("/account", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_account(payload: DeleteAccountRequest, user=Depends(get_current_user)):
     """Permanently delete the user account and all associated data."""

@@ -70,7 +70,7 @@ async def test_successful_cv_parse_counts(client, monkeypatch):
     c, db, user = client
 
     async def ok(*a, **k):
-        return "raw", {"name": "Jordan", "skills": []}
+        return "raw", {"name": "Jordan", "skills": ["Python"]}
 
     monkeypatch.setattr(cv_routes, "process_cv", ok)
     r = await c.post(
@@ -168,7 +168,7 @@ async def test_two_uploads_at_once_read_the_cv_once_and_charge_once(
     async def slow(*a, **k):
         calls.append(1)
         await asyncio.sleep(0.4)
-        return "raw", {"name": "Jordan", "skills": []}
+        return "raw", {"name": "Jordan", "skills": ["Python"]}
 
     monkeypatch.setattr(cv_routes, "process_cv", slow)
     files = {"file": ("cv.txt", b"Jordan Quill CV", "text/plain")}
@@ -197,7 +197,7 @@ async def test_the_upload_lock_is_released_after_a_failed_read(
     assert (await c.post("/cv/upload", files=files)).status_code in (422, 503)
 
     async def ok(*a, **k):
-        return "raw", {"name": "Jordan", "skills": []}
+        return "raw", {"name": "Jordan", "skills": ["Python"]}
 
     monkeypatch.setattr(cv_routes, "process_cv", ok)
     assert (
@@ -206,3 +206,40 @@ async def test_the_upload_lock_is_released_after_a_failed_read(
     assert (
         await c.post("/cv/upload", files=files)
     ).status_code == 201  # and released after success too
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "empty",
+    [{}, {"name": "Notes", "skills": [{"category": "Other", "items": []}]}],
+)
+async def test_a_file_with_no_cv_content_keeps_the_old_cv(client, monkeypatch, empty):
+    """G1, #70: no roles, no skills and no projects is not a CV."""
+    c, db, user = client
+    old = {"raw_text": "old", "structured": {"skills": ["Go"]}}
+    await db.users.update_one({"_id": user["_id"]}, {"$set": {"cv": old}})
+
+    async def parsed(*a, **k):
+        return "shopping list", empty
+
+    monkeypatch.setattr(cv_routes, "process_cv", parsed)
+    r = await c.post(
+        "/cv/upload", files={"file": ("cv.txt", b"eggs, milk", "text/plain")}
+    )
+    assert r.status_code == 422 and "no roles" in r.json()["detail"]
+    assert (await db.users.find_one({"_id": user["_id"]}))["cv"] == old
+    assert await _usage(db, user, "cv_uploads") == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("part", ["experience", "projects", "skills"])
+async def test_one_kind_of_content_is_enough(client, monkeypatch, part):
+    c, _, _ = client
+    value = ["Python"] if part == "skills" else [{"title": "Dev", "name": "App"}]
+
+    async def parsed(*a, **k):
+        return "raw", {part: value}
+
+    monkeypatch.setattr(cv_routes, "process_cv", parsed)
+    r = await c.post("/cv/upload", files={"file": ("cv.txt", b"x", "text/plain")})
+    assert r.status_code == 201, r.text

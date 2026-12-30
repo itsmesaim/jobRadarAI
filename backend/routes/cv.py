@@ -16,7 +16,7 @@ from database import get_database
 from deps import get_current_user
 from services.countries import canonical_country
 from services.markets import MAX_MARKETS, Market, markets_of, split_location
-from services.cv_parser import process_cv, search_skills_from_cv
+from services.cv_parser import flatten_skills, process_cv, search_skills_from_cv
 from services.erasure import erase_cv
 from services.limits import (
     credit_hold,
@@ -31,6 +31,10 @@ router = APIRouter(prefix="/cv", tags=["cv"])
 MAX_CV_SIZE = 5 * 1024 * 1024  # 5MB
 ALLOWED_EXTENSIONS = {"pdf", "docx", "odt", "txt", "tex"}
 CV_UPLOAD_STALE_SECONDS = 180  # a crashed read frees the lock after this
+NOT_A_CV = (
+    "We found no roles, no skills and no projects in this file, so your current CV "
+    "was not changed. This did not use an upload. Upload your CV as a PDF or Word file."
+)
 
 
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
@@ -87,6 +91,13 @@ async def upload_cv(
                 raw_text, structured = await process_cv(
                     file_bytes, extension, user=user
                 )
+                # Any readable text parses. Never let it replace a real CV (G1, #70).
+                if not (
+                    structured.get("experience")
+                    or structured.get("projects")
+                    or flatten_skills(structured.get("skills"))
+                ):
+                    raise ValueError(NOT_A_CV)
             except ValueError as e:
                 await refund_cv_upload(str(user["_id"]))
                 await ai_events.log_event(

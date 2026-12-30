@@ -175,7 +175,7 @@ async def _longest_freeze(work):
 @pytest.fixture
 def fake_model(monkeypatch):
     async def parse(raw_text, user=None):
-        return {"name": "Riley", "skills": [], "raw_length": len(raw_text)}
+        return {"name": "Riley", "skills": ["Python"], "raw_length": len(raw_text)}
 
     monkeypatch.setattr(cv_parser, "parse_cv_with_llm", parse)
 

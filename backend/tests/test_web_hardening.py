@@ -196,6 +196,19 @@ BROKEN = {
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "name", ["corrupt.pdf", "corrupt.docx", "corrupt.odt", "empty.pdf", "text.docx"]
+)
+async def test_a_broken_file_is_called_invalid_not_try_again(api, name):
+    """G10, #138."""
+    c, *_ = api
+    data = {"empty.pdf": b"", "text.docx": b"just words"}.get(name, BROKEN.get(name))
+    r = await upload(c, name, data)
+    assert r.status_code == 422, r.text
+    assert "Invalid file" in r.json()["detail"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("name", BROKEN)
 async def test_broken_upload_gets_a_plain_answer_not_a_500(api, name):
     c, *_ = api

@@ -11,7 +11,12 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const h = vi.hoisted(() => ({ getPreferences: vi.fn(), updatePreferences: vi.fn() }));
 const extra = vi.hoisted(() => ({ job: {} as object }));
-const chat = vi.hoisted(() => ({ post: vi.fn(), pack: vi.fn(), rate: vi.fn() }));
+const chat = vi.hoisted(() => ({
+  post: vi.fn(),
+  pack: vi.fn(),
+  rate: vi.fn(),
+  listing: vi.fn(async (): Promise<{ status?: string }> => ({})),
+}));
 const unfaked = vi.hoisted(() => [] as string[]);
 vi.mock("../api/index", () => {
   const api = (answers: Record<string, unknown>) =>
@@ -36,7 +41,7 @@ vi.mock("../api/index", () => {
     jobsApi: api({
       get: async () => ({ ...job, ...extra.job }),
       getChat: async () => ({ messages: [] }),
-      listingStatus: async () => ({}),
+      listingStatus: chat.listing,
       postChat: chat.post,
       streamApplyPack: chat.pack,
       rateOne: chat.rate,
@@ -298,5 +303,30 @@ describe("text typed but not sent", () => {
       () => expect(JSON.stringify(sessionStorage)).not.toContain("what about the salary"),
       { timeout: 3000 },
     );
+  });
+});
+
+describe("making a CV while the job link is checked", () => {
+  it("says so at once and takes one click only", async () => {
+    localStorage.setItem("jr-advanced", "0");
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    extra.job = { score: 8 };
+    chat.listing.mockClear();
+    let answer!: (v: { status?: string }) => void;
+    chat.listing.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    chat.pack.mockReturnValue(new Promise(() => {}));
+    mount();
+    await screen.findAllByText("8/10");
+    const button = (
+      await screen.findAllByRole("button", { name: /Make my CV and cover letter/ })
+    )[0] as HTMLButtonElement;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(button.textContent).toContain("Checking the job is still open");
+    expect(button.disabled).toBe(true);
+    expect(chat.listing).toHaveBeenCalledTimes(1);
+    answer({});
+    await waitFor(() => expect(button.textContent).toContain("Writing your CV"));
+    extra.job = {};
   });
 });

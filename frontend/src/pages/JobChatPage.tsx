@@ -483,6 +483,8 @@ function JobChat() {
   const [activeStepId, setActiveStepId] = useState("rate");
   const [limitKind, setLimitKind] = useState<LimitKind | null>(null);
   const [packBusy, setPackBusy] = useState(false);
+  const [checkingListing, setCheckingListing] = useState(false);
+  const checkingText = checkingListing ? "Checking the job is still open" : null;
   const [showRefuseChips, setShowRefuseChips] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -972,8 +974,17 @@ function JobChat() {
       confirmLow = true;
     }
     const forceRegen = regenerate || !packReady;
-    if (forceRegen && !(await confirmListingOpen(jobId))) return;
+    // Busy before the check: it can take many seconds.
     setPackBusy(true);
+    if (forceRegen) {
+      setCheckingListing(true);
+      const go = await confirmListingOpen(jobId);
+      setCheckingListing(false);
+      if (!go) {
+        setPackBusy(false);
+        return;
+      }
+    }
     const order = ["rate", "draft", "ats", "revise", "humanize"];
     setStages((s) =>
       s.map((x) => ({
@@ -1458,7 +1469,7 @@ function JobChat() {
               <Sparkles size={14} />
             )}
             {packBusy
-              ? "Writing your CV..."
+              ? (checkingText ?? "Writing your CV...")
               : downloading
                 ? "Preparing PDF..."
                 : packReady
@@ -1739,7 +1750,7 @@ function JobChat() {
                   ) : (
                     <Sparkles size={14} />
                   )}
-                  Rebuild CV + cover
+                  {checkingText ?? "Rebuild CV + cover"}
                 </button>
               </>
             ) : (
@@ -1750,7 +1761,7 @@ function JobChat() {
                 onClick={() => void runPack(false, false)}
               >
                 {packBusy ? <Loader size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                Build CV + cover
+                {checkingText ?? "Build CV + cover"}
                 {packEst != null && (
                   <span style={{ opacity: 0.8, fontWeight: 400 }}>· about {packEst} credits</span>
                 )}
@@ -1864,7 +1875,7 @@ function JobChat() {
                             disabled={packBusy}
                             onClick={() => void runPack(false, false)}
                           >
-                            Make my CV and cover letter
+                            {checkingText ?? "Make my CV and cover letter"}
                           </button>
                         )}
                         {m.actions.includes("download_cv") && (

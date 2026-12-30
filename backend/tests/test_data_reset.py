@@ -58,6 +58,7 @@ def _job(owner: str, *people: str, **extra) -> dict:
         "ratings": {p: {"score": 8, "comment": f"feedback {p}"} for p in people},
         "job_threads": {p: [{"content": f"chat {p}"}] for p in people},
         "apply_pack_cache": {p: {"pack": f"pack {p}"} for p in people},
+        "rating_feedback": {p: {"comment": f"disagreed {p}"} for p in people},
         **extra,
     }
     for p in people:
@@ -379,3 +380,29 @@ async def test_no_new_daily_allowance_from_a_reset_in_kolkata(world, monkeypatch
     assert (await _reset(client)).status_code == 200
     assert await limits.get_remaining_ratings(await _user(db, mine)) == 0
     assert (await _user(db, mine))["usage"]["ratings"] == 9
+
+
+def _feedback_only(owner: str, other: str) -> dict:
+    """One record, two users: the other person has nothing on it but feedback."""
+    doc = _job(owner, owner)
+    doc["rating_feedback"][other] = {"comment": f"disagreed {other}"}
+    return doc
+
+
+async def test_reset_takes_only_my_rating_feedback(world):
+    client, db, mine, theirs = world
+    job = _feedback_only(mine, theirs)
+    await db.jobs.insert_one(job)
+    assert (await _reset(client)).status_code == 200
+    left = await db.jobs.find_one({"_id": job["_id"]})
+    assert left, "a record another user left feedback on was deleted"
+    assert left["rating_feedback"] == {theirs: {"comment": f"disagreed {theirs}"}}
+    assert mine not in str(left)
+
+
+async def test_export_holds_only_my_rating_feedback(world):
+    client, db, mine, theirs = world
+    await db.jobs.insert_one(_feedback_only(mine, theirs))
+    r = await client.get("/users/data-export")
+    assert f"disagreed {mine}" in r.text
+    assert f"disagreed {theirs}" not in r.text and theirs not in r.text

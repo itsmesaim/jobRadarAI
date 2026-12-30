@@ -68,4 +68,29 @@ describe("the API client", () => {
     const got = await call(401, { detail: "Invalid email or password." }, "/auth/login");
     expect([got.location.href, got.detail]).toEqual(["", "Invalid email or password."]);
   });
+
+  it("turns a list of field errors into text", async () => {
+    const got = await call(422, {
+      detail: [
+        { loc: ["body", "ats_boards", 0], msg: "String should have at most 300 characters" },
+        { loc: ["body", "x"], msg: "Value error, Pick a real country" },
+      ],
+    });
+    expect(got.detail).toBe("String should have at most 300 characters. Pick a real country");
+  });
+
+  it.each(["downloadCv", "getCvPreview", "streamApplyPack"])(
+    "does the same for %s, which reads the answer itself",
+    async (name) => {
+      const body = JSON.stringify({ detail: [{ msg: "Too long" }] });
+      vi.stubGlobal("fetch", async () => new Response(body, { status: 422 }));
+      const { jobsApi, userApi } = await import("./index");
+      const run = {
+        downloadCv: () => jobsApi.downloadApplyPackCv("j1"),
+        getCvPreview: () => userApi.getCvPreview("classic"),
+        streamApplyPack: () => jobsApi.streamApplyPack("j1", () => {}),
+      }[name]!;
+      await expect(run()).rejects.toThrow("Too long");
+    },
+  );
 });

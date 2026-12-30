@@ -52,7 +52,7 @@ class EchoModel:
     async def ainvoke(self, messages):
         self.seen = messages[-1].content
         return SimpleNamespace(
-            content=json.dumps({"name": "Riley Tester", "experience": []})
+            content=json.dumps({"name": "Riley Tester", "skills": ["Python"]})
         )
 
 

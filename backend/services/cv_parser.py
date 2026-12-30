@@ -312,7 +312,15 @@ def extract_text(file_bytes: bytes, extension: str) -> str:
     extractor = _EXTRACTORS.get(extension.lower().lstrip("."))
     if not extractor:
         raise ValueError(f"Unsupported CV file format: .{extension}")
-    return extractor(file_bytes)
+    try:
+        return extractor(file_bytes)
+    except (ValueError, MemoryError):
+        raise
+    except Exception as e:  # each format's library has its own "broken file" error
+        raise ValueError(
+            "Invalid file: it is empty, damaged, or not really a "
+            f".{extension.lower().lstrip('.')} file. Save your CV again and upload that."
+        ) from e
 
 
 # ── Step 2: raw text → structured JSON via LLM ──────────
