@@ -257,7 +257,11 @@ export function Overview({ basePath, go }: { basePath: string; go: (v: View) => 
           </header>
           {todo.length === 0 && <p className="ad-empty">All clear. Nothing needs you right now.</p>}
           {todo.map((t, i) => (
-            <button key={i} className={`ad-todo ad-todo-${t.tone}`} onClick={() => go(t.view)}>
+            <button
+              key={i}
+              className={`ad-todo${t.tone === "bad" ? " is-bad" : ""}`}
+              onClick={() => go(t.view)}
+            >
               <span className="ad-todo-dot" aria-hidden="true" />
               <span>{t.text}</span>
               <span className="ad-todo-go">{PLACE[t.view]}</span>

@@ -35,37 +35,40 @@ export function ChatRouting({ basePath, models }: { basePath: string; models: Mo
   return (
     <section className="ad-panel">
       <header className="ad-panel-h">
-        <h2>Hard questions in job chat</h2>
+        <h2>Hard chat questions</h2>
         <label className="ad-switch">
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-          Use a stronger model
+          Stronger model
         </label>
       </header>
       <p className="ad-muted ad-lead">
         Long questions, comparisons and negotiation go to the model you pick here. The chat never
         moves a user to another provider.
       </p>
-      <div className="ad-filters">
-        {providers.map((p) => {
-          const names = models.filter((m) => m.provider === p).map((m) => m.model);
-          if (strong[p] && !names.includes(strong[p])) names.push(strong[p]);
-          return (
-            <label key={p} className="ops-field">
-              <span>{providerName(p)}</span>
-              <select
-                className="input"
-                disabled={!enabled}
-                value={strong[p] || ""}
-                onChange={(e) => setStrong({ ...strong, [p]: e.target.value })}
-              >
-                <option value="">Same model</option>
-                {names.map((n) => (
-                  <option key={n}>{n}</option>
-                ))}
-              </select>
-            </label>
-          );
-        })}
+      {enabled && (
+        <div className="mdl-route">
+          {providers.map((p) => {
+            const names = models.filter((m) => m.provider === p).map((m) => m.model);
+            if (strong[p] && !names.includes(strong[p])) names.push(strong[p]);
+            return (
+              <label key={p} className="ops-field">
+                <span>{providerName(p)}</span>
+                <select
+                  className="input"
+                  value={strong[p] || ""}
+                  onChange={(e) => setStrong({ ...strong, [p]: e.target.value })}
+                >
+                  <option value="">Same model</option>
+                  {names.map((n) => (
+                    <option key={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+            );
+          })}
+        </div>
+      )}
+      <div className="ops-actions" style={{ marginTop: 14 }}>
         <button className="btn btn-primary" onClick={save}>
           Save
         </button>

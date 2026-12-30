@@ -1,3 +1,8 @@
+/* The site's "overflow-x: hidden" makes body a scroll box, and the side menu then scrolls away. */
+html,
+body {
+  overflow-x: clip;
+}
 /* Admin console: full-width, sidebar layout. Uses the app's theme tokens. */
 .ad-app {
   --text-xs: 12.5px;
@@ -141,7 +146,6 @@
 .ad-main {
   min-width: 0;
   width: 100%;
-  max-width: 1320px;
   padding: 26px clamp(16px, 2.6vw, 36px) 56px;
 }
 .ad-stack {
@@ -323,7 +327,6 @@
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
   gap: 16px;
-  align-items: start;
 }
 @media (max-width: 1080px) {
   .ad-split {
@@ -1516,4 +1519,41 @@ tr.is-picked {
 }
 .ad-muted a {
   color: var(--accent);
+}
+
+.ad-table .mdl-do {
+  padding-right: 0;
+}
+.mdl-route {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px 12px;
+}
+.mdl-route .ops-field {
+  margin: 0;
+}
+
+/* Wide screens: the small settings sit next to the tables instead of under them. */
+@media (min-width: 1500px) {
+  .mdl-page {
+    grid-template-columns: minmax(0, 1fr) 400px;
+    align-items: start;
+  }
+}
+
+.ad-todo.is-bad .ad-todo-dot {
+  background: var(--danger);
+}
+.ad-switch {
+  white-space: nowrap;
+}
+.dark .ad-app {
+  color-scheme: dark; /* the browser's own date icons and lists */
+}
+.ad-table .is-num + th:not(.is-num),
+.ad-table .is-num + td:not(.is-num) {
+  padding-left: 28px;
+}
+.ops-cols > .ops-card {
+  margin-top: 0;
 }

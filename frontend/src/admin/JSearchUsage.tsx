@@ -135,7 +135,7 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
         <header className="ad-panel-h">
           <h2>Requests needed a month</h2>
         </header>
-        <p className="ad-muted">
+        <p className="ad-muted ad-lead">
           One fresh search a day for the main role (answers are kept 24 hours), against the{" "}
           {u.free_cap} free requests. The month resets on the calendar month (not confirmed with
           OpenWeb Ninja).
@@ -203,9 +203,11 @@ export function JSearchUsagePage({ basePath }: { basePath: string }) {
             {error}
           </p>
         )}
-        <button className="btn btn-primary" onClick={save}>
-          Save settings
-        </button>
+        <div className="ops-actions" style={{ marginTop: 14 }}>
+          <button className="btn btn-primary" onClick={save}>
+            Save settings
+          </button>
+        </div>
       </section>
       <section className="ad-panel">
         <header className="ad-panel-h">

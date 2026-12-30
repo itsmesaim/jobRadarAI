@@ -282,225 +282,234 @@ export function AdminModels({ basePath }: { basePath: string }) {
   };
 
   return (
-    <div className="ad-stack">
-      <section className="ad-panel">
-        <header className="ad-panel-h">
-          <h2>Which model does each job</h2>
-          <span>The backup answers when the default fails</span>
-        </header>
-        <div className="ad-scroll">
-          <table className="ad-table mdl-jobs">
-            <thead>
-              <tr>
-                <th>Job</th>
-                <th>Default</th>
-                <th>Backup</th>
-                <th>Users can also pick</th>
-              </tr>
-            </thead>
-            <tbody>
-              {USES.map((u) => {
-                const usable = rows.filter((r) => !["none", "off"].includes(stateOf(r.uses[u.id])));
-                const main = usable.find((r) => stateOf(r.uses[u.id]) === "default");
-                const backup = usable.find((r) => stateOf(r.uses[u.id]) === "backup");
-                const options = (hide?: ModelRow) =>
-                  usable
-                    .filter((r) => r !== hide)
-                    .map((r) => (
-                      <option key={r.key} value={r.key}>
-                        {r.label}
-                      </option>
-                    ));
-                const rest = usable.filter((r) => r !== main && r !== backup);
-                return (
-                  <tr key={u.id}>
-                    <td>
-                      <strong>{u.label}</strong>
-                    </td>
-                    <td>
-                      <select
-                        className="input"
-                        aria-label={`Default model for ${u.label}`}
-                        disabled={!!busy || usable.length === 0}
-                        value={main?.key || ""}
-                        onChange={(e) =>
-                          setUse(
-                            rows.find((r) => r.key === e.target.value)!,
-                            u.id,
-                            "default",
-                          )
-                        }
-                      >
-                        {!main && <option value="">Not set</option>}
-                        {options(backup)}
-                      </select>
-                    </td>
-                    <td>
-                      <select
-                        className="input"
-                        aria-label={`Backup model for ${u.label}`}
-                        disabled={!!busy || usable.length === 0}
-                        value={backup?.key || ""}
-                        onChange={(e) =>
-                          setBackup(
-                            backup,
-                            rows.find((r) => r.key === e.target.value),
-                            u.id,
-                          )
-                        }
-                      >
-                        <option value="">None</option>
-                        {options(main)}
-                      </select>
-                    </td>
-                    <td className="ad-muted">
-                      {rest.map((r) => r.label).join(", ") || "Nothing else"}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {testOut && (
-        <div className="ops-card" role="status">
-          <h3>
-            Test of {testOut.label} {testOut.r.ok ? "worked" : "failed"}
-            {testOut.r.received?.ms != null ? ` (${testOut.r.received.ms} ms)` : ""}
-          </h3>
-          <pre className="ops-pre">
-            {testOut.r.ok
-              ? testOut.r.received?.text || "(empty answer)"
-              : testOut.r.received?.error || testOut.r.error}
-          </pre>
-          <button type="button" className="btn btn-ghost" onClick={() => setTestOut(null)}>
-            Close
-          </button>
-        </div>
-      )}
-
-      <section className="ad-panel">
-        <header className="ad-panel-h">
-          <h2>Your models</h2>
-          <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
-            Add a model
-          </button>
-        </header>
-        {rows.length === 0 ? (
-          <p className="ad-empty">No models yet. Add the first one.</p>
-        ) : (
+    <div className="ad-stack mdl-page">
+      <div className="ad-stack">
+        <section className="ad-panel">
+          <header className="ad-panel-h">
+            <h2>Which model does each job</h2>
+            <span>The backup answers when the default fails</span>
+          </header>
           <div className="ad-scroll">
-            <table className="ad-table">
+            <table className="ad-table mdl-jobs">
               <thead>
                 <tr>
-                  <th>Model</th>
-                  <th>Provider</th>
-                  <th>Used for</th>
-                  <th className="is-num">In / out, USD per 1M</th>
-                  <th aria-label="Actions" />
+                  <th>Job</th>
+                  <th>Default</th>
+                  <th>Backup</th>
+                  <th>Users can also pick</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
-                  <tr key={row.key}>
-                    <td>
-                      <strong>{row.label}</strong>
-                      {row.label !== row.model && <div className="ad-muted">{row.model}</div>}
-                    </td>
-                    <td>{providerName(row.provider)}</td>
-                    <td>
-                      {USES.filter((u) => row.uses[u.id])
-                        .map((u) => u.label + (stateOf(row.uses[u.id]) === "off" ? " (off)" : ""))
-                        .join(", ")}
-                    </td>
-                    <td className="is-num">
-                      {row.price?.priced ? (
-                        `$${Number((row.price.input_per_m ?? 0).toFixed(4))} / $${Number((row.price.output_per_m ?? 0).toFixed(4))}`
-                      ) : (
-                        <button type="button" className="ad-link is-bad" onClick={() => edit(row)}>
-                          Set a price
-                        </button>
-                      )}
-                    </td>
-                    <td className="mdl-do">
-                      <button
-                        type="button"
-                        className="ad-btn ad-btn-sm"
-                        onClick={() => edit(row)}
-                        aria-label={`Edit ${row.label}`}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="ad-btn ad-btn-sm"
-                        onClick={() => test(row)}
-                        disabled={!!busy}
-                        aria-label={`Test ${row.label}`}
-                      >
-                        Test
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {USES.map((u) => {
+                  const usable = rows.filter(
+                    (r) => !["none", "off"].includes(stateOf(r.uses[u.id])),
+                  );
+                  const main = usable.find((r) => stateOf(r.uses[u.id]) === "default");
+                  const backup = usable.find((r) => stateOf(r.uses[u.id]) === "backup");
+                  const options = (hide?: ModelRow) =>
+                    usable
+                      .filter((r) => r !== hide)
+                      .map((r) => (
+                        <option key={r.key} value={r.key}>
+                          {r.label}
+                        </option>
+                      ));
+                  const rest = usable.filter((r) => r !== main && r !== backup);
+                  return (
+                    <tr key={u.id}>
+                      <td>
+                        <strong>{u.label}</strong>
+                      </td>
+                      <td>
+                        <select
+                          className="input"
+                          aria-label={`Default model for ${u.label}`}
+                          disabled={!!busy || usable.length === 0}
+                          value={main?.key || ""}
+                          onChange={(e) =>
+                            setUse(
+                              rows.find((r) => r.key === e.target.value)!,
+                              u.id,
+                              "default",
+                            )
+                          }
+                        >
+                          {!main && <option value="">Not set</option>}
+                          {options(backup)}
+                        </select>
+                      </td>
+                      <td>
+                        <select
+                          className="input"
+                          aria-label={`Backup model for ${u.label}`}
+                          disabled={!!busy || usable.length === 0}
+                          value={backup?.key || ""}
+                          onChange={(e) =>
+                            setBackup(
+                              backup,
+                              rows.find((r) => r.key === e.target.value),
+                              u.id,
+                            )
+                          }
+                        >
+                          <option value="">None</option>
+                          {options(main)}
+                        </select>
+                      </td>
+                      <td className="ad-muted">
+                        {rest.map((r) => r.label).join(", ") || "Nothing else"}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
-        )}
-      </section>
+        </section>
 
-      <ChatRouting basePath={basePath} models={rows} />
-
-      <section className="ad-panel">
-        <div className="mdl-providers">
-          <h2>Providers</h2>
-          <p className="ad-muted">Click one to switch it on or off. Keys stay in .env.</p>
-          <div className="mdl-prov-row">
-            {providers.map((p) => (
-              <button
-                key={p.provider}
-                type="button"
-                disabled={!p.has_key}
-                onClick={() => toggleProvider(p)}
-                className={`mdl-prov${!p.has_key ? " is-nokey" : p.enabled ? " is-on" : " is-off"}`}
-                title={
-                  !p.has_key
-                    ? "No key in .env"
-                    : p.enabled
-                      ? "Click to switch off"
-                      : "Click to switch on"
-                }
-              >
-                <span className="ops-dot" aria-hidden="true" />
-                {providerName(p.provider)}
-                <small>{!p.has_key ? "no key" : p.enabled ? "on" : "off"}</small>
-              </button>
-            ))}
+        {testOut && (
+          <div className="ops-card" role="status">
+            <h3>
+              Test of {testOut.label} {testOut.r.ok ? "worked" : "failed"}
+              {testOut.r.received?.ms != null ? ` (${testOut.r.received.ms} ms)` : ""}
+            </h3>
+            <pre className="ops-pre">
+              {testOut.r.ok
+                ? testOut.r.received?.text || "(empty answer)"
+                : testOut.r.received?.error || testOut.r.error}
+            </pre>
+            <button type="button" className="btn btn-ghost" onClick={() => setTestOut(null)}>
+              Close
+            </button>
           </div>
-        </div>
-        <details className="mdl-notes">
-          <summary>Advanced</summary>
-          <ProviderFields
-            summary="Data note shown to users"
-            providers={providers}
-            initial={(p) => p.note ?? ""}
-            save={(p, v) => adminApi.setAiProviderNote(basePath, p.provider, v)}
-            input={{ maxLength: 160, placeholder: "No note" }}
-            onSaved={reload}
-          />
-          <ProviderFields
-            summary="Milliseconds between calls"
-            providers={providers}
-            initial={(p) => String(p.min_interval_ms ?? 0)}
-            save={(p, v) => adminApi.setAiProviderThrottle(basePath, p.provider, Number(v || 0))}
-            input={{ type: "number", min: 0, max: 10000, step: 100, placeholder: "0 = off" }}
-            help="0 = off. 1100 fits a 1 request per second plan."
-            onSaved={reload}
-          />
-        </details>
-      </section>
+        )}
+
+        <section className="ad-panel">
+          <header className="ad-panel-h">
+            <h2>Your models</h2>
+            <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
+              Add a model
+            </button>
+          </header>
+          {rows.length === 0 ? (
+            <p className="ad-empty">No models yet. Add the first one.</p>
+          ) : (
+            <div className="ad-scroll">
+              <table className="ad-table">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Provider</th>
+                    <th>Used for</th>
+                    <th className="is-num">In / out, USD per 1M</th>
+                    <th aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.key}>
+                      <td>
+                        <strong>{row.label}</strong>
+                        {row.label !== row.model && <div className="ad-muted">{row.model}</div>}
+                      </td>
+                      <td>{providerName(row.provider)}</td>
+                      <td>
+                        {USES.filter((u) => row.uses[u.id])
+                          .map((u) => u.label + (stateOf(row.uses[u.id]) === "off" ? " (off)" : ""))
+                          .join(", ")}
+                      </td>
+                      <td className="is-num">
+                        {row.price?.priced ? (
+                          `$${Number((row.price.input_per_m ?? 0).toFixed(4))} / $${Number((row.price.output_per_m ?? 0).toFixed(4))}`
+                        ) : (
+                          <button
+                            type="button"
+                            className="ad-link is-bad"
+                            onClick={() => edit(row)}
+                          >
+                            Set a price
+                          </button>
+                        )}
+                      </td>
+                      <td className="mdl-do">
+                        <button
+                          type="button"
+                          className="ad-btn ad-btn-sm"
+                          onClick={() => edit(row)}
+                          aria-label={`Edit ${row.label}`}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="ad-btn ad-btn-sm"
+                          onClick={() => test(row)}
+                          disabled={!!busy}
+                          aria-label={`Test ${row.label}`}
+                        >
+                          Test
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+      <div className="ad-stack">
+        <ChatRouting basePath={basePath} models={rows} />
+
+        <section className="ad-panel">
+          <div className="mdl-providers">
+            <h2>Providers</h2>
+            <p className="ad-muted">Click one to switch it on or off. Keys stay in .env.</p>
+            <div className="mdl-prov-row">
+              {providers.map((p) => (
+                <button
+                  key={p.provider}
+                  type="button"
+                  disabled={!p.has_key}
+                  onClick={() => toggleProvider(p)}
+                  className={`mdl-prov${!p.has_key ? " is-nokey" : p.enabled ? " is-on" : " is-off"}`}
+                  title={
+                    !p.has_key
+                      ? "No key in .env"
+                      : p.enabled
+                        ? "Click to switch off"
+                        : "Click to switch on"
+                  }
+                >
+                  <span className="ops-dot" aria-hidden="true" />
+                  {providerName(p.provider)}
+                  <small>{!p.has_key ? "no key" : p.enabled ? "on" : "off"}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+          <details className="mdl-notes">
+            <summary>Advanced</summary>
+            <ProviderFields
+              summary="Data note shown to users"
+              providers={providers}
+              initial={(p) => p.note ?? ""}
+              save={(p, v) => adminApi.setAiProviderNote(basePath, p.provider, v)}
+              input={{ maxLength: 160, placeholder: "No note" }}
+              onSaved={reload}
+            />
+            <ProviderFields
+              summary="Milliseconds between calls"
+              providers={providers}
+              initial={(p) => String(p.min_interval_ms ?? 0)}
+              save={(p, v) => adminApi.setAiProviderThrottle(basePath, p.provider, Number(v || 0))}
+              input={{ type: "number", min: 0, max: 10000, step: 100, placeholder: "0 = off" }}
+              help="0 = off. 1100 fits a 1 request per second plan."
+              onSaved={reload}
+            />
+          </details>
+        </section>
+      </div>
 
       {(editing || adding) && (
         <Drawer
