@@ -95,6 +95,8 @@ from services.limits import (
     rating_limit_message,
     refund_apply_pack,
     refund_rating,
+    task_running,
+    RESET_STALE_SECONDS,
 )
 from services.text_cleanup import clean_candidate_text
 from services.url_fetch import fetch_job_page_text
@@ -1097,6 +1099,11 @@ async def mark_still_open(job_id: str, user=Depends(get_current_user)):
 async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
     db = get_database()
     user_id = str(user["_id"])
+    if task_running(user, "reset", RESET_STALE_SECONDS):
+        raise HTTPException(
+            status_code=409,
+            detail="Your data is being reset. Add the job in a moment.",
+        )
 
     # No link: the job is known by its title, company and place.
     named = (payload.title, payload.company, payload.location)

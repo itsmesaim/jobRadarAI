@@ -221,3 +221,34 @@ async def test_the_reader_process_has_a_time_and_memory_limit(job, args):
     with pytest.raises(ValueError):
         await run_limited(job, *args, seconds=3)
     assert time.monotonic() - start < 6
+
+
+@pytest.mark.anyio
+async def test_the_upload_reads_the_file_in_the_reader_process(
+    client, fake_model, monkeypatch
+):
+    """A break made here does not reach the reader process, so the upload still works."""
+
+    def in_the_app(data):
+        raise AssertionError("the file was read inside the app")
+
+    monkeypatch.setitem(cv_parser._EXTRACTORS, "txt", in_the_app)
+    c, _, _ = client
+    r = await c.post("/cv/upload", files={"file": ("cv.txt", b"Riley\nPython")})
+    assert r.status_code == 201, r.text
+
+
+@pytest.mark.anyio
+async def test_the_memory_limit_stops_a_job_that_is_not_slow():
+    # 2 GB is over the limit and takes well under the time allowed.
+    with pytest.raises(ValueError):
+        await run_limited(eval, "len(bytearray(2 * 1024**3))", seconds=30)
+
+
+def test_an_odt_that_unpacks_to_far_too_much_is_refused():
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("content.xml", b" " * (cv_parser._MAX_XML_BYTES + 1))
+    with pytest.raises(ValueError) as refused:
+        cv_parser.extract_text_from_odt(out.getvalue())
+    assert str(refused.value) == cv_parser._TOO_BIG

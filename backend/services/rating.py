@@ -54,6 +54,7 @@ from services.limits import (
     check_and_increment_rating,
     credit_hold,
     get_remaining_ratings,
+    not_resetting,
     refund_rating,
     release_task,
 )
@@ -1817,12 +1818,13 @@ async def rateable_jobs(
     return kept[:limit]
 
 
-async def _mark_bulk_rating(user_id: str) -> None:
-    """While this is fresh, "Reset my data" is refused."""
-    await get_database().users.update_one(
-        {"_id": ObjectId(user_id)},
+async def _mark_bulk_rating(user_id: str) -> bool:
+    """While this is fresh, "Reset my data" is refused. False: a reset is running."""
+    marked = await get_database().users.update_one(
+        {"_id": ObjectId(user_id), **not_resetting()},
         {"$set": {"tasks.rate_all": datetime.now(timezone.utc)}},
     )
+    return bool(marked.matched_count)
 
 
 async def rate_all_jobs_for_user(
@@ -1833,7 +1835,8 @@ async def rate_all_jobs_for_user(
 ) -> dict:
     # ponytail: two runs at once share one mark; the slower one sets it again per job.
     user_id = str(user["_id"])
-    await _mark_bulk_rating(user_id)
+    if not await _mark_bulk_rating(user_id):
+        return {"rated": 0, "error": "Your data is being reset."}
     result: dict = {"error": "crashed"}
     try:
         result = await _rate_all(user, queue_filter, top_n, include_old)
@@ -1958,9 +1961,11 @@ async def _rate_all(
     error_count = 0
 
     async def rate_and_store(job):
-        await _mark_bulk_rating(user_id)
         nonlocal prefilter_count, llm_count, skipped_count, error_count
         async with sem, AsyncExitStack() as stack:
+            # Marked when the job's turn comes, not when it queues: a long run stays fresh.
+            if not await _mark_bulk_rating(user_id):
+                return 0
             job_id = str(job["_id"])
             job_title = str(job.get("title", "Unknown"))[:50]
 

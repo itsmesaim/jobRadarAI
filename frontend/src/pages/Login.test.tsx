@@ -11,6 +11,7 @@ vi.mock("react-hot-toast", () => ({
 }));
 
 import { useAuthStore } from "../hooks/useStores";
+import { loadDraft, saveDraft } from "../utils/drafts";
 import { LoginPage } from "./Login";
 
 beforeEach(() => {
@@ -55,5 +56,17 @@ describe("signing in", () => {
     expect(h.login).toHaveBeenCalledWith("riley@example.com", "password123");
     expect(localStorage.getItem("token")).toBe("tok-1");
     expect(useAuthStore.getState().user?.name).toBe("Riley");
+  });
+
+  it.each([
+    ["another account", "u2", null],
+    ["the same account", "u1", "half a question"],
+  ])("drops unsent text typed by %s only if it is not this one", async (_, typist, left) => {
+    useAuthStore.setState({ user: { id: typist } });
+    saveDraft("chat:j1", "half a question");
+    h.login.mockResolvedValue({ access_token: "tok-1" });
+    signIn();
+    await screen.findByText("the board");
+    expect(loadDraft("chat:j1")).toBe(left);
   });
 });

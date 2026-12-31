@@ -12,3 +12,5 @@ from services import pdf_compile
 def test_ci_has_the_latex_engine_and_its_sandbox():
     assert pdf_compile.TECTONIC_BIN.exists(), "CI did not install Tectonic"
     assert shutil.which("bwrap"), "CI did not install bubblewrap"
+    for tool in ("pdftotext", "pdffonts"):  # without them the PDF text tests skip
+        assert shutil.which(tool), "CI did not install poppler-utils"

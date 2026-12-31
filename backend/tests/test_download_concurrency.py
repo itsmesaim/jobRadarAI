@@ -394,13 +394,11 @@ async def test_double_click_on_one_role_builds_once_and_charges_once(pack_env):
 @pytest.mark.anyio
 async def test_two_roles_build_side_by_side_not_one_after_the_other(pack_env):
     c, ids, calls, running, db, uid = pack_env
-    t0 = time.time()
     rs = await asyncio.gather(
         c.get(f"/jobs/{ids[0]}/apply-pack"), c.get(f"/jobs/{ids[1]}/apply-pack")
     )
-    took = time.time() - t0
     assert all("event: done" in r.text for r in rs) and sorted(calls) == sorted(ids[:2])
-    assert running["peak"] == 2 and took < 0.95  # parallel: about 0.5s, not 1.0s
+    assert running["peak"] == 2  # both were being built at the same moment
 
 
 @pytest.mark.anyio

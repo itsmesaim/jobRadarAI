@@ -167,3 +167,49 @@ async def test_a_first_score_that_fails_still_shows_the_failure(board):
     job = await db.jobs.find_one({})
     r = await c.post(f"/jobs/{job['_id']}/rate")
     assert r.status_code == 200 and r.json()["verdict"].startswith("Rating failed")
+
+
+@pytest.mark.anyio
+async def test_bulk_rescore_that_crashes_keeps_every_score(board, monkeypatch):
+    c, _, seen, *_ = board
+
+    async def crash(job, user):
+        raise RuntimeError("scoring crashed")
+
+    monkeypatch.setattr(rating, "rate_job_for_user", crash)
+    assert (await c.post("/jobs/rate-all?scope=saved")).status_code == 200
+    assert await seen() == [KEPT] * N
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["one job", "bulk"])
+async def test_an_answer_that_is_thrown_away_is_not_charged(board, monkeypatch, path):
+    """The model did answer and was paid for, but the old score stays: give it back."""
+    c, _, seen, db, uid = board
+    from services.ai_usage import record_ai_usage
+
+    async def not_enough(job, user):
+        await record_ai_usage(
+            uid,
+            operation="rating",
+            provider="openai",
+            model="x",
+            prompt_tokens=500,
+            completion_tokens=0,
+        )
+        return {"score": 0, "insufficient_info": True, "verdict": "Not enough info."}
+
+    monkeypatch.setattr(settings, "credits_only", False)
+    monkeypatch.setattr(jobs_routes, "rate_job_for_user", not_enough)
+    monkeypatch.setattr(rating, "rate_job_for_user", not_enough)
+    if path == "one job":
+        job = await db.jobs.find_one({})
+        assert (await c.post(f"/jobs/{job['_id']}/rate")).status_code == 502
+    else:
+        assert (await c.post("/jobs/rate-all?scope=saved")).status_code == 200
+
+    assert await seen() == [KEPT] * N
+    usage = (await db.users.find_one({"_id": ObjectId(uid)}))["usage"]
+    assert usage["ai_daily"]["total_tokens"] == 0
+    # the jobs rated today still count from their old records, not from these attempts
+    assert usage.get("ratings", 0) == 0

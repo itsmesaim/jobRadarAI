@@ -345,13 +345,26 @@ async def _hold_size(user: dict, operation: str) -> tuple[int, int]:
     return one, 1
 
 
+# "Reset my data" holds this task mark. A mark older than this is from a crash.
+RESET_STALE_SECONDS = 600
+_RESETTING = "Your data is being reset. Try again in a moment."
+
+
+def not_resetting() -> dict:
+    """Added to the filter of a write that starts work, so it cannot land during a reset."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=RESET_STALE_SECONDS)
+    return {"tasks.reset": {"$not": {"$gte": cutoff}}}
+
+
 async def reserve_credits(user: dict, operation: str) -> tuple[bool, str, str]:
     """Atomically hold credits. Returns (ok, message, hold_id). Release with release_credits."""
-    if _has_unlimited_access(user) or not user.get("_id"):
+    if not user.get("_id"):
         return True, "", ""
     oid = ObjectId(str(user["_id"]))
     stored = await _get_fresh_user(str(oid))
-    if not stored:
+    if task_running(stored, "reset", RESET_STALE_SECONDS):
+        return False, _RESETTING, ""
+    if not stored or _has_unlimited_access(user):
         return True, "", ""
     stored = await promos.claim_live(stored)
     if operation == "pack":
@@ -367,6 +380,8 @@ async def reserve_credits(user: dict, operation: str) -> tuple[bool, str, str]:
         fresh = await _get_fresh_user(str(oid))
         if not fresh:
             return True, "", ""
+        if task_running(fresh, "reset", RESET_STALE_SECONDS):
+            return False, _RESETTING, ""
         fresh = await _reset_if_new_day(fresh)
         usage = fresh.get("usage", {})
         daily_limit, monthly_limit = _get_token_limits(fresh, free_units)
@@ -400,7 +415,11 @@ async def reserve_credits(user: dict, operation: str) -> tuple[bool, str, str]:
             return False, ai_token_limit_message(kind, limit), ""
         hold = {"id": hold_id, "tokens": size, "until": now + HOLD_SECONDS}
         res = await users.update_one(
-            {"_id": oid, "credit_hold_rev": fresh.get("credit_hold_rev")},
+            {
+                "_id": oid,
+                "credit_hold_rev": fresh.get("credit_hold_rev"),
+                **not_resetting(),
+            },
             {"$set": {"credit_holds": live + [hold]}, "$inc": {"credit_hold_rev": 1}},
         )
         if res.modified_count:
@@ -868,7 +887,8 @@ CRAWL_STALE_SECONDS = (
 
 async def claim_task(user_id: str, name: str, stale_seconds: int) -> bool:
     """Atomically mark one background job as running for this user. False means
-    one is already running (survives refreshes, other tabs and other workers)."""
+    one is already running, or the user's data is being reset (survives refreshes,
+    other tabs and other workers)."""
     now = datetime.now(timezone.utc)
     field = f"tasks.{name}"
     got = await get_database().users.find_one_and_update(
@@ -879,6 +899,7 @@ async def claim_task(user_id: str, name: str, stale_seconds: int) -> bool:
                 {field: None},
                 {field: {"$lt": now - timedelta(seconds=stale_seconds)}},
             ],
+            **({} if name == "reset" else not_resetting()),
         },
         {"$set": {field: now}},
     )

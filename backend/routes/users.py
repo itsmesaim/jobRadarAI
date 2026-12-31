@@ -112,13 +112,13 @@ class UserPreferences(BaseModel):
     # Capped: both go into every rating prompt.
     about_me: str = ""  # user's notes, CV parse never writes it
     about_me_from_cv: str = ""  # CV summary, set on upload
-    showcase_projects: list[
-        str
-    ] = []  # flagship work to lead tailored CVs, any user's list
+    showcase_projects: list[str] = (
+        []
+    )  # flagship work to lead tailored CVs, any user's list
     email_reminders_enabled: bool = True  # daily high-score apply nudges via SMTP
-    reminder_hours: list[
-        int
-    ] = []  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
+    reminder_hours: list[int] = (
+        []
+    )  # local hours (0-23) to send reminders; [] = app default (see job_reminders.py)
     timezone: str = ""  # IANA tz; empty = UTC until they pick one in Settings
     # "" = app default. Otherwise must match an active entry in the
     # admin-managed AI model catalog (services/ai_models.py), validated in
@@ -583,7 +583,11 @@ async def get_available_ai_models(
         m["data_note"] = notes.get(m["provider"], "")
 
     op = {"apply_pack": "pack", "rating": "rating"}.get(purpose)
-    for m in models:  # what one use costs on this model, from its real price (no price is shown, only credits)
+    for (
+        m
+    ) in (
+        models
+    ):  # what one use costs on this model, from its real price (no price is shown, only credits)
         est = (
             await ai_credits.estimate_credits(op, m["provider"], m["model"])
             if op
@@ -591,7 +595,9 @@ async def get_available_ai_models(
         )
         m["est_credits"] = est["credits"] if est else None
     chosen = None
-    if op:  # what this user's next call would really use, so the page can say "about N credits" first
+    if (
+        op
+    ):  # what this user's next call would really use, so the page can say "about N credits" first
         from services.ai_models import chosen_model
 
         p, mdl = await chosen_model(user, purpose)
@@ -1415,11 +1421,13 @@ async def reset_my_data(
         status_code=409,
         detail="A search, rating or pack is running. Wait for it to finish, then reset.",
     )
-    if await something_running(db, user) or not await claim_task(
-        user_id, "reset", STALE_SECONDS
-    ):
+    # Marked first, then look: from here on nothing new can start.
+    if not await claim_task(user_id, "reset", STALE_SECONDS):
         raise busy
     try:
+        user = await db.users.find_one({"_id": user["_id"]})
+        if await something_running(db, user):
+            raise busy
         return {"jobs_deleted": await reset_user_data(db, user)}
     finally:
         await release_task(user_id, "reset")

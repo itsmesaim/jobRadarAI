@@ -11,11 +11,11 @@ from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 
 from services.ai_models import ASSIGNED_FIELD, PURPOSE_USER_FIELDS
-from services.limits import save_rating_count, task_running
+from services.limits import RESET_STALE_SECONDS, save_rating_count, task_running
 
 WAIT = timedelta(hours=24)
 # A crashed task is forgotten after this. The longest real one is a search (10 minutes).
-STALE_SECONDS = 600
+STALE_SECONDS = RESET_STALE_SECONDS
 PACK_STALE = timedelta(minutes=12)
 
 # An allow-list: a field added later is the user's data until someone says otherwise.
@@ -89,7 +89,8 @@ def may_reset_at(user: dict) -> datetime | None:
 
 async def something_running(db, user: dict) -> bool:
     """A search, rating, pack or CV read that would write after the reset."""
-    if any(task_running(user, n, STALE_SECONDS) for n in user.get("tasks") or {}):
+    tasks = user.get("tasks") or {}
+    if any(task_running(user, n, STALE_SECONDS) for n in tasks if n != "reset"):
         return True
     if any(h["until"] > time.time() for h in user.get("credit_holds") or []):
         return True  # any model call in flight
