@@ -76,9 +76,16 @@ async def set_marketing(body: MarketingBody, user=Depends(get_current_user)):
     return {"opt_in": body.opt_in}
 
 
-def unsubscribe_token(user_id: str) -> str:
+# purpose in the link: what it switches off, and what the page says
+_UNSUBSCRIBE = {
+    "unsubscribe": ("marketing_opt_in", "offers or feature news"),
+    "unsubscribe_reminders": ("email_reminders_enabled", "job reminder emails"),
+}
+
+
+def unsubscribe_token(user_id: str, purpose: str = "unsubscribe") -> str:
     return jwt.encode(
-        {"sub": user_id, "purpose": "unsubscribe"},
+        {"sub": user_id, "purpose": purpose},
         settings.jwt_secret,
         algorithm=settings.jwt_algorithm,
     )
@@ -90,18 +97,19 @@ async def unsubscribe(token: str):
         data = jwt.decode(
             token, settings.jwt_secret, algorithms=[settings.jwt_algorithm]
         )
-        if data.get("purpose") != "unsubscribe" or not ObjectId.is_valid(
+        if data.get("purpose") not in _UNSUBSCRIBE or not ObjectId.is_valid(
             data.get("sub", "")
         ):
             raise ValueError
     except Exception:
         raise HTTPException(status_code=400, detail="This link is not valid.")
+    field, what = _UNSUBSCRIBE[data["purpose"]]
     await get_database().users.update_one(
-        {"_id": ObjectId(data["sub"])}, {"$set": {"marketing_opt_in": False}}
+        {"_id": ObjectId(data["sub"])}, {"$set": {field: False}}
     )
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>Unsubscribed</title>"
         "<body style='font-family:sans-serif;max-width:480px;margin:15vh auto;padding:0 16px'>"
-        f"<h1>You are unsubscribed</h1><p>You will no longer get offers or feature news from {settings.app_name}. "
+        f"<h1>You are unsubscribed</h1><p>You will no longer get {what} from {settings.app_name}. "
         "Important account and service notices still reach you.</p></body>"
     )

@@ -10,7 +10,9 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 
+import database
 from config import settings
+from scripts.create_admin import create_admin
 from core import rate_limit
 from routes import admin as admin_routes
 from routes import auth, users as users_routes
@@ -49,6 +51,11 @@ PW = "TestPass123!"
 
 
 async def _register(c, email):
+    if email == settings.admin_email:  # sign-up refuses it: made by the server script
+        await create_admin(database.get_database(), email, "Boss Tester", PW)
+        r = await c.post("/auth/login", json={"email": email, "password": PW})
+        assert r.status_code == 200
+        return r.json()["access_token"]
     r = await c.post(
         "/auth/register",
         json={"name": email.split("@")[0] + " Tester", "email": email, "password": PW},

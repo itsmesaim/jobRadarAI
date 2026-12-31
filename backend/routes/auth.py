@@ -8,7 +8,14 @@ immediately start making authenticated calls.
 import pyotp
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Request,
+    status,
+)
 
 from core.rate_limit import enforce_rate_limit
 from core.security import (
@@ -45,6 +52,8 @@ from services.user_time import is_timezone
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+_NO_USER_HASH = hash_password("no account has this password")
+
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
 async def register(payload: UserRegister, request: Request):
@@ -52,7 +61,9 @@ async def register(payload: UserRegister, request: Request):
     db = get_database()
 
     existing = await db.users.find_one({"email": payload.email.lower()})
-    if existing:
+    # The admin account is made on the server (scripts/create_admin.py): whoever signs up
+    # with that address proves nothing. Same answer as a taken address.
+    if existing or is_admin_user({"email": payload.email}):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -84,7 +95,11 @@ async def login(payload: UserLogin, request: Request):
     db = get_database()
 
     user = await db.users.find_one({"email": payload.email.lower()})
-    if not user or not verify_password(payload.password, user["password_hash"]):
+    # An unknown email is checked against a dummy hash, so it takes as long as a known one.
+    right = verify_password(
+        payload.password, user["password_hash"] if user else _NO_USER_HASH
+    )
+    if not user or not right:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -313,8 +328,31 @@ async def mfa_disable(
     return {"access_token": token}
 
 
+def _send_reset_link(user_id: str, email: str, reset_url: str) -> None:
+    """Runs after the answer, in a worker thread: a slow mail server holds nobody up, and a
+    known email answers as fast as an unknown one."""
+    if smtp_configured():
+        try:
+            send_password_reset_email(to_email=email, reset_url=reset_url)
+            print(f"[auth] Password reset email sent to user {user_id}")
+        except Exception as exc:
+            print(
+                f"[auth] Failed to send reset email to user {user_id}: {type(exc).__name__}"
+            )
+            if settings.debug:
+                print(f"[auth] Password reset link for user {user_id}: {reset_url}")
+    elif settings.debug:
+        reason = smtp_missing_reason() or "unknown"
+        print(
+            f"[auth] SMTP not configured ({reason}) - "
+            f"password reset link for user {user_id}: {reset_url}"
+        )
+
+
 @router.post("/forgot-password", response_model=MessageResponse)
-async def forgot_password(payload: ForgotPasswordRequest, request: Request):
+async def forgot_password(
+    payload: ForgotPasswordRequest, request: Request, background: BackgroundTasks
+):
     enforce_rate_limit(request, "forgot_password")
     """
     Request a password reset link. Always returns the same message (no email enumeration).
@@ -329,24 +367,7 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request):
             str(user["_id"]), int(user.get("token_version", 1) or 1)
         )
         reset_url = f"{settings.frontend_url.rstrip('/')}/reset-password?token={token}"
-        if smtp_configured():
-            try:
-                send_password_reset_email(to_email=email, reset_url=reset_url)
-                print(f"[auth] Password reset email sent to user {user['_id']}")
-            except Exception as exc:
-                print(
-                    f"[auth] Failed to send reset email to user {user['_id']}: {type(exc).__name__}"
-                )
-                if settings.debug:
-                    print(
-                        f"[auth] Password reset link for user {user['_id']}: {reset_url}"
-                    )
-        elif settings.debug:
-            reason = smtp_missing_reason() or "unknown"
-            print(
-                f"[auth] SMTP not configured ({reason}) - "
-                f"password reset link for user {user['_id']}: {reset_url}"
-            )
+        background.add_task(_send_reset_link, str(user["_id"]), email, reset_url)
 
     return MessageResponse(
         message=(

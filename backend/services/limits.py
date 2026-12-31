@@ -366,8 +366,9 @@ async def _hold_size(user: dict, operation: str) -> tuple[int, int]:
             from services import ai_credits
             from services.ai_models import chosen_model
 
+            purpose = "job_chat" if operation == "chat" else "rating"
             est = await ai_credits.estimate_credits(
-                operation, *(await chosen_model(user, "rating"))
+                operation, *(await chosen_model(user, purpose))
             )
             if est:
                 return est["credits"] * one, 1

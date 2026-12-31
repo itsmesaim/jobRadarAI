@@ -139,8 +139,12 @@ export function PrivacyPage() {
       <LegalSection title="Data retention">
         <p>
           We keep your data for as long as your account exists. Deleting your account removes your
-          user record and every job listing tied to it from our database immediately. That cannot be
-          undone.
+          user record, every job listing tied to it and your search history from our database
+          immediately. That cannot be undone.
+        </p>
+        <p>
+          We keep the records of payments and AI use for bookkeeping, under an account id only:
+          amounts, credits, token counts and dates, without your name or email address.
         </p>
         <p>
           Server operational logs (account ids and error types, not email addresses) rotate out

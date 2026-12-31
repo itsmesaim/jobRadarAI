@@ -448,10 +448,8 @@ export function Dashboard() {
         const ratingsLeft = isFullAccess
           ? 999
           : Math.max(0, (status.rating_limit ?? 0) - (status.ratings_used ?? 0));
-        const tokensBlocked =
-          !status.token_quota_unlimited &&
-          (status.daily_token_limit ?? 0) > 0 &&
-          (status.daily_tokens_remaining ?? 1) <= 0;
+        // Same rule as the Score button: bought and offer credits count too.
+        const tokensBlocked = creditGate(status, isFullAccess).blocked;
 
         if (!isFullAccess && (ratingsLeft <= 0 || tokensBlocked)) {
           toast.error(

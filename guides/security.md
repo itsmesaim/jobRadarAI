@@ -4,6 +4,17 @@ Intentional protections already in place: bcrypt password hashing, JWT with `tok
 
 **Known risks / product limits**: CV text and job descriptions go to whichever LLM the user picked (default Mistral EU). OpenAI is still used for embeddings. Contact details are redacted before the CV is sent; the rest of the CV is not. JWT in `localStorage`. Rate limits and in-flight apply-pack tasks are in-memory (one uvicorn process; a restart drops an in-flight generate). A failed rating (for example a provider 429 that outlasts the retries) shows as 0/10 until it is retried. Apply-pack PDFs need Tectonic on the server. First pack can take several minutes on slow models (draft + ATS + revision). No formal DPA with any LLM provider. Not legal advice.
 
+## The admin account
+
+Public sign-up refuses `ADMIN_EMAIL`, and the account cannot delete itself. On a new server, make it with shell access:
+
+```bash
+cd backend
+uv run python scripts/create_admin.py
+```
+
+An existing admin account needs nothing. After changing `ADMIN_EMAIL` to an address with no account, run the script again.
+
 ## Two-step sign-in
 
 Users can turn on a 6-digit code from an authenticator app (TOTP). Admin accounts must have it. Set `MFA_ENCRYPTION_KEY` in the server `.env` before deploy (how to make one is in `backend/.env.example`). It encrypts each secret in the database. Without it nobody can set MFA up and the admin account cannot use the admin panel.

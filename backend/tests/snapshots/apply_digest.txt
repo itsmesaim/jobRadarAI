@@ -33,6 +33,6 @@ Hi Riley, these are still marked New. Best first:
 +259 more scoring 7+/10: https://jobradar.example.com/
 
 --
-Change send times: https://jobradar.example.com/settings
-Unsubscribe: https://jobradar.example.com/settings
+Change send times: https://jobradar.example.com/settings?section=notifications
+Unsubscribe: https://jobradar.example.com/settings?section=notifications
 You get this because e-mail reminders are on in your Candour settings.

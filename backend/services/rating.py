@@ -1239,6 +1239,7 @@ Education: {json.dumps(structured.get("education", []))}
             method="function_calling",
             **structured_output_kwargs(provider_label),
         )
+        unusable = 0
         for attempt in range(1, max_attempts + 1):
             try:
                 raw_result = await structured_llm.ainvoke(messages)
@@ -1270,6 +1271,7 @@ Education: {json.dumps(structured.get("education", []))}
                         model=model_label,
                         prompt_chars=prompt_chars,
                         completion_chars=completion_chars,
+                        charge=parsed is not None,
                     )
             else:
                 parsed = raw_result
@@ -1281,6 +1283,7 @@ Education: {json.dumps(structured.get("education", []))}
                         model=model_label,
                         llm_calls=1,
                         prompt_tokens=max(prompt_chars // 4, 1),
+                        charge=parsed is not None,
                     )
 
             if parsed is not None:
@@ -1294,6 +1297,9 @@ Education: {json.dumps(structured.get("education", []))}
                 f"model={model_label}), model returned no valid tool call. "
                 f"tool_calls={raw_tool_calls!r} content={raw_content!r}"
             )
+            unusable += 1
+            if unusable > 2:  # two retries; we pay for all of them
+                break
         return None
 
     try:

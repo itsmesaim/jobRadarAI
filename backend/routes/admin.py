@@ -9,6 +9,7 @@ The prefix comes from .env - do not hardcode real value in code.
 Example final URL (whatever you set in .env): /k9x7p2mQvL4r/users
 """
 
+import asyncio
 import re
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -655,7 +656,8 @@ async def override_user_model(
 
     if target.get("email") and smtp_configured():
         try:
-            send_model_granted_email(
+            await asyncio.to_thread(
+                send_model_granted_email,
                 to_email=target["email"],
                 user_name=target.get("name") or "there",
                 provider=payload.provider,
@@ -712,7 +714,7 @@ async def delete_user(user_id: str, user=Depends(get_current_user)):
             status_code=400, detail="The admin account cannot be deleted here."
         )
     gone = await erase_user_data(db, user_id)
-    await _audit(user, "delete_user", f"{target.get('email')}: {gone}")
+    await _audit(user, "delete_user", f"{user_id}: {gone}")
     print(f"[admin] Deleted user={user_id}: {gone}")
     return {"deleted_user": target.get("email"), "deleted_jobs": gone["jobs"]}
 

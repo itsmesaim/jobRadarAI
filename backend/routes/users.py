@@ -14,6 +14,7 @@ DELETE /users/skill-overrides/{skill}, remove a specific override
 
 Also adds about_me to UserPreferences.
 """
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -27,7 +28,7 @@ from config import settings
 from core.rate_limit import enforce_rate_limit
 from core.security import verify_password
 from database import get_database
-from deps import get_current_user
+from deps import get_current_user, is_admin_user
 from models.user import DataResetRequest, DeleteAccountRequest
 from services.ats_boards_crawler import check_board
 from services.cv_parser import flatten_skills
@@ -934,7 +935,8 @@ async def request_model(
 
     if settings.admin_email and smtp_configured():
         try:
-            send_model_request_admin_email(
+            await asyncio.to_thread(
+                send_model_request_admin_email,
                 to_email=settings.admin_email,
                 user_email=user.get("email", ""),
                 requested_model=requested_model,
@@ -1434,6 +1436,11 @@ async def reset_my_data(
 @router.delete("/account", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_account(payload: DeleteAccountRequest, user=Depends(get_current_user)):
     """Permanently delete the user account and all associated data."""
+    if is_admin_user(user):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The admin account cannot be deleted here.",
+        )
     if not verify_password(payload.password, user["password_hash"]):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

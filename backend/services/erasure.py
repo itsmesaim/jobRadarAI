@@ -1,12 +1,14 @@
 """Removing a user's data. One place, so "delete my account" and the admin's delete remove
 the same things.
 
-Kept on purpose: `ai_usage_log` rows (user id and token counts only, no email or text). They
-are the books for what the AI cost and what was charged, and the admin earnings report reads
-them.
+Kept on purpose, under the account id only (decision D5): `ai_usage_log` rows (token counts
+and credits) and `customer_payments` rows (amount, credits, date). They are the books for what
+the AI cost, what was charged and what was paid, and the admin earnings report reads them.
 """
 
 from __future__ import annotations
+
+import re
 
 
 async def erase_cv(db, user_id: str) -> int:
@@ -25,13 +27,32 @@ async def erase_cv(db, user_id: str) -> int:
     return res.modified_count
 
 
+async def forget_identity(db, user_id: str, email: str) -> None:
+    """Take the name, email and searches out of the records that outlive an account."""
+    await db.search_requests.delete_many({"user_id": user_id})
+    await db.customer_payments.update_many(
+        {"user_id": user_id}, {"$set": {"email": "", "name": "", "note": ""}}
+    )
+    if not email:
+        return
+    # The whole address only: "an@x.com" is not inside "jan@x.com".
+    whole = re.compile(rf"(?<![\w.+-]){re.escape(email)}(?![\w-]|\.\w)", re.IGNORECASE)
+    async for row in db.admin_log.find({"detail": {"$regex": re.escape(email)}}):
+        await db.admin_log.update_one(
+            {"_id": row["_id"]},
+            {"$set": {"detail": whole.sub(user_id, row["detail"])}},
+        )
+
+
 async def erase_user_data(db, user_id: str) -> dict:
-    """Everything stored about the user except the cost ledger, then the account itself."""
+    """Everything stored about the user except the books, then the account itself."""
     from bson import ObjectId
 
     jobs = await db.jobs.delete_many({"crawled_by": user_id})
     messages = await db.support_messages.delete_many({"user_id": user_id})
     events = await db.ai_events.delete_many({"user_id": user_id})
+    account = await db.users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
+    await forget_identity(db, user_id, (account or {}).get("email", ""))
     user = await db.users.delete_one({"_id": ObjectId(user_id)})
     return {
         "user": user.deleted_count,

@@ -289,7 +289,7 @@ describe("jobs hidden by filters", () => {
 });
 
 describe("after a search", () => {
-  const search = async (autoScore: boolean) => {
+  const search = async (autoScore: boolean, credits: object = {}) => {
     h.prefs.mockResolvedValue({
       ...DEFAULT_PREFS,
       primary_role: "Developer",
@@ -301,7 +301,7 @@ describe("after a search", () => {
     h.list.mockResolvedValue(page([job({})]));
     h.search.mockResolvedValue({ found: 9, stored: 4, new_old: 2, new_hidden: 1 });
     h.rateAll.mockReset().mockResolvedValue({ will_rate_up_to: 0 });
-    h.status.mockResolvedValue({ rating_limit: 10, ratings_used: 0 });
+    h.status.mockResolvedValue({ rating_limit: 10, ratings_used: 0, ...credits });
     mount();
     await screen.findByText("Data Engineer");
     fireEvent.click(screen.getByRole("button", { name: "Look for new jobs" }));
@@ -316,6 +316,18 @@ describe("after a search", () => {
         " (1 above your level, see Hidden by filters)",
     );
     expect(h.rateAll).toHaveBeenCalled();
+  });
+
+  it("scores with bought credits after the daily allowance is used up", async () => {
+    const spent = {
+      daily_token_limit: 1000,
+      daily_tokens_used: 1000,
+      daily_tokens_remaining: 0,
+      topup_credits_remaining: 500,
+    };
+    await search(true, spent);
+    expect(h.rateAll).toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("scores nothing when auto-scoring is off", async () => {

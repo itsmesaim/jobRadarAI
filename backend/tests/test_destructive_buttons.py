@@ -290,9 +290,8 @@ async def test_admin_delete_user_erases_the_user_and_leaves_an_audit_line(world,
     assert await db.support_messages.count_documents({"user_id": me}) == 0
     assert await _titles(db, other) == {"theirs"}
     log = await db.admin_log.find_one({"action": "delete_user"})
-    assert (
-        log and log["admin"] == "boss@example.com" and "me@example.com" in log["detail"]
-    )
+    assert log and log["admin"] == "boss@example.com" and me in log["detail"]
+    assert "me@example.com" not in log["detail"]  # D5: the id only
 
 
 @pytest.mark.anyio

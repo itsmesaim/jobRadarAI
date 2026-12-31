@@ -53,6 +53,7 @@ class Digest:
     applied_this_week: int
     slot: str  # "Morning" / "Afternoon" / "Evening"
     app_url: str  # frontend root, e.g. https://candourai.saimjs.com
+    unsubscribe_url: str = ""  # one click, no sign-in
 
     @property
     def more(self) -> int:
@@ -120,7 +121,12 @@ def slot_for_hour(hour: int) -> str:
 
 def _urls(d: Digest) -> dict[str, str]:
     root = d.app_url.rstrip("/")
-    return {"pipeline": f"{root}/", "settings": f"{root}/settings"}
+    settings_url = f"{root}/settings?section=notifications"
+    return {
+        "pipeline": f"{root}/",
+        "settings": settings_url,
+        "unsubscribe": d.unsubscribe_url or settings_url,
+    }
 
 
 def apply_pack_url(d: Digest, job: DigestJob) -> str:
@@ -287,7 +293,7 @@ def render_html(d: Digest) -> str:
   <tr><td class="px" style="padding:16px 24px 22px;border-top:1px solid {LINE};font-family:{FONT};font-size:12px;line-height:18px;color:{MUTED};">
     <a href="{_e(urls["settings"])}" style="color:{MUTED};text-decoration:underline;">Change send times</a>
     &nbsp;&nbsp;&nbsp;
-    <a href="{_e(urls["settings"])}" style="color:{MUTED};text-decoration:underline;">Unsubscribe</a><br>
+    <a href="{_e(urls["unsubscribe"])}" style="color:{MUTED};text-decoration:underline;">Unsubscribe</a><br>
     You get this because e-mail reminders are on in your {settings.app_name} settings.
   </td></tr>
 </table>
@@ -338,7 +344,7 @@ def render_text(d: Digest) -> str:
         "",
         "--",
         f"Change send times: {urls['settings']}",
-        f"Unsubscribe: {urls['settings']}",
+        f"Unsubscribe: {urls['unsubscribe']}",
         f"You get this because e-mail reminders are on in your {settings.app_name} settings.",
     ]
     return "\n".join(out) + "\n"

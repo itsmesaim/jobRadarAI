@@ -283,6 +283,7 @@ def send_apply_reminder_email(
     new_today: int = 0,
     applied_this_week: int = 0,
     slot: str = "",
+    unsubscribe_url: str = "",
 ) -> None:
     """Email the 'Apply soon' digest (layout in services/digest_email.py)."""
     if not smtp_configured():
@@ -309,6 +310,7 @@ def send_apply_reminder_email(
         applied_this_week=applied_this_week,
         slot=slot,
         app_url=dashboard_url,
+        unsubscribe_url=unsubscribe_url,
     )
 
     msg = EmailMessage()

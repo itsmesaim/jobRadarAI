@@ -7,13 +7,30 @@ any response model - they simply aren't a field on UserPublic.
 """
 
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, EmailStr, Field
+
+
+def _fits_bcrypt(password: str) -> str:
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError(
+            "Password is too long. Use at most 72 bytes: 72 plain letters, "
+            "fewer with accents or other scripts."
+        )
+    return password
+
+
+# For a password being set. bcrypt raises above 72 bytes.
+NewPassword = Annotated[
+    str, Field(min_length=8, max_length=128), AfterValidator(_fits_bcrypt)
+]
 
 
 class UserRegister(BaseModel):
     name: str = Field(..., min_length=2, max_length=80)
     email: EmailStr
-    password: str = Field(..., min_length=8, max_length=128)
+    password: NewPassword
     timezone: str = Field("", max_length=64)  # the browser's; a wrong one is ignored
 
 
@@ -52,12 +69,12 @@ class ForgotPasswordRequest(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     token: str = Field(..., min_length=10)
-    new_password: str = Field(..., min_length=8, max_length=128)
+    new_password: NewPassword
 
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
-    new_password: str = Field(..., min_length=8, max_length=128)
+    new_password: NewPassword
 
 
 class DataResetRequest(BaseModel):

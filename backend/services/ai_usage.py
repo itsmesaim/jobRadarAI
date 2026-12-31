@@ -43,8 +43,10 @@ def parse_token_usage(message) -> dict:
     elif isinstance(message, dict):
         meta = message.get("response_metadata") or message
 
+    # LangChain's own count first: xAI leaves reasoning tokens out of its completion count.
     usage = (
-        meta.get("token_usage")
+        getattr(message, "usage_metadata", None)
+        or meta.get("token_usage")
         or meta.get("usage")
         or (meta.get("llm_output") or {}).get("token_usage")
         or {}
@@ -203,6 +205,7 @@ async def record_ai_usage(
     embedding_calls: int = 0,
     job_id: str = "",
     step: str = "",
+    charge: bool = True,
 ) -> None:
     """Charge one model call in credits at the model's real price (services/ai_credits.py).
     prompt/completion tokens stay real; the daily and monthly caps and top-ups count quota
@@ -226,7 +229,8 @@ async def record_ai_usage(
         if llm_calls
         else 0
     )
-    credits, absorbed = ai_credits.apply_cap(wanted)
+    # charge=False: the call gave nothing usable, so we pay for it.
+    credits, absorbed = ai_credits.apply_cap(wanted) if charge else (0, wanted)
     units = credits * max(1, settings.credit_tokens)
     await record_spend(
         provider,
@@ -402,6 +406,7 @@ async def record_from_llm_response(
     completion_chars: int = 0,
     job_id: str = "",
     step: str = "",
+    charge: bool = True,
 ) -> None:
     if not user_id or message is None:
         return
@@ -428,6 +433,7 @@ async def record_from_llm_response(
         llm_calls=1,
         job_id=job_id,
         step=step,
+        charge=charge,
     )
 
 

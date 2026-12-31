@@ -5,6 +5,7 @@ Sends up to N emails per user per day (default 2) when they have enough
 NEW jobs scoring at or above the configured threshold (default 8/10).
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -196,6 +197,8 @@ async def _try_send_reminder_for_user(user: dict) -> dict:
 
     if user.get("email_reminders_enabled", True) is False:
         return {"email": email, "skipped": "disabled"}
+    if user.get("suspended"):  # a paused account cannot switch the mail off
+        return {"email": email, "skipped": "paused"}
 
     db = get_database()
     now = datetime.now(timezone.utc)
@@ -265,7 +268,14 @@ async def _send_reminder_locked(user: dict) -> dict:
         return {"email": email, "skipped": "smtp_not_configured", "count": len(jobs)}
 
     try:
-        send_apply_reminder_email(
+        from routes.support import unsubscribe_token
+
+        await asyncio.to_thread(
+            send_apply_reminder_email,
+            unsubscribe_url=(
+                f"{settings.frontend_url.rstrip('/')}/api/support/unsubscribe"
+                f"?token={unsubscribe_token(user_id, 'unsubscribe_reminders')}"
+            ),
             to_email=email,
             user_name=name,
             jobs=jobs,
