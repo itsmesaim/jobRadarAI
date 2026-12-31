@@ -265,3 +265,4 @@ backend/evals/private/
 job_labels.md
 frontend/test-results/
 frontend/playwright-report/
+Screenshot*.png
