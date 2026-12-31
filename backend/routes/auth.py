@@ -41,6 +41,7 @@ from services.email import (
     smtp_missing_reason,
 )
 from services.limits import get_user_usage
+from services.user_time import is_timezone
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -68,6 +69,9 @@ async def register(payload: UserRegister, request: Request):
         "created_at": datetime.now(timezone.utc),
         "privacy_accepted_at": datetime.now(timezone.utc),
     }
+    # Known before the first action, so the first day ends at the user's own midnight.
+    if is_timezone(payload.timezone):
+        doc["timezone"] = payload.timezone
     result = await db.users.insert_one(doc)
 
     token = create_access_token(str(result.inserted_id), token_version=1)

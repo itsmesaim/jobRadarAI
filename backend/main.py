@@ -5,6 +5,9 @@ Run from inside the backend/ folder:
     uv run uvicorn main:app --reload
 """
 
+import asyncio
+import signal
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
@@ -44,6 +47,31 @@ if not settings.debug and is_weak_jwt_secret(settings.jwt_secret):
         "JWT_SECRET is missing, default, or shorter than 48 characters. "
         "Set a strong secret in .env before running with DEBUG=false."
     )
+
+
+def _stop_builds_on_signal() -> dict:
+    """uvicorn waits for open pages before it runs the shutdown part of lifespan, and a page
+    waiting for a CV stays open for minutes. So builds stop as soon as the signal comes.
+    Returns the handlers to put back."""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    loop, running, before = asyncio.get_running_loop(), set(), {}
+
+    def stop() -> None:
+        running.add(asyncio.ensure_future(jobs.stop_apply_packs()))
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        previous = signal.getsignal(sig)
+        if not callable(previous):  # nobody would stop the server after us
+            continue
+
+        def handler(signum, frame, previous=previous):
+            loop.call_soon_threadsafe(stop)
+            previous(signum, frame)
+
+        before[sig] = previous
+        signal.signal(sig, handler)
+    return before
 
 
 @asynccontextmanager
@@ -195,9 +223,14 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         print(f"[startup] WARNING: model probe not started: {exc}")
 
+    handlers = _stop_builds_on_signal()
+
     yield
 
     # ── shutdown ──
+    await jobs.stop_apply_packs()  # before the database closes
+    for sig, previous in handlers.items():
+        signal.signal(sig, previous)
     shutdown_scheduler()
     await close_mongo_connection()
 

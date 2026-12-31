@@ -2,7 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ updateAccess: vi.fn(), user: {} as Record<string, unknown> }));
+const h = vi.hoisted(() => ({
+  updateAccess: vi.fn(),
+  addCredits: vi.fn(),
+  setUserPlan: vi.fn(),
+  user: {} as Record<string, unknown>,
+}));
 vi.mock("../api", () => ({
   adminApi: new Proxy(
     {
@@ -10,6 +15,9 @@ vi.mock("../api", () => ({
       listAiModels: async () => ({ models: [] }),
       getAiSummary: async () => null,
       updateAccess: h.updateAccess,
+      addCredits: h.addCredits,
+      setUserPlan: h.setUserPlan,
+      plans: async () => ({ plans: [{ id: "p1", name: "Plus", daily_credits: 5 }] }),
     } as Record<string, unknown>,
     { get: (t, m: string) => (m in t ? t[m] : async () => ({})) },
   ),
@@ -28,6 +36,8 @@ window.matchMedia = () =>
 
 beforeEach(() => {
   h.updateAccess.mockReset().mockResolvedValue({});
+  h.addCredits.mockReset().mockResolvedValue({});
+  h.setUserPlan.mockReset().mockResolvedValue({});
   // An ended pass and private limits: the shapes that used to leak into a note save.
   h.user = {
     id: "u2",
@@ -86,5 +96,73 @@ describe("admin Save button", () => {
     expect(screen.queryByLabelText("Free credits per month")).toBeNull();
     expect(screen.queryByDisplayValue("250")).toBeNull();
     expect((await save())[2]).toEqual({ full_access: false, reset_limits: true });
+  });
+});
+
+// B34: the server drops a repeat only if the form sends the same key again.
+describe("admin grant forms", () => {
+  it("sends the same key when a grant is retried and a new one for a new grant", async () => {
+    h.addCredits.mockRejectedValueOnce(new Error("network"));
+    render(<AdminPage only="users" />);
+    fireEvent.click(await screen.findByText("Riley"));
+    const amount = await screen.findByPlaceholderText("Credits");
+    const add = screen.getByRole("button", { name: "Add credits" }) as HTMLButtonElement;
+    const send = async (n: number) => {
+      await waitFor(() => expect(add.disabled).toBe(false));
+      fireEvent.click(add);
+      await waitFor(() => expect(h.addCredits).toHaveBeenCalledTimes(n));
+      return h.addCredits.mock.calls[n - 1][2].key as string;
+    };
+    fireEvent.change(amount, { target: { value: "50" } });
+    const first = await send(1);
+    expect(first.length).toBeGreaterThanOrEqual(8);
+    expect(await send(2)).toBe(first);
+    fireEvent.change(amount, { target: { value: "50" } }); // the form was emptied: a new grant
+    expect(await send(3)).not.toBe(first);
+  });
+
+  it("keeps the key when the amount changes after a failed send, and shows the server's reason", async () => {
+    const detail = "This form was already sent with other values.";
+    h.addCredits
+      .mockRejectedValueOnce(new Error("network"))
+      .mockRejectedValueOnce({ response: { status: 409, data: { detail } } });
+    render(<AdminPage only="users" />);
+    fireEvent.click(await screen.findByText("Riley"));
+    const amount = await screen.findByPlaceholderText("Credits");
+    const add = screen.getByRole("button", { name: "Add credits" }) as HTMLButtonElement;
+    for (const [n, value] of [
+      [1, "50"],
+      [2, "80"],
+    ] as const) {
+      fireEvent.change(amount, { target: { value } });
+      await waitFor(() => expect(add.disabled).toBe(false));
+      fireEvent.click(add);
+      await waitFor(() => expect(h.addCredits).toHaveBeenCalledTimes(n));
+    }
+    const [first, second] = h.addCredits.mock.calls.map((c) => c[2].key);
+    expect(second).toBe(first);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail, expect.anything()));
+  });
+
+  it("sends a key with a plan payment, the same one on a retry, also with another amount", async () => {
+    h.user.plan_id = "p1";
+    h.setUserPlan.mockRejectedValueOnce(new Error("network"));
+    await manage();
+    fireEvent.change(screen.getByLabelText("Paid, USD (empty: a gift)"), {
+      target: { value: "5" },
+    });
+    const button = screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement;
+    for (const n of [1, 2]) {
+      if (n === 2)
+        fireEvent.change(screen.getByLabelText("Paid, USD (empty: a gift)"), {
+          target: { value: "6" },
+        });
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      await waitFor(() => expect(h.setUserPlan).toHaveBeenCalledTimes(n));
+    }
+    const [first, second] = h.setUserPlan.mock.calls.map((c) => c[2].key);
+    expect(first.length).toBeGreaterThanOrEqual(8);
+    expect(second).toBe(first);
   });
 });

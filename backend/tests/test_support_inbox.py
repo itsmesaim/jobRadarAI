@@ -423,4 +423,6 @@ async def test_admin_can_dismiss_one_model_request(env):
     assert (await c.delete(url)).status_code == 200
     u = await db.users.find_one({"_id": uid})
     assert "rating_model_request" not in u and u["apply_pack_model_request"] == ask
-    assert (await c.delete("/adm/users/nope/model-request?purpose=rating")).status_code == 404
+    assert (
+        await c.delete("/adm/users/nope/model-request?purpose=rating")
+    ).status_code == 404

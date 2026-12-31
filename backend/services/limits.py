@@ -9,6 +9,7 @@ Freemium limits + usage tracking.
 """
 
 import asyncio
+import random
 import re
 import time
 import uuid
@@ -19,8 +20,8 @@ from pymongo import ReturnDocument
 
 from config import settings
 from database import get_database
-from services.ai_usage import format_ai_usage
-from services.user_time import user_day_start_utc
+from services.ai_usage import format_ai_usage, still_live
+from services.user_time import user_day_start_utc, user_today, utc_now
 from services import plans, promos
 
 
@@ -244,14 +245,42 @@ def topup_charge(
     return min(left, max(0, tokens - free_left))
 
 
-async def add_topup(user_id: str, tokens: int, months: int | None = None) -> dict:
+async def add_topup(
+    user_id: str, tokens: int, months: int | None = None, key: str = ""
+) -> dict:
     """Admin recharge. months=None is lifetime; otherwise valid for N x 30 days
-    (extends an existing expiry, never shortens it)."""
+    (extends an existing expiry, never shortens it). `key` is stored with the credits, so
+    topup_has() can tell after an error whether they were added."""
     if tokens <= 0:
         raise ValueError("Credits must be positive.")
-    db = get_database()
-    user = await db.users.find_one({"_id": ObjectId(user_id)}, {"credits_topup": 1})
-    top = (user or {}).get("credits_topup") or {}
+    users, me = get_database().users, {"_id": ObjectId(user_id)}
+    # Written only if the balance is still the one that was read: a charge, a refund or
+    # another top-up in between makes us read again.
+    for attempt in range(200):
+        user = await users.find_one(me, {"credits_topup": 1})
+        if not user:
+            return {}
+        res = await users.update_one(
+            {**me, "credits_topup": user.get("credits_topup")},
+            {"$set": {"credits_topup": _topped_up(user, tokens, months, key)}},
+        )
+        if res.matched_count:
+            return await get_user_usage(user_id)
+        await asyncio.sleep(random.random() * min(attempt, 20) / 1000)
+    raise RuntimeError("Credits could not be added: the account kept changing.")
+
+
+async def topup_has(user_id: str, key: str) -> bool:
+    """Whether the last top-up is the one made with `key`."""
+    user = await get_database().users.find_one(
+        {"_id": ObjectId(user_id)}, {"credits_topup.key": 1}
+    )
+    return ((user or {}).get("credits_topup") or {}).get("key") == key
+
+
+def _topped_up(user: dict, tokens: int, months: int | None, key: str) -> dict:
+    """The user's `credits_topup` with `tokens` more."""
+    top = user.get("credits_topup") or {}
     # Expired (or used up) with an end date: nothing is carried over. Expired credits
     # must not come back with the next recharge.
     finished = bool(top.get("expires_at")) and topup_remaining(user) == 0
@@ -274,13 +303,15 @@ async def add_topup(user_id: str, tokens: int, months: int | None = None) -> dic
         )
     elif topup_remaining(user) > 0 and top.get("expires_at"):
         expires = None  # lifetime grant removes the expiry
-    change = {"$set": {"credits_topup.expires_at": expires}}
+    new = {**top, "expires_at": expires, "key": key}
     if finished:
-        change["$set"] |= {"credits_topup.tokens": tokens, "credits_topup.used": 0}
+        # A new bucket: a late refund must not lower what was used of this one.
+        new |= {"tokens": tokens, "used": 0, "n": top.get("n", 0) + 1}
+        if not still_live(top["expires_at"]):
+            new["ended_n"] = top.get("n", 0)
     else:
-        change["$inc"] = {"credits_topup.tokens": tokens}
-    await db.users.update_one({"_id": ObjectId(user_id)}, change)
-    return await get_user_usage(user_id)
+        new["tokens"] = (top.get("tokens") or 0) + tokens
+    return new
 
 
 async def check_ai_token_quota(user: dict) -> tuple[bool, str]:
@@ -517,77 +548,84 @@ async def get_ai_token_quota(user: dict) -> dict:
     }
 
 
+def _utc(at: datetime) -> datetime:
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 async def _reset_if_new_day(user: dict) -> dict:
-    """Reset daily counters if it's a new day, in the user's own timezone -
-    not a fixed UTC midnight. A global UTC cliff let a user near the boundary
-    (e.g. UTC-8) cross it mid-local-day and get a second day's quota inside
-    what they experienced as one calendar day (observed: 10/day limit, 14
-    ratings actually landed)."""
+    """Give the next daily allowance: when the calendar date in the user's own timezone moves
+    on, or 24 hours after the last one (a user who travelled west would wait longer).
+
+    `usage.last_reset` holds the date that was given, as midnight UTC of that date, and
+    `usage.reset_at` the moment. Each allowance uses up at least one date, also the one that
+    came after 24 hours, so changing the timezone setting never gives more than one a day.
+    Older `last_reset` values hold the local midnight instant; adding 12 hours reads the
+    date from both (not for UTC+13 and +14: one extra day, once)."""
     db = get_database()
-    today = user_day_start_utc(user)
-    last_reset = user.get("usage", {}).get("last_reset")
+    now, day = utc_now(), user_today(user)
+    usage = user.get("usage", {})
+    stored = usage.get("last_reset")
+    if isinstance(stored, datetime):
+        # Naive datetimes are UTC (common with old Mongo data)
+        last_reset = _utc(stored)
+        given = (last_reset + timedelta(hours=12)).date()
+        if day <= given:
+            if now - _utc(usage.get("reset_at") or last_reset) < timedelta(hours=24):
+                return user
+            day = given + timedelta(days=1)
+    today = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
-    # Normalize last_reset: treat naive datetimes as UTC (common with old Mongo data)
-    if isinstance(last_reset, datetime):
-        if last_reset.tzinfo is None:
-            last_reset = last_reset.replace(tzinfo=timezone.utc)
-        # also normalize any non-UTC tz to UTC for comparison
-        elif last_reset.tzinfo != timezone.utc:
-            last_reset = last_reset.astimezone(timezone.utc)
-
-    if last_reset is None or last_reset < today:
-        # Conditional reset: only while last_reset is still before today (or
-        # missing / not a date). Parallel first-of-day requests all read the
-        # old last_reset; without this guard a late one re-zeroed counters
-        # that earlier ones had already reserved (5 of 6 got through, limit 3).
-        res = await db.users.update_one(
-            {
-                "_id": ObjectId(user["_id"]),
-                "$or": [
-                    {"usage.last_reset": {"$not": {"$type": "date"}}},
-                    {"usage.last_reset": {"$lt": today}},
-                ],
-            },
-            {
-                "$set": {
-                    "usage.searches": 0,
-                    "usage.ratings": 0,
-                    "usage.cv_uploads": 0,
-                    "usage.apply_packs": 0,
-                    "usage.chat_messages": 0,
-                    "usage.reminder_emails": 0,
-                    "usage.last_reset": today,
-                    "usage.ai_daily": {
-                        "prompt_tokens": 0,
-                        "completion_tokens": 0,
-                        "total_tokens": 0,
-                        "embedding_tokens": 0,
-                        "llm_calls": 0,
-                        "embedding_calls": 0,
-                        "estimated_cost_usd": 0.0,
-                    },
-                }
-            },
-        )
-        if res.matched_count == 0:
-            # Another request already reset today and may have taken slots.
-            return await _get_fresh_user(str(user["_id"]))
-        user.setdefault("usage", {})["searches"] = 0
-        user["usage"]["ratings"] = 0
-        user["usage"]["cv_uploads"] = 0
-        user["usage"]["apply_packs"] = 0
-        user["usage"]["chat_messages"] = 0
-        user["usage"]["reminder_emails"] = 0
-        user["usage"]["last_reset"] = today
-        user["usage"]["ai_daily"] = {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0,
-            "embedding_tokens": 0,
-            "llm_calls": 0,
-            "embedding_calls": 0,
-            "estimated_cost_usd": 0.0,
-        }
+    # Conditional reset: only while last_reset is still the one that was read.
+    # Parallel first-of-day requests all read the old last_reset; without this
+    # guard a late one re-zeroed counters that earlier ones had already reserved
+    # (5 of 6 got through, limit 3).
+    res = await db.users.update_one(
+        {
+            "_id": ObjectId(user["_id"]),
+            "usage.last_reset": stored,
+        },
+        {
+            "$set": {
+                "usage.searches": 0,
+                "usage.ratings": 0,
+                "usage.cv_uploads": 0,
+                "usage.apply_packs": 0,
+                "usage.chat_messages": 0,
+                "usage.reminder_emails": 0,
+                "usage.last_reset": today,
+                "usage.reset_at": now,
+                "usage.ai_daily": {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "embedding_tokens": 0,
+                    "llm_calls": 0,
+                    "embedding_calls": 0,
+                    "estimated_cost_usd": 0.0,
+                },
+            }
+        },
+    )
+    if res.matched_count == 0:
+        # Another request already reset today and may have taken slots.
+        return await _get_fresh_user(str(user["_id"]))
+    user.setdefault("usage", {})["searches"] = 0
+    user["usage"]["ratings"] = 0
+    user["usage"]["cv_uploads"] = 0
+    user["usage"]["apply_packs"] = 0
+    user["usage"]["chat_messages"] = 0
+    user["usage"]["reminder_emails"] = 0
+    user["usage"]["last_reset"] = today
+    user["usage"]["reset_at"] = now
+    user["usage"]["ai_daily"] = {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "embedding_tokens": 0,
+        "llm_calls": 0,
+        "embedding_calls": 0,
+        "estimated_cost_usd": 0.0,
+    }
     return user
 
 

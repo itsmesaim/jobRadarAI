@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Trash2,
   ChevronDown,
@@ -480,22 +480,28 @@ function RechargeBox({
   const [paid, setPaid] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const left = user.topup_credits_remaining ?? 0;
+  // One key until a grant succeeds, so sending it again adds once. Kept when a value changes:
+  // the server then refuses, because the first values may be saved already.
+  const grantKey = useRef("");
   const exp = user.topup_expires_at;
   const add = async () => {
     if (!credits || credits <= 0) return;
     setBusy(true);
     try {
+      grantKey.current ||= crypto.randomUUID();
       await adminApi.addCredits(basePath, user.id, {
+        key: grantKey.current,
         credits,
         months: months ? parseInt(months, 10) : null,
         paid_usd: paid === "" ? null : Number(paid),
       });
+      grantKey.current = "";
       toast.success(`Added ${credits} credits`);
       setCredits("");
       setPaid("");
       onChanged();
-    } catch {
-      toast.error("Could not add credits");
+    } catch (err) {
+      toast.error(getErrorDetail(err) || "Could not add credits", { duration: 10000 });
     } finally {
       setBusy(false);
     }
@@ -613,6 +619,7 @@ function UserDetailModal({
   const [editingAccess, setEditingAccess] = useState(false);
   const [form, setForm] = useState<EditForm>(() => buildFormFromUser(user));
   const [busy, setBusy] = useState(false);
+  const planKey = useRef(""); // as grantKey above
 
   useEffect(() => {
     setForm(buildFormFromUser(user));
@@ -635,6 +642,7 @@ function UserDetailModal({
     try {
       if (onPlan && (form.plan_id !== before.plan_id || form.plan_days || form.plan_paid))
         await adminApi.setUserPlan(basePath, user.id, {
+          key: (planKey.current ||= crypto.randomUUID()),
           plan_id: form.plan_id!,
           days: form.plan_days ? Number(form.plan_days) : null,
           paid_usd: form.plan_paid ? Number(form.plan_paid) : null,
@@ -650,11 +658,12 @@ function UserDetailModal({
           ? `Access updated. Full access ends ${new Date(until).toLocaleString()}`
           : "Access updated",
       );
+      planKey.current = "";
       setForm((f) => ({ ...f, restart: false }));
       setEditingAccess(false);
       onChanged();
-    } catch {
-      toast.error("Failed to update access");
+    } catch (err) {
+      toast.error(getErrorDetail(err) || "Failed to update access", { duration: 10000 });
     } finally {
       setBusy(false);
     }

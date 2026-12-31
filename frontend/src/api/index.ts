@@ -26,7 +26,12 @@ import type {
 
 export const authApi = {
   register: async (name: string, email: string, password: string) => {
-    const res = await api.post("/auth/register", { name, email, password });
+    const res = await api.post("/auth/register", {
+      name,
+      email,
+      password,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
     return res.data as { access_token: string };
   },
   login: async (email: string, password: string) => {
@@ -840,7 +845,12 @@ export const adminApi = {
   setUserPlan: async (
     basePath: string,
     userId: string,
-    body: { plan_id: string | null; days?: number | null; paid_usd?: number | null },
+    body: {
+      plan_id: string | null;
+      days?: number | null;
+      paid_usd?: number | null;
+      key: string;
+    },
   ) => {
     await api.put(`${basePath}/users/${userId}/plan`, body);
   },
@@ -960,7 +970,13 @@ export const adminApi = {
   addCredits: async (
     basePath: string,
     userId: string,
-    data: { credits: number; months?: number | null; paid_usd?: number | null; note?: string },
+    data: {
+      credits: number;
+      months?: number | null;
+      paid_usd?: number | null;
+      note?: string;
+      key: string;
+    },
   ) => {
     const res = await api.post(`${basePath}/users/${userId}/credits`, data);
     return res.data;

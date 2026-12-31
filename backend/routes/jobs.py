@@ -107,6 +107,19 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 # does not cancel the LLM work or 429 the retry. In-memory is same-process
 # only; Mongo apply_pack_generating survives refresh and other workers.
 _apply_pack_tasks: dict[str, asyncio.Task] = {}
+
+
+async def stop_apply_packs() -> None:
+    """The server is stopping: end every running build and wait until each has given back
+    what it took. Must run while the database is still open. Safe to call twice."""
+    tasks = [t for t in _apply_pack_tasks.values() if not t.done()]
+    for task in tasks:
+        if not task.cancelling():  # a second cancel would interrupt the refund
+            task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=10)
+
+
 # Builds a user has started and not finished. Reserved with no await between the check and
 # the increment, so simultaneous clicks cannot all pass the per-user cap.
 _user_pack_slots: dict[str, int] = {}
@@ -1520,6 +1533,7 @@ async def get_job_apply_pack(
                 else:
                     _user_pack_slots.pop(user_id, None)
 
+            hold_id = ""
             try:
                 held, hold_msg, hold_id = await reserve_credits(
                     user, "pack" if part == "all" else "pack_part"
@@ -1544,6 +1558,8 @@ async def get_job_apply_pack(
             except BaseException:
                 _free_slot()  # never leave the slot or the claim behind
                 await _release_apply_pack_generation(db, job_id, user_id)
+                await release_credits(user_id, hold_id)
+                await promos.return_pack(user_id, hold_id)
                 raise
 
             async def _produce() -> dict | None:
@@ -1629,7 +1645,7 @@ async def get_job_apply_pack(
                             flush=True,
                         )
                     return result
-                except Exception as exc:
+                except BaseException as exc:  # a cancelled build gives back too
                     import traceback
 
                     print(f"[apply_pack] !!! generation failed for job={job_id}: {exc}")
@@ -1647,9 +1663,11 @@ async def get_job_apply_pack(
                     raise
                 finally:
                     _free_slot()
-                    _apply_pack_tasks.pop(task_key, None)
-                    await release_credits(user_id, hold_id)
-                    await _release_apply_pack_generation(db, job_id, user_id)
+                    try:
+                        await release_credits(user_id, hold_id)
+                        await _release_apply_pack_generation(db, job_id, user_id)
+                    finally:  # last: stop_apply_packs waits for what is listed here
+                        _apply_pack_tasks.pop(task_key, None)
 
             task = asyncio.create_task(_produce())
             _apply_pack_tasks[task_key] = task
@@ -1678,6 +1696,14 @@ async def get_job_apply_pack(
             result = await asyncio.shield(task)
         except asyncio.CancelledError:
             # Browser refresh/close: keep generation running for the next join.
+            if task.cancelled():  # the server is stopping
+                yield _sse(
+                    "error",
+                    {
+                        "detail": "The server restarted, so this CV was stopped. "
+                        "Nothing was charged. Try again in a minute."
+                    },
+                )
             return
         except ValueError as exc:
             print(f"[apply_pack] SSE error job={job_id}: {exc}", flush=True)

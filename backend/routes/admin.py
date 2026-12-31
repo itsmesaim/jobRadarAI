@@ -11,6 +11,7 @@ Example final URL (whatever you set in .env): /k9x7p2mQvL4r/users
 
 import re
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 from typing import Literal
 
 from bson import ObjectId
@@ -119,6 +120,11 @@ class CreditTopup(BaseModel):
         None  # what the user paid for these credits (blank = a gift)
     )
     note: str = ""
+    key: str | None = Field(None, min_length=8, max_length=64)  # one per filled-in form
+
+    def values(self) -> dict:
+        """What a retry with the same key must repeat."""
+        return self.model_dump(include={"credits", "months", "paid_usd"})
 
 
 # These routes are included with a secret prefix in main.py
@@ -456,6 +462,58 @@ async def update_user_access(
     return result
 
 
+_CUT_OFF = (
+    "This grant is still being saved, or it was cut off. Check the user's balance first. "
+    "If the credits are missing, reload this page and send it again."
+)
+
+
+async def _claim(key: str, sent: dict) -> dict | None:
+    """Claim a form's key. None the first time, else what is stored about it. A form that was
+    sent before with other values is refused: the first ones may be saved already."""
+    grants = get_database().credit_grants
+    try:
+        await grants.insert_one({"_id": key, "added": False, "sent": sent})
+        return None
+    except DuplicateKeyError:
+        before = await grants.find_one({"_id": key})
+        if not before:
+            raise HTTPException(status_code=409, detail=_CUT_OFF)
+        if before.get("sent") != sent:
+            raise HTTPException(
+                status_code=409,
+                detail="This form was already sent with other values. Check the user first, "
+                "then reload this page to send a new one.",
+            )
+        return before
+
+
+async def _added(key: str) -> None:
+    await get_database().credit_grants.update_one(
+        {"_id": key}, {"$set": {"added": True}}
+    )
+
+
+async def _forget(key: str) -> None:
+    """Nothing was changed, so the same form may be sent again."""
+    await get_database().credit_grants.delete_one({"_id": key})
+
+
+async def _payment(what: str, *payment) -> bool:
+    """Record a payment once. True when this call wrote it."""
+    from services import earnings
+
+    try:
+        return await earnings.record_payment(*payment)
+    except Exception as exc:
+        print(f"[admin] payment not recorded: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"{what} saved, but the payment was not recorded. "
+            "Press the button again to record it. Nothing is added twice.",
+        ) from exc
+
+
 @router.post("/users/{user_id}/credits")
 async def add_user_credits(
     user_id: str, payload: CreditTopup, user=Depends(get_current_user)
@@ -469,33 +527,51 @@ async def add_user_credits(
         raise HTTPException(status_code=422, detail="Credits must be 1 to 10,000,000.")
     if payload.months is not None and not (1 <= payload.months <= 120):
         raise HTTPException(status_code=422, detail="Months must be 1 to 120.")
-    from services.limits import add_topup
+    from services.limits import add_topup, topup_has
 
     if payload.paid_usd is not None and not (0 <= payload.paid_usd <= 1_000_000):
         raise HTTPException(
             status_code=422, detail="Amount paid must be 0 to 1,000,000."
         )
-    result = await add_topup(
-        user_id, payload.credits * settings.credit_tokens, payload.months
+    if not await get_database().users.find_one({"_id": ObjectId(user_id)}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="User not found.")
+    once = f"topup:{user_id}:{payload.key or uuid4().hex}"
+    before = await _claim(once, payload.values())
+    if not before:
+        try:
+            await add_topup(
+                user_id, payload.credits * settings.credit_tokens, payload.months, once
+            )
+        except Exception:
+            # The error may have come after the credits: then they stay, and so does the key.
+            if not await topup_has(user_id, once):
+                await _forget(once)
+                raise
+    elif not before["added"] and not await topup_has(user_id, once):
+        raise HTTPException(status_code=409, detail=_CUT_OFF)
+    await _added(once)
+    paid = payload.paid_usd and await _payment(
+        "The credits are",
+        user_id,
+        payload.paid_usd,
+        payload.credits,
+        payload.note,
+        user.get("email", ""),
+        once,
     )
-    if payload.paid_usd:
-        from services import earnings
-
-        await earnings.record_payment(
-            user_id,
-            payload.paid_usd,
-            payload.credits,
-            payload.note,
-            user.get("email", ""),
+    if paid or not before:
+        await _audit(
+            user,
+            "credits_recharge",
+            f"{payload.credits} credits for {user_id}"
+            + (
+                f", paid ${payload.paid_usd:.2f}"
+                if payload.paid_usd
+                else ", no payment"
+            )
+            + (f", {payload.months} months" if payload.months else ", lifetime"),
         )
-    await _audit(
-        user,
-        "credits_recharge",
-        f"{payload.credits} credits for {user_id}"
-        + (f", paid ${payload.paid_usd:.2f}" if payload.paid_usd else ", no payment")
-        + (f", {payload.months} months" if payload.months else ", lifetime"),
-    )
-    return result
+    return await get_user_usage(user_id)
 
 
 @router.patch("/users/{user_id}/suspend")
@@ -762,25 +838,19 @@ async def admin_inbox_grant(
         raise HTTPException(status_code=404, detail="Message not found.")
 
     grant = {"_id": f"{message_id}:{body.key}"}
+    before = await _claim(grant["_id"], body.values())
     try:
-        await db.credit_grants.insert_one({**grant, "added": False, "emailed": False})
-        done = {}
-    except DuplicateKeyError:
-        done = await db.credit_grants.find_one(grant)
-        if not done["added"]:
-            raise HTTPException(
-                status_code=409, detail="These credits are still being added."
-            )
-    if not done:
-        try:
-            await add_user_credits(msg["user_id"], body, user)
-        except BaseException:
-            # ponytail: a failure after the top-up itself (payment record, audit) would
-            # let a retry add again. One transaction if that ever happens.
-            await db.credit_grants.delete_one(grant)
-            raise
-        await db.credit_grants.update_one(grant, {"$set": {"added": True}})
-    if done.get("emailed"):
+        # Safe to repeat: the same key adds and records once, and other values are refused.
+        await add_user_credits(msg["user_id"], body, user)
+    except BaseException:
+        if not before:
+            await _forget(grant["_id"])
+        raise
+    # One request sends the email. It is given back below if the email does not go out.
+    mine = await db.credit_grants.update_one(
+        {**grant, "emailed": {"$ne": True}}, {"$set": {"added": True, "emailed": True}}
+    )
+    if not mine.modified_count:
         return {"email_sent": True}
 
     valid = (
@@ -798,8 +868,9 @@ async def admin_inbox_grant(
     except Exception as e:
         print(f"[admin] grant email failed: {e}")
         sent = False
-    if sent:
-        await db.credit_grants.update_one(grant, {"$set": {"emailed": True}})
+    if not sent:
+        await db.credit_grants.update_one(grant, {"$set": {"emailed": False}})
+    else:
         await db.support_messages.update_one(
             {"_id": msg["_id"]},
             {
@@ -1838,6 +1909,7 @@ class UserPlanBody(BaseModel):
     plan_id: str | None = None  # None: back to the free tier
     days: int | None = Field(None, ge=1, le=3650)  # None: no end date
     paid_usd: float | None = Field(None, ge=0, le=1_000_000)
+    key: str | None = Field(None, min_length=8, max_length=64)
 
 
 def _oid(value: str, what: str) -> ObjectId:
@@ -1999,22 +2071,42 @@ async def admin_set_user_plan(
         change["$set"]["plan"] = {"id": str(plan["_id"]), "until": until}
     else:
         change["$unset"]["plan"] = ""
-    target = await db.users.find_one_and_update({"_id": oid}, change)
-    if not target:
-        raise HTTPException(status_code=404, detail="User not found.")
-    if plan and body.paid_usd:
-        from services import earnings
-
-        await earnings.record_payment(
-            user_id, body.paid_usd, 0, f"{plan['name']} plan", user.get("email", "")
+    once = f"plan:{user_id}:{body.key or uuid4().hex}"
+    before = await _claim(once, body.model_dump(exclude={"key"}))
+    saved = bool(before and before["added"])
+    if saved:  # not again: the plan may have been changed since
+        target = await db.users.find_one({"_id": oid}) or {}
+        until = (target.get("plan") or {}).get("until")
+    else:  # also after a crash: the same plan twice is the same plan
+        try:
+            target = await db.users.find_one_and_update({"_id": oid}, change)
+            if not target:
+                raise HTTPException(status_code=404, detail="User not found.")
+        except Exception:
+            await _forget(once)
+            raise
+        await _added(once)
+    paid = (
+        plan
+        and body.paid_usd
+        and await _payment(
+            "The plan is",
+            user_id,
+            body.paid_usd,
+            0,
+            f"{plan['name']} plan",
+            user.get("email", ""),
+            once,
         )
-    await _audit(
-        user,
-        "user_plan",
-        f"{target.get('email')}: {plan['name'] if plan else 'free tier'}"
-        + (f" until {until:%Y-%m-%d}" if until else "")
-        + (f", paid ${body.paid_usd:.2f}" if plan and body.paid_usd else ""),
     )
+    if paid or not saved:
+        await _audit(
+            user,
+            "user_plan",
+            f"{target.get('email')}: {plan['name'] if plan else 'free tier'}"
+            + (f" until {until:%Y-%m-%d}" if until else "")
+            + (f", paid ${body.paid_usd:.2f}" if plan and body.paid_usd else ""),
+        )
     return {"message": "Saved.", "until": until}
 
 

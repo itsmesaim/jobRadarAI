@@ -16,7 +16,6 @@ Also adds about_me to UserPreferences.
 """
 import logging
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Literal
 
 from bson import ObjectId
@@ -65,6 +64,7 @@ from services.markets import MAX_MARKETS, Market, dropped_from_legacy, markets_o
 from services.job_filters import not_level_hidden
 from services.settings_limits import city_problem, contact_problem, settings_problem
 from services.text_cleanup import clean_candidate_text
+from services.user_time import is_timezone
 from routes.crawler import get_apply_soon_count, get_stale_followup_jobs
 from services.job_age import age_prefs
 from services.erasure import erase_user_data
@@ -209,9 +209,7 @@ class TimezoneDefault(BaseModel):
 async def timezone_default(payload: TimezoneDefault, user=Depends(get_current_user)):
     """The browser's zone, for a user who has none. The filter in the update is
     what keeps a saved one, even against a save running at the same moment."""
-    try:
-        ZoneInfo(payload.timezone)
-    except (ZoneInfoNotFoundError, ValueError):
+    if not is_timezone(payload.timezone):
         raise HTTPException(status_code=422, detail="Unknown timezone.")
     await get_database().users.update_one(
         {"_id": ObjectId(user["_id"]), "timezone": {"$in": [None, ""]}},

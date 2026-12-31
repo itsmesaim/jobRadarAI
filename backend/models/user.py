@@ -14,6 +14,7 @@ class UserRegister(BaseModel):
     name: str = Field(..., min_length=2, max_length=80)
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=128)
+    timezone: str = Field("", max_length=64)  # the browser's; a wrong one is ignored
 
 
 class UserLogin(BaseModel):

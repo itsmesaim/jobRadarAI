@@ -13,6 +13,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 
 from config import settings
 from database import get_database
@@ -28,25 +29,36 @@ def _aware(d: datetime) -> datetime:
 
 
 async def record_payment(
-    user_id: str, paid_usd: float, credits: int, note: str, admin_email: str
-) -> None:
+    user_id: str,
+    paid_usd: float,
+    credits: int,
+    note: str,
+    admin_email: str,
+    key: str = "",
+) -> bool:
+    """False when the payment of this `key` was recorded before: nothing is written."""
     if not (0 < paid_usd <= 1_000_000):
         raise ValueError("Amount paid must be more than 0 and at most 1,000,000.")
     user = await get_database().users.find_one(
         {"_id": ObjectId(user_id)}, {"email": 1, "name": 1}
     )
-    await get_database().customer_payments.insert_one(
-        {
-            "user_id": user_id,
-            "email": (user or {}).get("email", ""),
-            "name": (user or {}).get("name", ""),
-            "paid_usd": round(float(paid_usd), 2),
-            "credits": int(credits),
-            "note": (note or "")[:200],
-            "recorded_by": admin_email,
-            "at": _now(),
-        }
-    )
+    row = {
+        "user_id": user_id,
+        "email": (user or {}).get("email", ""),
+        "name": (user or {}).get("name", ""),
+        "paid_usd": round(float(paid_usd), 2),
+        "credits": int(credits),
+        "note": (note or "")[:200],
+        "recorded_by": admin_email,
+        "at": _now(),
+    }
+    if key:
+        row["_id"] = key
+    try:
+        await get_database().customer_payments.insert_one(row)
+    except DuplicateKeyError:
+        return False
+    return True
 
 
 async def _ai_cost(match: dict) -> dict[str, float]:

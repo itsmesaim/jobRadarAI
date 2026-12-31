@@ -8,9 +8,20 @@ within their own single calendar day.
 """
 
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_TIMEZONE = "UTC"
+
+
+def is_timezone(name: str) -> bool:
+    try:
+        return bool(ZoneInfo(name))
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def user_local_time(user: dict, now_utc: datetime) -> datetime:
@@ -27,3 +38,8 @@ def user_day_start_utc(user: dict, now_utc: datetime | None = None) -> datetime:
     local_now = user_local_time(user, now_utc)
     local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
     return local_midnight.astimezone(timezone.utc)
+
+
+def user_today(user: dict):
+    """The calendar date it is now in the user's own timezone."""
+    return user_local_time(user, utc_now()).date()

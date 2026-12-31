@@ -8,6 +8,8 @@ does not return token usage.
 Set AI_MONTHLY_BUDGET_USD in .env to show remaining budget in admin.
 """
 
+import asyncio
+import random
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
@@ -93,24 +95,37 @@ def start_ledger() -> list:
     return ledger
 
 
-@trace("billing.refund", "tool")
-async def refund_ai_usage(user_id: str, ledger: list) -> int:
-    """Give back exactly what the ledger recorded (quota units, tokens, top-up credits), using the
-    amounts stored when each call was charged, never a recomputed price. Daily and monthly counters
-    never go below zero if the day or month rolled over. Returns credits refunded."""
-    if not user_id or not ledger:
-        return 0
-    nums = [k for k in ledger[0] if not k.startswith("_")]
-    total = {k: sum(e.get(k, 0) for e in ledger) for k in nums}
-    ids = [e["_log"] for e in ledger if e.get("_log") is not None]
-    db = get_database()
-    oid = ObjectId(user_id)
-    user = await db.users.find_one(
-        {"_id": oid}, {"usage.ai_daily": 1, "usage.ai_month": 1}
-    )
-    usage = (user or {}).get("usage", {})
-    day, month = usage.get("ai_daily", {}), usage.get("ai_month", {})
-    inc: dict = {}
+def _minus(path: str, amount) -> dict:
+    """Pipeline value: the stored number less `amount`, never below zero."""
+    return {"$max": [0, {"$subtract": [{"$ifNull": [f"${path}", 0]}, amount]}]}
+
+
+def _only_if(path: str, was, value, otherwise: str) -> dict:
+    """`value` while `path` is still what it was at charge time, else `otherwise` unchanged."""
+    return {
+        "$cond": [
+            {"$eq": [{"$ifNull": [f"${path}", None]}, was]},
+            value,
+            f"${otherwise}",
+        ]
+    }
+
+
+def still_live(until) -> bool:
+    """Whether a stored top-up end date (ISO text, or none) is still ahead."""
+    if not until:
+        return True
+    try:
+        end = datetime.fromisoformat(str(until).replace("Z", "+00:00"))
+        return end > datetime.now(timezone.utc)
+    except ValueError:
+        return False
+
+
+def _refund_stage(e: dict) -> dict:
+    """Undo one charge. A day, month or top-up that was replaced since gets nothing back,
+    except top-up credits that had not ended: those move to the new top-up."""
+    stage: dict = {}
     for k in (
         "prompt_tokens",
         "completion_tokens",
@@ -119,24 +134,58 @@ async def refund_ai_usage(user_id: str, ledger: list) -> int:
         "llm_calls",
         "embedding_calls",
     ):
-        inc[f"usage.ai.{k}"] = -total[k]
-        back = total["counted" if k == "total_tokens" else k]
-        inc[f"usage.ai_daily.{k}"] = -min(back, int(day.get(k, 0) or 0))
-        inc[f"usage.ai_month.{k}"] = -min(back, int(month.get(k, 0) or 0))
-    inc["usage.ai.estimated_cost_usd"] = -total["cost"]
-    if total["topup"]:
-        inc["credits_topup.used"] = -total["topup"]
-    for entry in ledger:
-        for key, part in entry.get("_offers", {}).items():
-            field = f"promo_credits.{key}.used"
-            inc[field] = inc.get(field, 0) - part
-    await db.users.update_one({"_id": oid}, {"$inc": inc})
+        stage[f"usage.ai.{k}"] = _minus(f"usage.ai.{k}", e[k])
+        back = e["counted" if k == "total_tokens" else k]
+        for bucket, marker, was in (
+            ("ai_daily", "usage.last_reset", e["_day"]),
+            ("ai_month", "usage.ai_month.month", e["_month"]),
+        ):
+            path = f"usage.{bucket}.{k}"
+            stage[path] = _only_if(marker, was, _minus(path, back), path)
+    stage["usage.ai.estimated_cost_usd"] = _minus(
+        "usage.ai.estimated_cost_usd", e["cost"]
+    )
+    if e["topup"]:
+        n = {"$ifNull": ["$credits_topup.n", 0]}
+        same = {"$eq": [n, e["_bucket"]]}
+        used = "credits_topup.used"
+        stage[used] = {"$cond": [same, _minus(used, e["topup"]), f"${used}"]}
+        if still_live(e["_until"]):
+            tokens = "credits_topup.tokens"
+            # Not into a later bucket if the charged one had ended when it was replaced.
+            gone = {"$lte": [e["_bucket"], {"$ifNull": ["$credits_topup.ended_n", -1]}]}
+            stage[tokens] = {
+                "$cond": [
+                    {"$or": [same, gone]},
+                    f"${tokens}",
+                    {"$add": [f"${tokens}", e["topup"]]},
+                ]
+            }
+    for key, part in e["_offers"].items():
+        field = f"promo_credits.{key}.used"
+        stage[field] = _minus(field, part)
+    return {"$set": stage}
+
+
+@trace("billing.refund", "tool")
+async def refund_ai_usage(user_id: str, ledger: list) -> int:
+    """Give back exactly what the ledger recorded (quota units, tokens, top-up credits), using the
+    amounts stored when each call was charged, never a recomputed price. One atomic update, so
+    parallel refunds cannot push a counter below zero. Returns credits refunded."""
+    if not user_id or not ledger:
+        return 0
+    credits = sum(e["credits"] for e in ledger)
+    ids = [e["_log"] for e in ledger if e.get("_log") is not None]
+    db = get_database()
+    await db.users.update_one(
+        {"_id": ObjectId(user_id)}, [_refund_stage(e) for e in ledger]
+    )
     if ids:
         await db.ai_usage_log.update_many(
             {"_id": {"$in": ids}}, {"$set": {"refunded_at": datetime.now(timezone.utc)}}
         )
     ledger.clear()
-    return int(total["credits"])
+    return int(credits)
 
 
 @trace("billing.record_usage", "tool")
@@ -209,45 +258,113 @@ async def record_ai_usage(
         "usage.ai_daily.embedding_calls": embedding_calls,
         "usage.ai_daily.estimated_cost_usd": cost,
     }
-    user = await db.users.find_one(
-        {"_id": ObjectId(user_id)},
-        {
-            "usage.ai_month": 1,
-            "usage.ai_daily": 1,
-            "admin_overrides": 1,
-            "credits_topup": 1,
-            "promo_credits": 1,
-            "plan": 1,
-            "email": 1,
-        },
-    )
-    ai_month = (user or {}).get("usage", {}).get("ai_month", {})
-    from services.limits import (
-        _has_unlimited_access,
-    )  # lazy: limits imports this module
-
     from services import promos
+    from services.limits import (  # lazy: limits imports this module
+        _free_units,
+        _has_unlimited_access,
+        topup_charge,
+    )
 
-    # Free access or a free CV from an offer: the cost is logged, no credit is used.
-    free = promos.no_charge() or (bool(user) and _has_unlimited_access(user))
-    if free:
-        credits, absorbed, units = 0, wanted, 0
-    # Offers pay first. What they cover does not touch the daily and monthly caps.
-    offers = {} if free else promos.split_charge(user or {}, total_tokens)
-    for key, part in offers.items():
-        inc[f"promo_credits.{key}.used"] = part
-    rest = total_tokens - sum(offers.values())
-    counted = 0 if free else rest  # what the daily and monthly caps count
-    charged = 0
-    if not free and user and user.get("credits_topup"):
-        from services.limits import topup_charge  # lazy: limits imports this module
+    month_values = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": 0,  # set per attempt: what the caps count
+        "embedding_tokens": embedding_tokens,
+        "llm_calls": llm_calls,
+        "embedding_calls": embedding_calls,
+        "estimated_cost_usd": cost,
+    }
+    wanted_credits, wanted_absorbed = credits, absorbed
+    # Who pays is decided from what was read, and written only if none of it changed meanwhile.
+    # Otherwise parallel calls would all spend the same credit: read again and redo.
+    for attempt in range(200):
+        user = await db.users.find_one(
+            {"_id": ObjectId(user_id)},
+            {
+                "usage.ai_month": 1,
+                "usage.ai_daily": 1,
+                "usage.last_reset": 1,
+                "admin_overrides": 1,
+                "credits_topup": 1,
+                "promo_credits": 1,
+                "plan": 1,
+                "email": 1,
+            },
+        )
+        usage = (user or {}).get("usage", {})
+        ai_month = usage.get("ai_month", {})
+        top = (user or {}).get("credits_topup") or {}
+        # Free access or a free CV from an offer: the cost is logged, no credit is used.
+        free = promos.no_charge() or (bool(user) and _has_unlimited_access(user))
+        credits, absorbed, units = (
+            (0, wanted, 0) if free else (wanted_credits, wanted_absorbed, total_tokens)
+        )
+        # Offers pay first. What they cover does not touch the daily and monthly caps.
+        offers = {} if free else promos.split_charge(user or {}, total_tokens)
+        rest = total_tokens - sum(offers.values())
+        counted = 0 if free else rest  # what the daily and monthly caps count
+        charged = 0
+        if not free and top:
+            charged = topup_charge(user, rest, await _free_units(user))
+        if not user:
+            break
 
-        from services.limits import _free_units
-
-        charged = topup_charge(user, rest, await _free_units(user))
+        change = dict(inc)
+        change["usage.ai_daily.total_tokens"] = counted
+        for key, part in offers.items():
+            change[f"promo_credits.{key}.used"] = part
         if charged:
-            inc["credits_topup.used"] = charged
+            change["credits_topup.used"] = charged
+        fields = {
+            "usage.ai.last_updated": datetime.now(timezone.utc),
+            "usage.ai.provider_last": provider,
+            "usage.ai.model_last": model,
+        }
+        values = {**month_values, "total_tokens": counted}
+        if ai_month.get("month") != month:
+            fields["usage.ai_month"] = {"month": month, **values}
+        else:
+            change |= {f"usage.ai_month.{k}": v for k, v in values.items()}
+        res = await db.users.update_one(
+            {
+                "_id": ObjectId(user_id),
+                "usage.ai_daily.total_tokens": usage.get("ai_daily", {}).get(
+                    "total_tokens"
+                ),
+                "usage.ai_month.month": ai_month.get("month"),
+                "usage.ai_month.total_tokens": ai_month.get("total_tokens"),
+                "credits_topup": (user or {}).get("credits_topup"),
+                "promo_credits": (user or {}).get("promo_credits"),
+            },
+            {"$inc": change, "$set": fields},
+        )
+        if res.matched_count:
+            break
+        await asyncio.sleep(random.random() * min(attempt, 20) / 1000)
+    else:
+        raise RuntimeError("Credits could not be charged: the account kept changing.")
 
+    # Only now, after the charge, may a refund see it.
+    entry = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "counted": counted,
+        "embedding_tokens": embedding_tokens,
+        "llm_calls": llm_calls,
+        "embedding_calls": embedding_calls,
+        "cost": cost,
+        "topup": charged,
+        "credits": credits,
+        "_offers": offers,
+        "_day": usage.get("last_reset"),
+        "_month": month,
+        "_bucket": top.get("n", 0),
+        "_until": top.get("expires_at"),
+    }
+    ledger = _LEDGER.get()
+    if ledger is not None:
+        ledger.append(entry)
     log_row = {
         "user_id": user_id,
         "at": datetime.now(timezone.utc),
@@ -271,67 +388,7 @@ async def record_ai_usage(
         "topup_charged": charged,
         "offer_charged": sum(offers.values()),
     }
-    inserted = await db.ai_usage_log.insert_one(log_row)
-    ledger = _LEDGER.get()
-    if ledger is not None:
-        ledger.append(
-            {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total_tokens,
-                "counted": counted,
-                "embedding_tokens": embedding_tokens,
-                "llm_calls": llm_calls,
-                "embedding_calls": embedding_calls,
-                "cost": cost,
-                "topup": charged,
-                "credits": credits,
-                "_log": inserted.inserted_id,
-                "_offers": offers,
-            }
-        )
-    inc["usage.ai_daily.total_tokens"] = counted
-    if ai_month.get("month") != month:
-        await db.users.update_one(
-            {"_id": ObjectId(user_id)},
-            {
-                "$set": {
-                    "usage.ai_month": {
-                        "month": month,
-                        "prompt_tokens": 0,
-                        "completion_tokens": 0,
-                        "total_tokens": 0,
-                        "embedding_tokens": 0,
-                        "llm_calls": 0,
-                        "embedding_calls": 0,
-                        "estimated_cost_usd": 0.0,
-                    }
-                }
-            },
-        )
-
-    month_inc = {
-        "usage.ai_month.prompt_tokens": prompt_tokens,
-        "usage.ai_month.completion_tokens": completion_tokens,
-        "usage.ai_month.total_tokens": counted,
-        "usage.ai_month.embedding_tokens": embedding_tokens,
-        "usage.ai_month.llm_calls": llm_calls,
-        "usage.ai_month.embedding_calls": embedding_calls,
-        "usage.ai_month.estimated_cost_usd": cost,
-    }
-
-    await db.users.update_one(
-        {"_id": ObjectId(user_id)},
-        {
-            "$inc": {**inc, **month_inc},
-            "$set": {
-                "usage.ai.last_updated": datetime.now(timezone.utc),
-                "usage.ai.provider_last": provider,
-                "usage.ai.model_last": model,
-                "usage.ai_month.month": month,
-            },
-        },
-    )
+    entry["_log"] = (await db.ai_usage_log.insert_one(log_row)).inserted_id
 
 
 async def record_from_llm_response(
