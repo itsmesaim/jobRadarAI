@@ -136,9 +136,8 @@ class Settings(BaseSettings):
     langsmith_endpoint: str = ""
     langsmith_api_key: str = ""
     langsmith_project: str = "My first app"
-    langsmith_hide_io: bool = (
-        False  # true = traces carry no prompts or answers (use for real user data)
-    )
+    # true = traces also carry prompts and answers, which hold CV text. Made-up data only.
+    langsmith_send_content: bool = False
 
     # Jooble as a job source. Off: no calls, no auto-scoring of its old jobs, not in digests.
     # JOOBLE_ENABLED=true switches it back on (put Jooble back in the Privacy and Terms pages).

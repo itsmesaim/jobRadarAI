@@ -19,7 +19,7 @@ Secrets and infrastructure live in `.env`. **Models, prices, credits, free allow
 | `FREE_SEARCH_LIMIT` / `FREE_RATING_LIMIT` | Freemium caps (defaults 3 / 10). The AI allowance is in credits (default 100 a day, 1000 a month) and is edited in Admin, AI billing. Old `FREE_*_TOKEN_LIMIT` lines are ignored. |
 | `MFA_ENCRYPTION_KEY` | **Required for two-step sign-in.** Fernet key that encrypts TOTP secrets (generation command in `.env.example`). Without it admins cannot use the admin panel. |
 | `DEEPSEEK_API_KEY` | Optional. Without it, DeepSeek is hidden from Settings. |
-| `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | Optional per-call tracing (latency, tokens, errors). Set `LANGSMITH_HIDE_IO=true` to keep CV and job text out of traces. |
+| `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | Optional per-call tracing (latency, tokens, errors). CV and job text stay out of traces unless `LANGSMITH_SEND_CONTENT=true`; never set that with real user data. |
 | `JOOBLE_API_KEY` / `OPENWEBNINJA_API_KEY` | Job sources (ATS boards need no key; JSearch runs on OpenWeb Ninja and is skipped without its key). JSearch limits are in the admin app under Job search usage: `JSEARCH_MONTHLY_CAP` (free requests, 200), `JSEARCH_MONTHLY_TOTAL_CAP` (free + paid, 1000), `JSEARCH_ALLOW_PAID` (off), `JSEARCH_DAILY_LIMIT` (10 extra-role and manual requests per user a day) are the defaults; `JOOBLE_MONTHLY_CAP` and `EXTRA_CALLS_PER_SOURCE` apply to the other sources |
 | `AUTO_CRAWL_INTERVAL_HOURS` / `AUTO_CRAWL_MAX_STORED_PER_CYCLE` | Background crawl + rate cadence (default 12h, 25 new jobs per user per cycle) |
 | `SMTP_*` | Optional - password reset + job reminder emails |

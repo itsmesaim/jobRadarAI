@@ -22,7 +22,6 @@ from odf import teletype
 from odf.opendocument import load as load_odf
 from odf.text import A as OdfLink
 from langchain_core.messages import HumanMessage, SystemMessage
-from langsmith import traceable
 
 from services import cv_truth
 from services.keyword_coverage import skill_limit
@@ -31,6 +30,7 @@ from services.ai_models import ModelUnavailableError, pick_llm
 from services.ai_usage import record_from_llm_response
 from services.llm import get_llm
 from services.prompt_safety import fence
+from services.tracing import trace
 
 log = logging.getLogger(__name__)
 
@@ -521,7 +521,7 @@ def _extract_contact_details(text: str) -> tuple[str | None, str | None]:
     )
 
 
-@traceable(name="parse_cv_with_llm", run_type="llm")
+@trace("parse_cv_with_llm", "llm")
 async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
     user = user or {}
     user_id = str(user.get("_id", "")) or None

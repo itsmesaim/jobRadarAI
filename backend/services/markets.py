@@ -7,10 +7,16 @@ get them built from the old flat fields when read, so nothing needs migrating.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from services.countries import ALIASES, COUNTRIES, canonical_country
+from services.countries import (
+    ALIASES,
+    COUNTRIES,
+    canonical_country,
+    country_from_source,
+)
 from services.places import in_english
 from services.work_rights import _ALIAS, _COUNTRY_WORDS, _canon
 from services.work_rights import has_word as _has
@@ -73,10 +79,16 @@ def split_location(location: str) -> tuple[str, str]:
     text = in_english(location.replace("\u060c", ",")).strip()
     if text.lower() == "remote":
         return "Remote", ""
+    written = _written_countries(text)
     for country, words in _COUNTRY_WORDS.items():
         names = _names(country)
         if not any(_has(text, w) for w in (*words, *names)):
             continue
+        if written and country not in written:  # "London, Ontario" is not the UK
+            if len(written) > 1:
+                continue
+            country = min(written)
+            names = _names(country)
         city = text
         for name in sorted(names, key=len, reverse=True):
             city = re.sub(rf"\b{re.escape(name)}\b", "", city, flags=re.I)
@@ -215,6 +227,34 @@ def _only_cities(where: str) -> bool:
     return set(text.split()) <= _NO_PLACE
 
 
+def _place_parts(job: dict) -> list[tuple[str, frozenset[str]]]:
+    """Each place a job lists ("London / Toronto, ON" is two) and the countries it writes."""
+    country = str(job.get("country") or "")
+    country = country_from_source(country) or country
+    parts = re.split(r"[;/|]", str(job.get("location") or ""))
+    texts = [f"{p} {country}".strip() for p in parts]
+    return [(t, _written_countries(t)) for t in texts]
+
+
+def _in_place(parts: list, country: str, words: list[str]) -> bool:
+    """One of these words, in a part that does not write another country, state or province."""
+    want = _canon(country)
+    return any(
+        (not written or want in written or want == "remote")
+        and any(_has(text, w) for w in words)
+        for text, written in parts
+    )
+
+
+def job_in_country(job: dict, country: str) -> bool:
+    """Does the job's own place say this country, by name, state, province or known city?"""
+    want = _canon(country)
+    parts = _place_parts(job)
+    return any(written == {want} for _, written in parts) or _in_place(
+        parts, want, [*_COUNTRY_WORDS.get(want, []), *_names(want)]
+    )
+
+
 def market_for_job(user: dict, job: dict | None) -> dict | None:
     """The card a job belongs to: the search that found it, else its location text."""
     if not job:
@@ -230,15 +270,14 @@ def market_for_job(user: dict, job: dict | None) -> dict | None:
                 return card
 
     where = " ".join(str(job.get(k) or "") for k in ("location", "country"))
+    parts = _place_parts(job)
     # A named city beats a country word, and "Remote" only wins when nothing else does.
     places = sorted(cards, key=lambda c: c["country"] == "Remote")
     for card in places:
-        if any(_has(where, city) for city in card.get("cities") or []):
+        if _in_place(parts, card["country"], card.get("cities") or []):
             return card
     for card in places:
-        want = _canon(card["country"])
-        words = [*_COUNTRY_WORDS.get(want, []), *_names(want)]
-        if any(_has(where, w) for w in words):
+        if job_in_country(job, card["country"]):
             return card
     if _only_cities(where) and not _named_countries(where):
         for card in places:
@@ -282,37 +321,64 @@ _US_CODES = {
     "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN",
     "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC",
 }  # fmt: skip
-_OTHER_COUNTRIES = {
-    "united states": ["united states", "usa", "us"],
-    "australia": ["australia"],
-    "canada": ["canada"],
-    "germany": ["germany"],
-    "france": ["france"],
-    "spain": ["spain"],
-    "netherlands": ["netherlands"],
-    "india": ["india"],
-    "united kingdom": ["united kingdom", "uk", "england", "scotland", "wales"],
-    "ireland": ["ireland", "ie"],
+# Provinces and states that share a city name with somewhere better known.
+_PROVINCES = {
+    "ontario": "Canada", "quebec": "Canada", "british columbia": "Canada",
+    "alberta": "Canada", "manitoba": "Canada", "saskatchewan": "Canada",
+    "nova scotia": "Canada", "new brunswick": "Canada", "newfoundland": "Canada",
+    "prince edward island": "Canada", "yukon": "Canada", "nunavut": "Canada",
+    "northwest territories": "Canada",
+    "new south wales": "Australia", "queensland": "Australia", "tasmania": "Australia",
+    "new england": "United States",
 }  # fmt: skip
+# NL, PE and SK are left out: they are also the Netherlands, Peru and Slovakia.
+_CODES = {
+    **dict.fromkeys(_US_CODES, "united states"),
+    **dict.fromkeys("ON QC BC AB MB NS NB NU YT".split(), "canada"),
+    **dict.fromkeys("NSW VIC QLD TAS ACT".split(), "australia"),
+    "GB": "united kingdom",
+    "IE": "ireland",
+}
+# A US state code that is also this country, or a state in it. Its known city decides.
+_CODE_TWINS = {
+    "CA": "canada",
+    "DE": "germany",
+    "IN": "india",
+    "IL": "israel",
+    "WA": "australia",
+}
+# US cities named after a province.
+_US_CITY = re.compile(
+    r"^\W*(?:ontario\W+(?:CA|california)|new brunswick\W+(?:NJ|new jersey))\b", re.I
+)
+# "ON" as its own part, after a comma ("ON N6A 1B7"), or last after a name ("London ON").
+_CODE = re.compile(
+    r"(?:^|[,;/|()\-])\s*([A-Z]{2,3})(?=\s*(?:$|[,;/|()\-]))"
+    r"|,\s*([A-Z]{2,3})\b"
+    r"|(?<=[a-z])\s+([A-Z]{2,3})(?=\s*(?:$|[,;/|()]|\d))"
+)
+
+
+def _code_countries(where: str, named: set[str]) -> set[str]:
+    """The countries meant by state and province codes. `named`: those written in full."""
+    found = {m.group(m.lastindex) for m in _CODE.finditer(where)} & set(_CODES)
+    out = {_CODES[c] for c in found if c not in _CODE_TWINS}
+    for code in found & set(_CODE_TWINS):
+        twin = _CODE_TWINS[code]
+        cities = [*_COUNTRY_WORDS.get(twin, []), *_cities_of(twin)]
+        here = twin in named | out or any(_has(where, c) for c in cities)
+        out.add(twin if here else "united states")
+    return out
 
 
 def names_other_country(location: str, card: dict) -> bool:
-    """True when the location text names a country or US state that is not the card's.
+    """True when the location text names a country, state or province that is not the card's.
 
     "Dublin, Ohio" and "Dublin, OH, United States" both contain "Dublin", which a
     Dublin, Ireland card matches by city name alone. A named state or country that
     belongs somewhere else settles it. Used by the company-board gate only."""
-    want = _canon(card.get("country") or "")
-    named: set[str] = set()
-    if any(_has(location, st) for st in _US_STATES):
-        named.add("united states")
-    for part in re.split(r"[,/|]", location):
-        if part.strip() in _US_CODES:  # "OH", "CA": only as its own comma part
-            named.add("united states")
-    for country, words in _OTHER_COUNTRIES.items():
-        if any(_has(location, w) for w in words):
-            named.add(country)
-    return bool(named) and want not in named
+    named = _written_countries(location)
+    return bool(named) and _canon(card.get("country") or "") not in named
 
 
 def in_the_us(location: str) -> bool:
@@ -325,7 +391,7 @@ def in_the_us(location: str) -> bool:
         return False
     if any(_has(location, st) for st in _US_STATES):
         return True
-    return any(part.strip() in _US_CODES for part in re.split(r"[,/|]", location))
+    return "united states" in _written_countries(location)
 
 
 _EU = (
@@ -440,6 +506,7 @@ def _phrases() -> list[tuple[str, frozenset[str]]]:
         _words(state): frozenset(["United States"])
         for state in _US_STATES - {"georgia"}
     }
+    out |= {name: frozenset([country]) for name, country in _PROVINCES.items()}
     out |= {
         _words(name): frozenset(c.strip() for c in countries.split(","))
         for name, countries in _REGIONS.items()
@@ -447,21 +514,23 @@ def _phrases() -> list[tuple[str, frozenset[str]]]:
     return sorted(out.items(), key=lambda item: len(item[0]), reverse=True)
 
 
-def _written_countries(where: str) -> set[str]:
-    """The countries a location names through a country, region or US state."""
+@lru_cache(maxsize=4096)
+def _written_countries(where: str) -> frozenset[str]:
+    """The countries a location names through a country, region, state or province."""
     where = in_english(where)
+    if _US_CITY.search(where):
+        return frozenset(["united states"])
     text = f" {_words(where)} "
     found: set[str] = set()
     for phrase, countries in _PHRASES:
         if f" {phrase} " in text:
             found |= countries
             text = text.replace(f" {phrase} ", " | ")
-    if any(part.strip() in _US_CODES for part in re.split(r"[,/|()\-]", where)):
-        found.add("United States")
-    return {_canon(c) for c in found}
+    named = {_canon(c) for c in found}
+    return frozenset(named | _code_countries(where, named))
 
 
-def _named_countries(where: str) -> set[str]:
+def _named_countries(where: str) -> set[str] | frozenset[str]:
     """The countries a location names. A city only counts when no country, region or state
     is written ("Dublin, Ohio" is not Ireland)."""
     return _written_countries(where) or {

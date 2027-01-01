@@ -45,12 +45,12 @@ const STATUSES: JobStatus[] = [
 
 const STATUS_COLORS: Record<JobStatus, string> = {
   NEW: "var(--text-muted)",
-  SAVED: "#3b82f6",
+  SAVED: "var(--status-saved)",
   APPLIED: "var(--accent)",
   INTERVIEWING: "var(--warning)",
   OFFER: "var(--success)",
   REJECTED: "var(--danger)",
-  FOLLOWUP: "#f97316",
+  FOLLOWUP: "var(--status-followup)",
   HALF_APPLIED: "var(--purple)",
 };
 
@@ -375,9 +375,8 @@ export function JobCard({
     <>
       <div
         onClick={openChat}
-        className="card card-hover job-card"
+        className={`card card-hover job-card${job.auto_reject ? " is-rejected" : ""}`}
         style={{
-          opacity: job.auto_reject ? 0.45 : 1,
           borderLeft: `3px solid ${borderColor}`,
           cursor: "pointer",
         }}

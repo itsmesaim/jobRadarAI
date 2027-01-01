@@ -22,7 +22,7 @@
     --gray-200: #e1e4ef;
     --gray-300: #cdd2e2;
     --gray-400: #9ca3b8;
-    --gray-500: #6a7186;
+    --gray-500: #636a7d;
     --gray-600: #555c70;
     --gray-700: #3c4254;
     --gray-800: #262b3a;
@@ -71,17 +71,17 @@
        ClearanceStamp/headings/hero reference them, but no longer a separate
        ink/stamp palette (reverted per feedback: too neon-teal/gold). */
     --ink-900: var(--gray-900);
-    --stamp-teal: #1f8a5c;
+    --stamp-teal: #1b7850;
     --visa-gold: #7a5a14;
     --stamp-red: #c0392b;
 
     --accent: #3a55e0;
     --accent-hover: #2c46c8;
     --accent-light: #e8edff;
-    --success: #1f8a5c;
+    --success: #1b7850;
     --success-bg: #e5f4ec;
     --success-border: #b4dcc7;
-    --warning: #a8670f;
+    --warning: #975d0d;
     --warning-bg: #fbf0de;
     --warning-border: #ebcf9e;
     --danger: #c0392b;
@@ -89,6 +89,9 @@
     --danger-border: #f0c3bc;
     --purple: #5b4ba8;
     --purple-bg: #efedf8;
+    --status-saved: #2f67c4;
+    --status-followup: #ac4f0f;
+    --score-low: #b84509;
 
     --shadow-sm: 0 1px 2px rgba(20, 30, 80, 0.05);
     --shadow: 0 1px 3px rgba(20, 30, 80, 0.07);
@@ -144,6 +147,9 @@
     --danger-border: #55302b;
     --purple: #a9a0f0;
     --purple-bg: #1f1c3a;
+    --status-saved: #3b82f6;
+    --status-followup: #f97316;
+    --score-low: #ea580c;
 
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
@@ -235,6 +241,28 @@
     border-color: var(--border-strong);
     box-shadow: var(--shadow);
     transform: translateY(-1px);
+  }
+
+  /* Fading the text made it too pale to read in light mode, so the card turns grey instead. */
+  .job-card.is-rejected {
+    background: var(--bg-secondary);
+  }
+
+  .dark .job-card.is-rejected {
+    background: var(--bg-card);
+    opacity: 0.45;
+  }
+
+  .pack-cost {
+    font-weight: 400;
+  }
+
+  .dark .pack-cost {
+    opacity: 0.8;
+  }
+
+  .dark .score-suffix {
+    opacity: 0.65;
   }
 
   .job-card-title {
@@ -6879,6 +6907,10 @@
   border-top: 1px solid var(--border);
 }
 .mkt.is-off .mkt-sec {
+  background: var(--bg-secondary);
+}
+.dark .mkt.is-off .mkt-sec {
+  background: none;
   opacity: 0.55;
 }
 .mkt-q {

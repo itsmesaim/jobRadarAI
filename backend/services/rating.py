@@ -20,7 +20,6 @@ from datetime import datetime, timezone
 
 from bson import ObjectId
 from langchain_core.messages import HumanMessage, SystemMessage
-from langsmith import traceable
 from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 
@@ -58,6 +57,7 @@ from services.limits import (
     refund_rating,
     release_task,
 )
+from services.tracing import trace
 from services.vectorstore import build_faiss_index, chunk_text, retrieve_top_k
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
@@ -1066,7 +1066,6 @@ def _languages_and_certs(structured: dict) -> str:
     )
 
 
-@traceable(name="rate_job_for_user", run_type="chain")
 async def _current_calibration(job: dict, user: dict) -> tuple[dict, dict]:
     """The rules and this job's feedback as they are now: a caller (the "rate all" queue)
     may hold copies from before the candidate deleted something."""
@@ -1094,6 +1093,7 @@ async def _current_calibration(job: dict, user: dict) -> tuple[dict, dict]:
     return job, user
 
 
+@trace("rate_job_for_user")
 async def rate_job_for_user(job: dict, user: dict) -> dict:
     # Salary is not used to score or reject jobs; hard_disqualify() is kept only
     # for scripts/diagnose_matching.py.
@@ -1863,7 +1863,7 @@ async def _record_auto_score(user_id: str, result: dict) -> None:
     )
 
 
-@traceable(name="rate_all_jobs", run_type="chain")
+@trace("rate_all_jobs")
 async def _rate_all(
     user: dict,
     queue_filter: dict | None = None,
@@ -2136,7 +2136,7 @@ async def _rate_all(
 # ── Roast mode ────────────────────────────────────────────────────────────────
 
 
-@traceable(name="roast_job_fit", run_type="chain")
+@trace("roast_job_fit")
 async def roast_job_fit(job: dict, user: dict) -> dict:
     cv = user.get("cv", {})
     structured = cv.get("structured", {})
@@ -2196,7 +2196,7 @@ Experience: {json.dumps(structured.get("experience", []))}
 # ── Job brief ─────────────────────────────────────────────────────────────────
 
 
-@traceable(name="generate_job_brief", run_type="chain")
+@trace("generate_job_brief")
 async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
     cv = user.get("cv", {})
     structured = cv.get("structured", {})

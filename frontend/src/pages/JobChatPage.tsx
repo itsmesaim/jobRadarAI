@@ -1830,7 +1830,7 @@ function JobChat() {
               >
                 {packBusy ? <Loader size={14} className="animate-spin" /> : <Sparkles size={14} />}
                 {checkingText ?? "Build CV + cover"}
-                {packCost && <span style={{ opacity: 0.8, fontWeight: 400 }}>· {packCost}</span>}
+                {packCost && <span className="pack-cost">· {packCost}</span>}
               </button>
             )}
           </div>

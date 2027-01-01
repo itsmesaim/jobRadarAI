@@ -304,7 +304,7 @@ ISO_CODES: dict[str, str] = {
 }  # fmt: skip
 _COUNTRY_OF_CODE = {code: name for name, code in ISO_CODES.items()}
 
-_NOT_THE_COUNTRY = ("new mexico", "panama city")
+_NOT_THE_COUNTRY = ("new mexico", "panama city", "new south wales")
 _NAMES_LONGEST_FIRST = sorted(
     [*ISO_CODES, *(a for a in ALIASES if len(a) >= 4)], key=len, reverse=True
 )

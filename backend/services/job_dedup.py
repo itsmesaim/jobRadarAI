@@ -10,7 +10,7 @@ from collections import defaultdict
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from services.countries import ISO_CODES, canonical_country, code_in_text
-from services.markets import _US_CODES, _US_STATES
+from services.markets import _US_CODES, _US_STATES, _written_countries
 from services.places import in_english
 from services.work_rights import _COUNTRY_WORDS, has_word
 
@@ -168,6 +168,9 @@ def _country_codes(location: str) -> set[str]:
             codes |= {"us"} if part in _US_CODES else set()
     if any(has_word(text, state) for state in _US_STATES):
         codes.add("us")
+    written = _written_countries(text)
+    if not codes and len(written) == 1:  # "London, ON" is not the London in the UK
+        codes.add(ISO_CODES.get(canonical_country(min(written)) or "", ""))
     if not codes:
         for country, words in _COUNTRY_WORDS.items():
             if any(has_word(text, w) for w in words):

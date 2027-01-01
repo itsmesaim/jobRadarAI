@@ -60,7 +60,7 @@ export function ScoreBadge({ score, size = "sm", loading = false, insufficient }
       : score >= 6
         ? "var(--warning)"
         : score >= 4
-          ? "#ea580c"
+          ? "var(--score-low)"
           : "var(--danger)";
 
   const bg =
@@ -99,7 +99,9 @@ export function ScoreBadge({ score, size = "sm", loading = false, insufficient }
       }}
     >
       {score}
-      <span style={{ fontSize: suffixSize, fontWeight: 500, opacity: 0.65 }}>/10</span>
+      <span className="score-suffix" style={{ fontSize: suffixSize, fontWeight: 500 }}>
+        /10
+      </span>
     </span>
   );
 }

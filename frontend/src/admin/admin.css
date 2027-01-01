@@ -721,7 +721,7 @@ small.is-bad {
   border-color: var(--danger-border);
   color: var(--danger);
 }
-.ops-chip.is-off {
+.dark .ops-chip.is-off {
   opacity: 0.7;
 }
 .ops-dot {
@@ -755,6 +755,10 @@ small.is-bad {
   padding: 16px 18px;
 }
 .ops-msg.is-done {
+  background: var(--bg-secondary);
+}
+.dark .ops-msg.is-done {
+  background: var(--bg-card);
   opacity: 0.62;
 }
 .ops-msg-head {
@@ -858,6 +862,10 @@ small.is-bad {
   gap: 8px;
 }
 .ops-news-item.is-off {
+  background: var(--bg-secondary);
+}
+.dark .ops-news-item.is-off {
+  background: var(--bg-card);
   opacity: 0.6;
 }
 .ops-item-head {

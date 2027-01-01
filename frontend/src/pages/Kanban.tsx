@@ -31,10 +31,10 @@ import type { Job, JobStatus } from "../types";
 
 const COLUMNS: { status: JobStatus; label: string; color: string }[] = [
   { status: "NEW", label: "New", color: "var(--text-muted)" },
-  { status: "SAVED", label: "Saved", color: "#3b82f6" },
+  { status: "SAVED", label: "Saved", color: "var(--status-saved)" },
   { status: "HALF_APPLIED", label: "Half applied", color: "var(--purple)" },
   { status: "APPLIED", label: "Applied", color: "var(--accent)" },
-  { status: "FOLLOWUP", label: "Follow up", color: "#f97316" },
+  { status: "FOLLOWUP", label: "Follow up", color: "var(--status-followup)" },
   { status: "INTERVIEWING", label: "Interviewing", color: "var(--warning)" },
   { status: "OFFER", label: "Offer", color: "var(--success)" },
   { status: "REJECTED", label: "Rejected", color: "var(--danger)" },

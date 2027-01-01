@@ -159,9 +159,9 @@ def in_country(job: dict, country: str) -> bool:
     want = _canon(country)
     if not want:
         return True
-    where = " ".join(str(job.get(k) or "") for k in ("location", "country")).lower()
-    words = _COUNTRY_WORDS.get(want, [want])
-    return any(has_word(where, w) for w in words)
+    from services.markets import job_in_country  # markets imports this module
+
+    return job_in_country(job, want)
 
 
 def _answer(user: dict, job: dict | None) -> tuple[str, str, bool]:
