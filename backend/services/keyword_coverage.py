@@ -500,19 +500,27 @@ def shows_experience(note: str, skill: str = "") -> bool:
 # "PostgreSQL (familiar)" or "Go - basic", as one entry of a list.
 # ponytail: a limit written as a heading ("Familiar: PostgreSQL") is not read; the pack
 # keeps CV category names, so it stays under that heading.
-_NOTED = re.compile(
-    r"([^,;:\n\"()\[\]{}|\u2022]+?)\s*(?:\(([^()\n]{2,80})\)|"
-    r"\s[-\u2013\u2014]\s*([A-Za-z ]{4,30})(?=[,;\n\"]|$))"
+_NOTE = re.compile(
+    r"\(([^()\n]{2,80})\)|" r"\s[-\u2013\u2014]\s*([A-Za-z ]{4,30})(?=[,;\n\"]|$)"
 )
+_ENTRY_END = re.compile(r"[,;:\n\"()\[\]{}|\u2022]")
 
 
 def _limits(text: str) -> list[tuple[str, str]]:
-    """(what is limited, the note) for each limiting note in `text`."""
-    return [
-        (m[1].strip(), (m[2] or m[3]).strip())
-        for m in _NOTED.finditer(text or "")
-        if _LIMIT.search((m[2] or m[3]).strip())
-    ]
+    """(what is limited, the note) for each limiting note in `text`. Looks for the note
+    first, then back to its name: the other way round, one long line freezes the app."""
+    text, out, end, at = text or "", [], 0, 0
+    while m := _NOTE.search(text, at):
+        named = _ENTRY_END.split(text[end : m.start()].rstrip())[-1]
+        named = " ".join(named.split())
+        if named:
+            note = (m[1] or m[2]).strip()
+            if _LIMIT.search(note):
+                out.append((named, note))
+            end = at = m.end()
+        else:  # a note on nothing: there may be an entry inside it
+            end, at = m.start(), m.start() + 1
+    return out
 
 
 def skill_limit(item: str, text: str) -> str | None:

@@ -3,15 +3,18 @@
 
 import asyncio
 import io
+import json
 import signal
 import time
 import zipfile
+from types import SimpleNamespace
 
 import fitz
 import pytest
 from docx import Document
 
 from services import cv_parser, job_age, jd_extract, url_fetch
+from services.keyword_coverage import skill_limit
 from services.latex_template_safe import sanitize_and_validate_latex
 from services.sandbox import run_limited
 from tests.test_refunds import _usage, client  # noqa: F401
@@ -166,7 +169,9 @@ async def _longest_freeze(work):
 
     ticking = asyncio.ensure_future(tick())
     try:
-        return await work, worst
+        result = await work
+        await asyncio.sleep(0.05)  # lets tick() see a freeze at the very end
+        return result, worst
     finally:
         done = True
         await ticking
@@ -252,3 +257,97 @@ def test_an_odt_that_unpacks_to_far_too_much_is_refused():
     with pytest.raises(ValueError) as refused:
         cv_parser.extract_text_from_odt(out.getvalue())
     assert str(refused.value) == cv_parser._TOO_BIG
+
+
+# ── The text of a CV, up to MAX_CV_CHARS ────────────────────────────────
+
+CV_TEXTS = {
+    "blank lines": "\n",
+    "dash lines": "-\n",
+    "space lines": " \n",
+    "spaces": " ",
+    "one long word": "a",
+    "one long rule": "-",
+    "one long line": "a ",
+    "dots": "a.",
+    "digits": "1-",
+    "headings": "Awards\n",
+    "notes": "a (basic) ",
+}
+
+
+def _read_cv_text(text):
+    parsed = {
+        "skills": [{"category": "Code", "items": ["Python", "Go"]}],
+        "experience": [{"title": "Dev", "company": "Acme", "start": "2019"}],
+    }
+    cv_parser._redact_contact_details(text)
+    cv_parser._extract_contact_details(text)
+    cv_parser.keep_limits(parsed, text)
+    cv_parser._lost_parts(parsed, text)
+
+
+@pytest.mark.parametrize("piece", CV_TEXTS.values(), ids=list(CV_TEXTS))
+def test_reading_the_text_of_a_cv_is_quick(piece):
+    text = _fill(piece, cv_parser.MAX_CV_CHARS)
+    _quick(_read_cv_text, text)
+    _quick(_read_cv_text, f"Awards{text}x")
+
+
+@pytest.mark.parametrize("name", ["_OTHER_HEAD", "_DISSERTATION", "_LEADERSHIP_HEAD"])
+@pytest.mark.parametrize("piece", ["\n", "-\n"])
+def test_each_heading_pattern_is_quick_on_blank_lines(name, piece):
+    _quick(getattr(cv_parser, name).search, _fill(piece, cv_parser.MAX_CV_CHARS))
+
+
+@pytest.mark.parametrize("rule", ["\n", "\n\n\n", "\n------\n", "\n\n* * *\n- "])
+def test_a_section_under_a_blank_or_ruled_line_is_still_seen(rule):
+    lost = cv_parser._lost_parts({}, f"Riley\n\n- AWARDS -{rule}Best Newcomer 2020\n")
+    assert len(lost) == 1 and '"AWARDS"' in lost[0]
+
+
+def test_a_heading_match_stays_on_its_line():
+    text = "\n\n  Awards  \n\n  Thesis :\n\nVolunteering\n\n"
+    for name in ("_OTHER_HEAD", "_DISSERTATION", "_LEADERSHIP_HEAD"):
+        assert "\n" not in getattr(cv_parser, name).search(text)[0]
+
+
+def test_every_address_is_still_masked():
+    text = "a.b+c@mail.example.com, x@y.ie+z@w.ie"
+    assert "@" not in cv_parser._redact_contact_details(text)
+
+
+@pytest.mark.parametrize(
+    "text, limit",
+    [
+        ("Rust, Go (familiar)", "familiar"),
+        ("Go\n(basic)", "basic"),
+        ("Go - basic, Rust", "basic"),
+        ("Rust and   Go (coursework)", "coursework"),
+        ("Go (5 years), Rust (basic)", None),
+        ("Go, (basic)", None),
+    ],
+)
+def test_a_limit_on_a_skill_is_still_found(text, limit):
+    assert skill_limit("Go", text) == limit
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("piece", ["x\n", "a (basic) "])
+async def test_checking_a_long_cv_with_many_skills_does_not_freeze_the_app(
+    monkeypatch, piece
+):
+    class Model:
+        async def ainvoke(self, messages):
+            items = [f"Skill{n}" for n in range(30)]
+            skills = [{"category": "Code", "items": items}]
+            return SimpleNamespace(content=json.dumps({"skills": skills}))
+
+    async def pick(*a, **k):
+        return SimpleNamespace(llm=Model(), provider="openai", model="fake")
+
+    monkeypatch.setattr(cv_parser, "pick_llm", pick)
+    text = _fill(piece, cv_parser.MAX_CV_CHARS).encode()
+    (_, cv), freeze = await _longest_freeze(cv_parser.process_cv(text, "txt"))
+    assert any("Skill29" in w for w in cv["parse_warnings"])
+    assert freeze < 1, freeze

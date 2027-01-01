@@ -78,34 +78,57 @@ def _attribution_line(user: dict) -> str:
     return f"Built by {settings.app_name.replace(' ', '')} ({settings.frontend_url.rstrip('/')}) for {name} on {when}"
 
 
-# What a CV and a letter must follow: the same text for the step that writes the draft and
-# the step that fixes it.
-_WRITING_RULES = """
-Rules:
-- Never use an em dash (the long dash). Use a comma, a colon, or a normal hyphen. Em dashes read as AI-written.
+# Rules that the text copied for another AI (rating.generate_job_brief) has too.
+FACT_RULES = """- Never use an em dash (the long dash). Use a comma, a colon, or a normal hyphen. Em dashes read as AI-written.
 - Never add a tail saying why, how, for whom or with what result unless MASTER CV says it. A short
   bullet that stops where the fact stops is correct.
 - MASTER CV is the only source of truth. Never invent skills, tools, metrics, job titles, or projects.
-- Do not add numbers (%, counts, latency, scale) unless they appear verbatim in MASTER CV bullets or summary.
-- tailored_experience: ONE entry per real MASTER CV experience role, `company` must exactly match a
+- Do not add numbers (%, counts, latency, scale) unless they appear verbatim in MASTER CV bullets or summary."""
+EXPERIENCE_RULE = """ONE entry per real MASTER CV experience role, `company` must exactly match a
   MASTER CV company, NEVER drop a role. At least 3 bullets per role where MASTER CV has 3+ real
   bullets to draw from for that specific role (more bullets for the most recent/relevant role,
   fewer than 3 only when MASTER CV genuinely has fewer than 3 bullets for that role, never pad or
   invent to hit a count). A short leadership/lead line near Education still counts as a role if it
-  has its own company/context in MASTER CV, include it too, don't drop it for being brief.
-- Tailoring is choosing and ordering. Keep each bullet's own wording. Change it only to use the
+  has its own company/context in MASTER CV, include it too, don't drop it for being brief."""
+TAILORING_RULE = """- Tailoring is choosing and ordering. Keep each bullet's own wording. Change it only to use the
   posting's term for something that bullet already states; if there is no such term, return the
   bullet word for word. Put the most relevant bullets and projects first. One bullet rephrases one
-  MASTER CV bullet. Set has_real_metric True only when the bullet's number is in MASTER CV.
-- Tense: write work from a job that has ended in the past tense. Present tense only for a role
-  that runs to Present.
-- cover_letter: separate fields, each different content, a real hiring-manager letter, not a
-  form. Lead with the match, prove it, close on this job's actual work. THE LETTER NEVER MENTIONS
+  MASTER CV bullet."""
+TENSE_RULE = """- Tense: write work from a job that has ended in the past tense. Present tense only for a role
+  that runs to Present."""
+LETTER_GAP_RULE = """THE LETTER NEVER MENTIONS
   A MISSING SKILL, TOOL OR EXPERIENCE: no "I have not used X", no "limited experience", no "though I
   am new to", no "yet", no admission of any kind. If the candidate lacks something, the letter
-  simply does not bring it up and builds on what the candidate does have. Gaps go only in
+  simply does not bring it up and builds on what the candidate does have."""
+PROJECT_COUNT_RULE = """pick 3-4 MASTER CV projects for this JD.
+  Default 4-5 tailored bullets per project (MASTER CV may have 6-7, trim to the JD-relevant ones).
+  If the project is a strong match for this JD (core stack or domain overlap), keep 5-6.
+  If MASTER CV has fewer than 4 bullets for that project, return only those: never pad."""
+PROJECT_TIER_RULE = """- Tier every candidate project Production (live/deployed, real or informal users) > Academic
+      (coursework/dissertation, no live users) > Toy (small CRUD/tutorial builds). Prefer Production
+      first. Use an Academic project only when it's the single best match for a specific JD
+      requirement. Never lead with a Toy project."""
+MISSING_TOOL_RULE = """if the JD names a tool the
+  candidate lacks (e.g. JD wants Flask, MASTER CV only has FastAPI), NEVER write "I have FastAPI
+  and Flask" or any phrasing that claims the missing tool directly, that is fabrication. Either
+  name only the real tool (FastAPI), or use honest transferable-skill language ("FastAPI-based
+  REST API work") without ever naming the tool the candidate doesn't have."""
+SKILL_LIMIT_RULE = """Keep a limit MASTER CV
+  puts on a skill, such as "(familiar)" or "(coursework)", and never call that skill strong, deep or
+  advanced anywhere in the CV or the letter."""
+
+# What a CV and a letter must follow: the same text for the step that writes the draft and
+# the step that fixes it.
+_WRITING_RULES = f"""
+Rules:
+{FACT_RULES}
+- tailored_experience: {EXPERIENCE_RULE}
+{TAILORING_RULE} Set has_real_metric True only when the bullet's number is in MASTER CV.
+{TENSE_RULE}
+- cover_letter: separate fields, each different content, a real hiring-manager letter, not a
+  form. Lead with the match, prove it, close on this job's actual work. {LETTER_GAP_RULE} Gaps go only in
   gaps_named, which is a private list the candidate reads and the employer never sees.
-    - LENGTH_RULE
+    - {cover_letter.LENGTH_RULE}
     - strongest_match: 2-3 sentences, the single strongest unambiguous match, stated as fact, no
       "excited", no "aligns with"/"aligns directly".
     - concrete_example: 4-6 sentences. Map at least TWO distinct MASTER CV proof points to the JD's own
@@ -127,15 +150,9 @@ Rules:
   FIT SCORE >= 8 leads with the single strongest technical match as fact; FIT SCORE 6-7 still
   leads with a real match first.
 - honest_notes: 1-3 caveats (e.g. structural mismatch, thin JD). No invented positives.
-- selected_projects: separately from tailored_experience, pick 3-4 MASTER CV projects for this JD.
-  Default 4-5 tailored bullets per project (MASTER CV may have 6-7, trim to the JD-relevant ones).
-  If the project is a strong match for this JD (core stack or domain overlap), keep 5-6.
-  If MASTER CV has fewer than 4 bullets for that project, return only those: never pad.
+- selected_projects: separately from tailored_experience, {PROJECT_COUNT_RULE}
   Same XYZ/X-Z rephrasing rule as above, using ONLY facts from that specific MASTER CV project:
-    - Tier every candidate project Production (live/deployed, real or informal users) > Academic
-      (coursework/dissertation, no live users) > Toy (small CRUD/tutorial builds). Prefer Production
-      first. Use an Academic project only when it's the single best match for a specific JD
-      requirement. Never lead with a Toy project.
+    {PROJECT_TIER_RULE}
     - Match project diversity to what the JD actually values, if it asks for range across
       paradigms/stacks, don't default to several similar CRUD-flavored projects; surface
       genuinely different technical territory (real-time systems, ML-from-scratch, ops platforms)
@@ -151,19 +168,13 @@ Rules:
   already somewhere in MASTER CV (summary, experience, or projects). A longer summary is a failed
   draft even if every sentence is honest, cut it down to 2-4 before returning it. This is the field
   most likely to accidentally fabricate a tool name, because it's free text instead of a
-  validated list like selected_skills, watch this specifically: if the JD names a tool the
-  candidate lacks (e.g. JD wants Flask, MASTER CV only has FastAPI), NEVER write "I have FastAPI
-  and Flask" or any phrasing that claims the missing tool directly, that is fabrication. Either
-  name only the real tool (FastAPI), or use honest transferable-skill language ("FastAPI-based
-  REST API work") without ever naming the tool the candidate doesn't have. Before finalizing this
+  validated list like selected_skills, watch this specifically: {MISSING_TOOL_RULE} Before finalizing this
   field, re-check every named tool/tech word in it against Skills/Experience/Projects above, one
   at a time.
 - selected_skills: for EACH MASTER CV skills category, use the EXACT category name shown under
   "Skills:" in MASTER CV above, copy it character for character, never invent a new category label
   (e.g. if MASTER CV shows "Cloud & DevOps", use that, not "Cloud Technologies" or "DevOps"). Trim
-  `items` to the skills actually relevant to this JD, never invent a skill. Keep a limit MASTER CV
-  puts on a skill, such as "(familiar)" or "(coursework)", and never call that skill strong, deep or
-  advanced anywhere in the CV or the letter. A category with nothing
+  `items` to the skills actually relevant to this JD, never invent a skill. {SKILL_LIMIT_RULE} A category with nothing
   relevant to this JD can be omitted entirely.
 
 Write everything in English, also when the JD or MASTER CV is in another language: translate
@@ -174,9 +185,7 @@ WORDING FOR THE CANDIDATE: everything you write that the candidate will read (ho
 ats_fixes, issue reasons, summary, bullets, cover letter) calls their background "your CV".
 Never write MASTER CV, MASTER_CV, KEEP_TERMS, backstop, humanizer, drafter, the tier names
 R1, R2 or R3, or any field name.
-""".strip().replace(
-    "LENGTH_RULE", cover_letter.LENGTH_RULE
-)
+""".strip()
 
 
 DRAFT_SYSTEM_PROMPT = (

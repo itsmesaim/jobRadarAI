@@ -9,6 +9,7 @@ The structured JSON is what gets stored in MongoDB and used
 for rating + CV tailoring in Week 2.
 """
 
+import asyncio
 import codecs
 import io
 import logging
@@ -503,7 +504,8 @@ def search_skills_from_cv(skills: list) -> list[str]:
 
 # One line only: a match across lines glued a date range to the number below it.
 _PHONE_RE = re.compile(r"\+?\d(?:[\d\-.()]|[^\S\r\n]){7,}\d")
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+# 64 is the longest name an address may have. Without an end, a long line freezes the app.
+_EMAIL_RE = re.compile(r"[\w.+-]{1,64}@[\w-]+\.[\w.-]+")
 _MINOR_HONOURS_RE = re.compile(
     r"\b(minor|honours|honors|concentration)\b", re.IGNORECASE
 )
@@ -590,7 +592,8 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
     # instead of the gap staying invisible (surfaced via Settings' existing CV review
     # banner for auto-filled fields).
     parsed.pop("parse_warnings", None)  # ours to fill, never the model's
-    keep_limits(parsed, raw_text)
+    # In a thread: with many skills and a long CV these take seconds.
+    await asyncio.to_thread(keep_limits, parsed, raw_text)
     warnings = _lost_parts(parsed, raw_text)
     for section in _ENTRIES:
         value = answer.get(section)
@@ -834,7 +837,9 @@ def cv_is_english(structured: dict) -> bool:
 
 def keep_limits(parsed: dict, raw_text: str) -> None:
     """Put back a limit ("(familiar)", "(coursework)") the model dropped from a skill."""
-    text = re.sub(r"[ \t]*\n[ \t]*(?=[a-z])", " ", raw_text)  # a note over two lines
+    text = re.sub(  # a note over two lines
+        r"(?<![ \t])[ \t]*\n[ \t]*(?=[a-z])", " ", raw_text
+    )
     for group in parsed.get("skills") or []:
         if isinstance(group, dict) and isinstance(group.get("items"), list):
             group["items"] = [
@@ -849,20 +854,26 @@ def keep_limits(parsed: dict, raw_text: str) -> None:
             ]
 
 
+# Each of these stays on one line: \W also takes line breaks, and then thousands of blank
+# lines freeze the app.
 _LEADERSHIP_HEAD = re.compile(
-    r"^\W*(?:leadership|volunteer(?:ing)?|positions? of responsibility|"
-    r"extra-?curricular(?: activities)?)(?: (?:experience|roles?|work))?\W*$",
+    r"^[^\w\n]*(?:leadership|volunteer(?:ing)?|positions? of responsibility|"
+    r"extra-?curricular(?: activities)?)(?: (?:experience|roles?|work))?[^\w\n]*$",
     re.I | re.M,
 )
-_DISSERTATION = re.compile(r"^\W*(?:\w+ )?(?:dissertation|thesis)\s*:", re.I | re.M)
+_DISSERTATION = re.compile(
+    r"^[^\w\n]*(?:\w+ )?(?:dissertation|thesis)[^\S\n]*:", re.I | re.M
+)
 
+
+_NEXT_TEXT = re.compile(r"\w.*")  # the rest of the next line that says something
 
 # A heading of a section that has no field of its own.
 _OTHER_HEAD = re.compile(
-    r"^\W*((?:(?:selected|professional|key|honou?rs(?: and| &)?)\s+)?"
+    r"^[^\w\n]*((?:(?:selected|professional|key|honou?rs(?: and| &)?)[^\S\n]+)?"
     r"(?:publications?|papers|awards?|prizes|scholarships?|achievements|memberships?|affiliations|"
     r"patents?|conferences?|talks|courses|training|interests|hobbies)"
-    r"(?:\s*(?:and|&|,)\s*[a-z]+)?)\W*$",
+    r"(?:[^\S\n]*(?:and|&|,)[^\S\n]*[a-z]+)?)[^\w\n]*$",
     re.I | re.M,
 )
 
@@ -870,13 +881,12 @@ _OTHER_HEAD = re.compile(
 def _lost_parts(parsed: dict, raw_text: str) -> list[str]:
     """What the text plainly has and the parsed CV has no trace of."""
     out = []
-    read = re.findall(r"\w+", _plain_text(parsed).casefold())
+    read = set(re.findall(r"\w+", _plain_text(parsed).casefold()))
     titles = " ".join(s["title"] for s in parsed.get("other_sections") or []).casefold()
     for head in _OTHER_HEAD.finditer(raw_text):
         name = head[1].strip()
-        under = re.findall(
-            r"\w+", raw_text[head.end() :].strip().split("\n")[0].casefold()
-        )
+        line = _NEXT_TEXT.search(raw_text, head.end())
+        under = re.findall(r"\w+", line[0].casefold()) if line else []
         if name.casefold() in titles or not under:
             continue
         if sum(w in read for w in under) < 0.7 * len(under):
@@ -983,7 +993,7 @@ async def process_cv(
             CV_NOT_ENGLISH,
             *structured.get("parse_warnings", []),
         ]
-    if wrong := cv_truth.unsupported(structured, raw_text):
+    if wrong := await asyncio.to_thread(cv_truth.unsupported, structured, raw_text):
         structured["parse_warnings"] = structured.get("parse_warnings", []) + wrong
     return raw_text, structured
 

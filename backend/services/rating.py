@@ -26,7 +26,7 @@ from pymongo import ReturnDocument
 
 from database import get_database
 from services.jd_text import fit_jd, is_cut_off, no_short_previews
-from services.markets import market_for_job, salary_text
+from services.markets import market_for_job, salary_text, spelling_rule
 from services.job_filters import above_level, not_level_hidden
 from services.job_age import age_bucket, age_prefs, engaged_clause
 from config import settings
@@ -45,7 +45,12 @@ from services import ai_events, work_rights
 from services.ai_models import ModelBusyError, ModelUnavailableError, env_llm, pick_llm
 from services.cv_latex_boilerplate import format_boilerplate_section
 from services.cv_parser import flatten_skills, other_sections_text
-from services.keyword_coverage import _METHODS, _NOT_KEYWORDS, term_in_text
+from services.keyword_coverage import (
+    _METHODS,
+    _NOT_KEYWORDS,
+    shows_experience,
+    term_in_text,
+)
 from services.calibration import active_rules
 from services.prompt_safety import fence, preferences
 from services.limits import (
@@ -2306,12 +2311,10 @@ async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
         )
     education_text = "\n".join(education_lines) or "  (none listed)"
 
-    overrides = user.get("skill_overrides", {})
-    overrides_text = (
-        "\n".join(f"  {k}: {v}" for k, v in overrides.items())
-        if overrides
-        else "  (none)"
-    )
+    notes, never_claim = [], []
+    for skill, note in (user.get("skill_overrides") or {}).items():
+        had = shows_experience(str(note), skill)
+        (notes if had else never_claim).append(f"  {skill}: {note}")
 
     about_me = user.get("about_me", "").strip()
     constraints_text = _build_constraints_block(user, job)
@@ -2342,19 +2345,47 @@ async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
         f"for {user.get('name') or 'you'} on {when}"
     )
 
-    handoff_instructions = """
+    # Here, not at the top: apply_pack imports this module.
+    from services import apply_pack as pack
+    from services.cover_letter import LENGTH_RULE
+
+    handoff_instructions = f"""
 INSTRUCTIONS FOR YOUR AI ASSISTANT
 ==============================
-Paste this ENTIRE document into ChatGPT / Claude / Grok. You are an expert CV writer and
-LaTeX author. Using ONLY the CANDIDATE PROFILE and FULL JOB DESCRIPTION below, never invent
-skills, tools, metrics, or roles, produce:
-1. A tailored CV: 4-6 experience bullets (Google XYZ format, Accomplished [X] as measured by
-   [Y] by doing [Z], only where a real metric exists in the candidate profile; otherwise X/Z
-   with no invented Y), 3-4 selected projects (prefer Production/deployed over Academic over
-   Toy, 3-5 tailored bullets each, same XYZ rule), skills reordered for this JD, and ALL
-   education entries copied in full, never omitted.
-2. A complete cover letter (not just an opener), grounded in the fit summary below.
-3. A complete, compilable .tex CV: start from LATEX BOILERPLATE below, keep its
+Paste this ENTIRE document into ChatGPT / Claude / Grok.
+{today_line(user)}
+You are an expert CV writer and LaTeX author. Write a tailored CV and a cover letter for the job
+below. MASTER CV means the CANDIDATE PROFILE below and JD means the job description below.
+Never write "MASTER CV" in the CV or the letter.
+{spelling_rule(job)}
+
+FACTS, for the CV and the letter:
+{pack.FACT_RULES}
+- Never claim anything listed under GAPS or NEVER CLAIM, or any other skill the candidate lacks or
+  only wants to learn. ABOUT ME and CONSTRAINTS say what the candidate wants: that is not experience.
+- {pack.MISSING_TOOL_RULE}
+- {pack.SKILL_LIMIT_RULE}
+- SKILL NOTES are limits, not new facts: a note says how far the experience with that skill goes.
+  Never say more than the note, and never turn it into a new job, project, duty or number.
+
+1. A tailored CV, 2 pages at most:
+- Experience: {pack.EXPERIENCE_RULE}
+- Never drop a real experience line to reach a bullet count. If the CV runs over 2 pages, shorten
+  the projects first.
+{pack.TAILORING_RULE}
+{pack.TENSE_RULE}
+- Projects: {pack.PROJECT_COUNT_RULE}
+{pack.PROJECT_TIER_RULE}
+- Skills: put the ones this JD asks for first.
+- Education: copy ALL entries in full, never leave one out.
+
+2. A complete cover letter:
+- {LENGTH_RULE}
+- {pack.LETTER_GAP_RULE}
+- Offer the candidate's work only to the COMPANY in the JOB BRIEF, never to a past employer or any
+  other company.
+
+3. A complete, compilable .tex file of that CV: start from LATEX BOILERPLATE below, keep its
    \\documentclass, packages, and section structure unchanged, fill in the placeholders.
 ==============================
 """.strip()
@@ -2375,13 +2406,13 @@ STRUCTURAL MISMATCH: {rating.get("structural_mismatch", False)}
 MATCHED STRENGTHS:
 {chr(10).join(f"  • {s}" for s in rating.get("matched_strengths", []))}
 
-GAPS TO ADDRESS:
+GAPS (for the candidate only: never claim one, never mention one in the CV or the letter):
 {chr(10).join(f"  • {g}" for g in rating.get("gaps", []))}
 
 VERDICT:
   {rating.get("verdict", "")}
 
-ACTIONABLE TAILORING TIPS (use these when applying; CONSTRAINTS below win on any conflict, e.g. never advise applying above/below the stated level, flag the disagreement instead):
+ACTIONABLE TAILORING TIPS (use these when applying; the INSTRUCTIONS above and CONSTRAINTS below win on any conflict, e.g. never advise applying above/below the stated level, flag the disagreement instead):
 {chr(10).join(f"  • {t}" for t in rating.get("tailoring_tips", [])) or "  (none generated)"}
 
 ==============================
@@ -2394,8 +2425,11 @@ Skills:   {", ".join(flatten_skills(structured.get("skills", [])))}
 ABOUT ME:
   {about_me or "(not set)"}
 
-KNOWLEDGE OVERRIDES:
-{overrides_text}
+SKILL NOTES (limits, in the candidate's own words):
+{chr(10).join(notes) or "  (none)"}
+
+NEVER CLAIM (the candidate lacks these or only wants to learn them):
+{chr(10).join(never_claim) or "  (none)"}
 
 CONSTRAINTS:
 {constraints_text}
