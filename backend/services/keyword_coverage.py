@@ -406,6 +406,8 @@ _NOT_HAD = (
     r" (?:used|tried|touched|learned|learnt|worked with){it}?",
     r"(?:i |i've )?(?:have |had |got )?(?:no|zero|absolutely no)(?: prior| previous)?"
     r" (?:experience|knowledge)(?: (?:with|of|in|using))?{it}?",
+    r"(?:i )?(?:(?:don't|do not) have|(?:haven't|have not)(?: got)?)(?: any)?"
+    r" (?:experience|knowledge)(?: (?:with|of|in|using))?{it}?",
     r"(?:i )?(?:don't|do not) (?:have|know){it}?",
     r"none|no|never|not yet|n/a",
 )

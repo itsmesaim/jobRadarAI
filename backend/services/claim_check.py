@@ -343,22 +343,36 @@ def _content_words(text: str) -> set[str]:
 def rests_on_note(text: str, ids: list[str], facts: dict) -> bool:
     """True when this sentence rests on the user's note for the letter and the CV does not
     show all of it: the user confirms it. The checker named the note as a source, or the
-    sentence has a word that only the note has. When unsure, True: one click too many is
-    better than a false claim."""
+    sentence has a word that only the note has, or what it takes from the note is spread
+    over different CV lines: "built" in one and "payment service" in another do not show
+    "I built the payment service". When unsure, True: one click too many is better than a
+    false claim."""
     if "A2" not in facts:
         return False
-    own = _content_words(
-        " ".join(v for k, v in facts.items() if k[0] != "J" and k != "A2")
-    )
+    # Each CV line with its heading, so "at Acme" counts for every line of that job.
+    lines = [
+        _content_words(f"{facts.get(k.split('.')[0], '')} {v}")
+        for k, v in facts.items()
+        if k[0] != "J" and k != "A2"
+    ]
+    own = set().union(*lines)
+    tools = _content_words(" ".join(_tools(facts)))
+
+    def spread(words: set[str]) -> bool:
+        # ponytail: compares words, not meaning, so one line with all the words passes
+        # ("Built tests for the payment service"). Needs a model call to do better.
+        # Naming only listed skills is fine, whichever groups they are in.
+        return not words <= tools and not any(words <= line for line in lines)
+
     said = _content_words(text)
     if "A2" in ids:
-        return not any(i[0] not in "JA" for i in ids) or bool(said - own)
-    from_note = _content_words(facts["A2"]) - own
+        return not any(i[0] not in "JA" for i in ids) or spread(said)
+    from_note = _content_words(facts["A2"])
     if not _FIRST_PERSON.search(text.lower()):  # about the job, in the job's words
         from_note -= _content_words(
             " ".join(v for k, v in facts.items() if k[0] == "J")
         )
-    return bool(said & from_note)
+    return bool(said & (from_note - own)) or spread(said & from_note)
 
 
 def _sentences(text: str) -> list[str]:

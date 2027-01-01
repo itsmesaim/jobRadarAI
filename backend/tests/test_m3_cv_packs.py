@@ -774,6 +774,13 @@ async def test_every_writing_prompt_has_the_jobs_spelling(run_pack):
         ("I have never used Kafka", False),
         ("Haven’t used it yet", False),
         ("No experience with it", False),
+        ("I don't have any experience with it", False),
+        ("I don’t have any experience with Kafka.", False),
+        ("I do not have experience with it yet", False),
+        ("Don't have any knowledge of it", False),
+        ("I haven't got any experience with it", False),
+        ("I don't have any professional experience with it", True),
+        ("I don't have any experience with it at work, only at home", True),
         ("No. Never used it.", False),
         ("Not yet", False),
         ("none", False),
@@ -961,6 +968,57 @@ def test_a_paraphrase_of_the_note_is_flagged():
 )
 def test_what_the_cv_shows_is_not_flagged(note, text, ids):
     facts = cc.fact_sheet({"cv": {"structured": e2e.CV}}, e2e.JOB, note)
+    assert not cc.rests_on_note(text, ids, facts)
+
+
+PAYMENT_CV = {
+    "experience": [
+        {
+            "title": "Engineer",
+            "company": "Acme",
+            "start": "2020",
+            "end": "2023",
+            "bullets": [
+                "Wrote pytest tests for the payment service",
+                "Built REST APIs in FastAPI",
+            ],
+        }
+    ],
+    "skills": [
+        {"category": "Backend", "items": ["Python"]},
+        {"category": "Ops", "items": ["Docker"]},
+    ],
+}
+
+
+@pytest.mark.parametrize("ids", [[], ["E1.1", "E1"], ["A2"], ["A2", "E1.1", "E1.2"]])
+def test_a_note_claim_made_of_words_from_different_cv_lines_is_flagged(ids):
+    note = "say I built the payment service"
+    facts = cc.fact_sheet({"cv": {"structured": PAYMENT_CV}}, e2e.JOB, note)
+    assert cc.rests_on_note("I built the payment service.", ids, facts)
+    assert cc.rests_on_note("I built the payment service at Acme.", ids, facts)
+
+
+@pytest.mark.parametrize(
+    "note,text,ids",
+    [
+        (
+            "say I built the payment service",
+            "I wrote pytest tests for the payment service at Acme.",
+            ["E1.1", "E1"],
+        ),
+        (
+            "say I wrote tests for the payment service",
+            "I wrote tests for the payment service.",
+            ["A2", "E1.1"],
+        ),
+        ("say I built the payment service", "I built REST APIs in FastAPI.", ["E1.2"]),
+        # Only names skills the CV lists, in whatever group.
+        ("mention Python and Docker", "I am at home in Python and Docker.", ["K1"]),
+    ],
+)
+def test_a_note_claim_one_cv_line_shows_is_not_flagged(note, text, ids):
+    facts = cc.fact_sheet({"cv": {"structured": PAYMENT_CV}}, e2e.JOB, note)
     assert not cc.rests_on_note(text, ids, facts)
 
 
