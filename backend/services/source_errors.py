@@ -107,7 +107,13 @@ def summarize(
     results["ats"] = ats
     if jsearch is not None:
         results["jsearch"] = jsearch
-    active = [k for k, r in results.items() if k != "ats" or r.get("boards", 0) > 0]
+    # A source that answered nothing and failed at nothing (monthly cap) was never searched.
+    active = [
+        k
+        for k, r in results.items()
+        if (k != "ats" or r.get("boards", 0) > 0)
+        and (r.get("searched", True) or r.get("errors"))
+    ]
     failed = [k for k in active if results[k].get("errors")]
     ok = [k for k in active if not results[k].get("errors")]
     got_jobs = sum(r.get("found", 0) + r.get("stored", 0) for r in results.values())
@@ -115,7 +121,9 @@ def summarize(
     shown = visible(all_errors)
 
     # No source at all (nothing switched on or set up) is a failed search too: refund it.
-    all_failed = len(failed) == len(active) and got_jobs == 0
+    # A source that answered once was searched, even with no jobs and a later error.
+    answered = got_jobs > 0 or any(r.get("searched") for r in results.values())
+    all_failed = len(failed) == len(active) and not answered
     message = None
     if all_failed:
         message = ALL_FAILED_MESSAGE
@@ -126,8 +134,8 @@ def summarize(
         )
     return {
         "all_failed": all_failed,
-        # Some source failed but others still returned jobs: a heads-up, not a failure.
-        "partial": bool(shown) and not all_failed and bool(ok),
+        # Something failed but something else still answered: a heads-up, not a failure.
+        "partial": bool(shown) and not all_failed,
         "message": message,
         "errors": shown,
         "all_errors": all_errors,

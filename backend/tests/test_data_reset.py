@@ -406,3 +406,19 @@ async def test_export_holds_only_my_rating_feedback(world):
     r = await client.get("/users/data-export")
     assert f"disagreed {mine}" in r.text
     assert f"disagreed {theirs}" not in r.text and theirs not in r.text
+
+
+async def test_a_reset_does_not_make_a_finished_scheduled_search_due_again(world):
+    client, db, mine, _ = world
+    done = {
+        "last_crawl_at": NOW.replace(microsecond=0),
+        "auto_crawl": {
+            "slot": NOW.replace(microsecond=0),
+            "at": NOW.replace(microsecond=0),
+        },
+    }
+    await db.users.update_one({"_id": ObjectId(mine)}, {"$set": done})
+    before = await _user(db, mine)
+    assert (await _reset(client)).status_code == 200
+    after = await _user(db, mine)
+    assert {k: after.get(k) for k in done} == {k: before[k] for k in done}

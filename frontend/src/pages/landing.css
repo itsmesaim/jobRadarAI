@@ -1,0 +1,589 @@
+/* Public home page. One bold thing: the blue field with a marked-up job ad lying on it. */
+.lp {
+  --lp-blue: #2c43c9;
+  --lp-on: #ffffff;
+  --lp-on-soft: #d5dcff;
+  min-height: 100vh;
+  overflow-x: clip;
+  background: var(--bg-page);
+  color: var(--text);
+}
+
+.dark .lp {
+  --lp-blue: #1c2a7e;
+}
+
+.lp-wrap {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding-inline: 32px;
+}
+
+.lp a:focus-visible,
+.lp button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+.lp-top {
+  background: var(--lp-blue);
+  color: var(--lp-on);
+}
+
+.lp-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 72px;
+}
+
+.lp-nav .home-brand {
+  color: inherit;
+}
+
+.lp-nav nav {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.lp-nav nav a:not(.btn) {
+  color: var(--lp-on-soft);
+  text-decoration: none;
+}
+
+.lp-nav nav a:not(.btn):hover {
+  color: var(--lp-on);
+}
+
+.lp .lp-btn-quiet {
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: transparent;
+  color: var(--lp-on);
+}
+
+.lp .lp-btn-quiet:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.lp .lp-btn {
+  padding: 14px 24px;
+  border: 0;
+  background: #ffffff;
+  color: #1d2f9e;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.lp .lp-btn:hover {
+  background: #e8edff;
+}
+
+.lp-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 64px;
+  align-items: start;
+  padding-top: 56px;
+}
+
+.lp-pitch {
+  padding: 40px 0 88px;
+}
+
+.lp-pitch h1 {
+  margin: 0;
+  max-width: 11ch;
+  font-size: clamp(42px, 5.6vw, 76px);
+  line-height: 1;
+  font-weight: 640;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+
+.lp-pitch > p {
+  margin: 28px 0 36px;
+  max-width: 30em;
+  font-size: 19px;
+  line-height: 1.55;
+  color: var(--lp-on-soft);
+}
+
+.lp-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 28px;
+}
+
+.lp-link {
+  color: var(--lp-on);
+  font-size: 16px;
+  text-underline-offset: 4px;
+}
+
+/* The ad. It hangs off the blue onto the page below. */
+.lp-demo {
+  position: relative;
+  margin: 0 0 -72px;
+}
+
+.lp-picks {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.lp-picks button {
+  flex: none;
+  padding: 10px 16px 12px;
+  border: 0;
+  border-radius: 10px 10px 0 0;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--lp-on);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.lp-picks button:focus-visible {
+  outline-offset: -4px;
+}
+
+.lp-picks button:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.lp-picks button[aria-pressed="true"] {
+  background: var(--bg-card);
+  color: var(--text);
+}
+
+.lp-picks b {
+  margin-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lp-ad {
+  padding: 32px 36px 28px;
+  border-radius: 0 14px 14px 14px;
+  background: var(--bg-card);
+  color: var(--text);
+  box-shadow: 0 30px 60px -28px rgba(12, 20, 80, 0.55);
+}
+
+.lp-ad-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.lp-ad-head h2 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 630;
+  letter-spacing: -0.025em;
+}
+
+.lp-ad-head div p {
+  margin: 6px 0 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.lp-score {
+  margin: 0;
+  font-size: 52px;
+  line-height: 1;
+  font-weight: 640;
+  letter-spacing: -0.05em;
+  white-space: nowrap;
+}
+
+.lp-score small {
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.lp .is-good {
+  color: var(--success);
+}
+
+.lp .is-mid {
+  color: var(--accent);
+}
+
+.lp .is-low {
+  color: var(--text-muted);
+}
+
+.lp-lines {
+  list-style: none;
+  margin: 24px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 16px;
+}
+
+.lp-lines li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  font-size: 15.5px;
+  line-height: 1.55;
+}
+
+.lp-lines .is-plain {
+  display: block;
+  color: var(--text-secondary);
+}
+
+/* A highlighter stroke, drawn once when an ad opens. */
+.lp-lines mark {
+  padding: 2px 4px;
+  margin-left: -4px;
+  color: inherit;
+  background: linear-gradient(var(--ink), var(--ink)) no-repeat 0 0 / 100% 100%;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  border-radius: 3px;
+  animation: lp-stroke 0.45s ease-out both;
+  animation-delay: calc(var(--i) * 0.16s);
+}
+
+.lp-lines mark.is-have {
+  --ink: color-mix(in srgb, var(--success) 24%, transparent);
+}
+
+.lp-lines mark.is-gap {
+  --ink: color-mix(in srgb, var(--warning) 28%, transparent);
+}
+
+@keyframes lp-stroke {
+  from {
+    background-size: 0 100%;
+  }
+}
+
+.lp-lines small {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.lp-note {
+  padding-left: 14px;
+  border-left: 2px solid;
+  font-size: 15px;
+}
+
+.lp-note.is-have {
+  color: var(--success);
+}
+
+.lp-note.is-gap {
+  color: var(--warning);
+}
+
+.lp-verdict {
+  margin: 24px 0 0;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.lp-ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.lp-ask button {
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.lp-ask button:hover,
+.lp-ask button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Room for the longest answer, so the page below does not jump. */
+.lp-ask p {
+  flex-basis: 100%;
+  min-height: 3.1em;
+  margin: 4px 0 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.lp-demo figcaption {
+  margin: 14px 4px 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.lp-section {
+  padding-block: 104px;
+}
+
+main > .lp-section:first-child {
+  padding-top: 176px;
+}
+
+.lp-section > h2,
+.lp-final h2 {
+  margin: 0;
+  max-width: 18ch;
+  font-size: clamp(32px, 4vw, 48px);
+  line-height: 1.06;
+  font-weight: 630;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.lp-steps {
+  list-style: none;
+  margin: 56px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 48px;
+}
+
+.lp-steps > li {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+  gap: 0;
+}
+
+.lp-steps h3 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+}
+
+.lp-steps p {
+  margin: 10px 0 24px;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.lp-show {
+  list-style: none;
+  margin: 0;
+  padding: 18px 20px;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  border-radius: 12px;
+  background: var(--bg-card);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.lp-show > div {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+}
+
+.lp-show dt {
+  color: var(--text-muted);
+}
+
+.lp-show dd {
+  margin: 0;
+}
+
+.lp-show b {
+  display: inline-block;
+  width: 24px;
+  font-size: 17px;
+}
+
+.lp-rewrite del {
+  color: var(--text-muted);
+}
+
+.lp-rewrite ins {
+  text-decoration: none;
+  font-weight: 550;
+}
+
+.lp-data {
+  background: var(--bg-card);
+}
+
+.lp-who {
+  margin: 48px 0 0;
+}
+
+.lp-who > div {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(0, 4fr);
+  gap: 8px 40px;
+  padding: 22px 0;
+  border-top: 1px solid var(--border);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.lp-who dt {
+  font-size: 18px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+
+.lp-who dd {
+  margin: 0;
+}
+
+.lp-who dd:last-child {
+  color: var(--text-secondary);
+}
+
+.lp-data-end {
+  margin: 0;
+  padding-top: 28px;
+  border-top: 1px solid var(--border);
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+
+.lp-data-end a {
+  margin-left: 14px;
+  color: var(--accent);
+}
+
+.lp-final {
+  background: var(--lp-blue);
+  color: var(--lp-on);
+}
+
+.lp-final .lp-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 32px;
+  padding-block: 88px;
+}
+
+.lp-final h2 {
+  color: inherit;
+}
+
+.lp-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px;
+  padding-block: 28px;
+  font-size: 14px;
+}
+
+.lp-footer nav {
+  display: flex;
+  gap: 24px;
+}
+
+.lp-footer nav a {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 960px) {
+  .lp-hero,
+  .lp-steps {
+    grid-template-columns: 1fr;
+  }
+
+  .lp-hero {
+    gap: 40px;
+    padding-top: 24px;
+  }
+
+  .lp-pitch {
+    padding: 16px 0 0;
+  }
+
+  .lp-steps > li {
+    display: block;
+  }
+
+  .lp-who > div {
+    grid-template-columns: 1fr;
+  }
+
+  .lp-section {
+    padding-block: 72px;
+  }
+
+  main > .lp-section:first-child {
+    padding-top: 136px;
+  }
+
+  .lp-nav nav a[href^="#"] {
+    display: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .lp-wrap {
+    padding-inline: 20px;
+  }
+
+  .lp-pitch > p {
+    margin: 20px 0 28px;
+    font-size: 17px;
+  }
+
+  .lp-ad {
+    padding: 24px 20px 20px;
+  }
+
+  .lp-lines li {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .lp-nav nav {
+    gap: 18px;
+  }
+
+  .lp .lp-btn-quiet {
+    display: none;
+  }
+
+  .lp-final .lp-wrap {
+    padding-block: 64px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-lines mark {
+    animation: none;
+  }
+}

@@ -26,7 +26,7 @@ KEEP = {
     "suspended", "suspended_at", "suspended_reason",
     # credits, counters, limits, cooldowns, admin's notes
     "usage", "credits_topup", "plan", "promo_credits", "promo_packs", "credit_holds", "credit_hold_rev", "admin_overrides",
-    "admin_notes", "last_rerate_at", "last_manual_rate_at", "last_crawl_at",
+    "admin_notes", "last_rerate_at", "last_manual_rate_at", "last_crawl_at", "auto_crawl",
     "calibration_rev", "data_reset_at", "tasks",
     # a reset must not switch emails back on, or move the user's day (a new allowance)
     "email_reminders_enabled", "timezone",

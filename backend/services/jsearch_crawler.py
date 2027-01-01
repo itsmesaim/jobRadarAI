@@ -21,15 +21,14 @@ from services import jsearch_budget, search_cache, search_plan
 from services import source_errors as se
 from services.jd_text import is_incomplete_jd
 from services.job_dedup import content_fingerprint, hash_url, insert_job_if_new
-from services.markets import home_search, location_ok, search_locations
-from services.countries import ISO_CODES, canonical_country, code_in_text
+from services.markets import home_search, location_ok, markets_of, search_locations
+from services.countries import ISO_CODES, code_in_text, country_from_source
 from services.job_age import age_prefs, listing_age
 from services.job_match import build_search_terms, is_relevant_job
 from services.markets import _US_CODES, _US_STATES
 
 BASE_URL = "https://api.openwebninja.com/jsearch"
 SOURCE = "jsearch"
-_COUNTRY_OF_CODE = {code: name for name, code in ISO_CODES.items()}
 CACHE_MAX_AGE = 24 * 3600  # scheduled and manual searches alike
 # The provider's help page asks for 60 s: most answers take up to 15 s, some longer.
 # A timed-out request is not sent again, because it may have been counted already.
@@ -53,8 +52,7 @@ def _jobs_of(data: dict) -> list[dict]:
 
 def _country_of(job: dict) -> str:
     """JSearch's own country for the job ("IN"), as our name for it, or "" when unsaid."""
-    raw = str(job.get("job_country") or "").strip()
-    return _COUNTRY_OF_CODE.get(raw.lower()) or canonical_country(raw) or ""
+    return country_from_source(job.get("job_country"))
 
 
 def _location_of(job: dict, fallback: str) -> str:
@@ -99,6 +97,50 @@ def country_code(location: str) -> str:
     return ("us" if _looks_american(location) else code_in_text(location)) or "us"
 
 
+def _remote_country(user: dict) -> str:
+    """A remote search has no place of its own: search the user's first enabled country."""
+    for card in markets_of(user):
+        if card.get("active", True) and card["country"] != "Remote":
+            return ISO_CODES.get(card["country"], "us")
+    return "us"
+
+
+# "60,000.0" and "60,000.00", but not "60.000", where the dot marks thousands.
+_ZERO_DECIMALS = re.compile(r"(?<=\d)\.0{1,2}(?!\d)")
+# "85000", "60K - 80K": no currency and no period, so nobody can tell what it means.
+_BARE_NUMBER = re.compile(r"(?:[\d\s.,+/\-\u2013\u2014]|[km]\b|\bto\b)*", re.I)
+
+
+def _salary_text(job: dict) -> str:
+    """The pay as the source words it, else built from its numbers. Never a bare number."""
+    for k in ("job_salary_string", "job_salary"):
+        text = job.get(k)
+        if isinstance(text, str) and not _BARE_NUMBER.fullmatch(text):
+            return _ZERO_DECIMALS.sub("", text).strip()
+
+    def amounts_of(*keys):
+        return [
+            _ZERO_DECIMALS.sub("", f"{round(n, 2):,}")
+            for k in keys
+            if isinstance(n := job.get(k), (int, float)) and n > 0
+        ]
+
+    amounts = amounts_of("job_min_salary", "job_max_salary") or amounts_of("job_salary")
+    currency = str(job.get("job_salary_currency") or "").strip()
+    period = str(job.get("job_salary_period") or "").strip().lower()
+    if not amounts or not (currency or period):
+        return ""
+    return " ".join(
+        p
+        for p in (
+            currency,
+            " - ".join(dict.fromkeys(amounts)),
+            f"per {period}" if period else "",
+        )
+        if p
+    )
+
+
 def _query(term: str, location: str) -> str:
     loc = re.sub(r"\s+", " ", location).strip()
     return f"{term} in {loc}" if loc else term
@@ -132,6 +174,7 @@ async def crawl_jobs_for_user_jsearch(
     )
     manual = trigger == "manual"
     capped = False  # the month is used up: serve the cache, make no real call
+    searched = False  # any answer, live or cached: only then is the user charged
 
     found = stored = skipped = new_old = 0
     old_days = age_prefs(user)["old"]
@@ -149,7 +192,10 @@ async def crawl_jobs_for_user_jsearch(
                     break
             else:  # the primary role: every location gets a share of the cap
                 limit = search_plan.place_limit(max_stored, stored, len(locations) - i)
-            country = country_code(raw_location)
+            remote_only = raw_location == "Remote"
+            country = (
+                _remote_country(user) if remote_only else country_code(raw_location)
+            )
             query = _query(term, raw_location)
 
             call = {
@@ -157,7 +203,13 @@ async def crawl_jobs_for_user_jsearch(
                 "status": None,
             }  # becomes free or paid on a real request
 
-            async def _fetch(query=query, country=country, term=term, call=call):
+            async def _fetch(
+                query=query,
+                country=country,
+                term=term,
+                call=call,
+                remote_only=remote_only,
+            ):
                 # Counted here, not before the cache lookup: a cached answer costs no request.
                 is_extra = search_plan.is_extra(term, terms)
                 if monotonic() > stop_at:
@@ -179,6 +231,7 @@ async def crawl_jobs_for_user_jsearch(
                         "num_pages": "1",
                         "country": country,
                         "date_posted": "month",
+                        **({"work_from_home": "true"} if remote_only else {}),
                     },
                 )
                 call["status"] = resp.status_code
@@ -203,7 +256,10 @@ async def crawl_jobs_for_user_jsearch(
 
             try:
                 data = await search_cache.cached_fetch(
-                    SOURCE, (query, country), _fetch, CACHE_MAX_AGE
+                    SOURCE,
+                    (query, country, *(["work_from_home"] if remote_only else [])),
+                    _fetch,
+                    CACHE_MAX_AGE,
                 )
             except (search_plan.ExtraCallsUsed, jsearch_budget.DailyLimit):
                 continue  # cached pairs after this one are still free
@@ -229,6 +285,7 @@ async def crawl_jobs_for_user_jsearch(
                 await _log(False)
                 continue
 
+            searched = True
             stored_before = stored
             for job in _jobs_of(data):
                 if _at_cap(limit):
@@ -260,6 +317,7 @@ async def crawl_jobs_for_user_jsearch(
                         title, company, location
                     ),
                     "snippet": text[:400],
+                    "salary_text": _salary_text(job),
                     "full_text": text,
                     "company": company,
                     "location": location,
@@ -287,4 +345,5 @@ async def crawl_jobs_for_user_jsearch(
         "skipped": skipped,
         "new_old": new_old,
         "errors": errors,
+        "searched": searched,
     }

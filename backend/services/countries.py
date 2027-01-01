@@ -83,6 +83,12 @@ def canonical_country(text: str) -> str | None:
     )
 
 
+def country_from_source(raw) -> str:
+    """A job source's own country, code or name ("IN", "India"), as our name, or ""."""
+    text = str(raw or "").strip()
+    return _COUNTRY_OF_CODE.get(text.lower()) or canonical_country(text) or ""
+
+
 def suggest_country(text: str) -> str | None:
     """A single likely country for a mistyped one ("Saudi Arab"), or None."""
     key = " ".join((text or "").split()).lower()
@@ -296,6 +302,7 @@ ISO_CODES: dict[str, str] = {
     "Zambia": "zm",
     "Zimbabwe": "zw",
 }  # fmt: skip
+_COUNTRY_OF_CODE = {code: name for name, code in ISO_CODES.items()}
 
 _NOT_THE_COUNTRY = ("new mexico", "panama city")
 _NAMES_LONGEST_FIRST = sorted(

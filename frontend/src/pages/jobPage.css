@@ -1,0 +1,375 @@
+/* Job page, plain view: the job and how you fit it in one column, the chat beside it.
+   Imported by JobChatPage, unlayered, so it wins over the older layered rules in index.css. */
+
+.job-chat-heading-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+}
+
+.jp-tabs {
+  display: none;
+}
+
+.jp-fit h2,
+.jp-job h2,
+.job-chat-shell.is-simple .job-chat-hello h2 {
+  margin: 0;
+  padding: 0;
+  font-size: 19px;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+  text-transform: none;
+  color: var(--text);
+}
+
+/* Score and the one sentence that explains it, read together. */
+.jp-fit-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+.jp-score {
+  margin: 0;
+  padding: 10px 14px 12px;
+  border-radius: 12px;
+  background: var(--success-bg);
+  color: var(--success);
+  font-size: 40px;
+  line-height: 1;
+  font-weight: 620;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.jp-score span {
+  margin-left: 2px;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.jp-score.mid {
+  background: var(--accent-light);
+  color: var(--accent);
+}
+
+.jp-score.low {
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+.jp-verdict {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.jp-reasons {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 24px 36px;
+  margin-top: 28px;
+}
+
+.jp-reasons h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.jp-reasons ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.jp-reasons li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.jp-reasons svg {
+  margin-top: 3px;
+}
+
+.jp-reasons .is-have svg {
+  color: var(--success);
+}
+
+.jp-reasons .is-gap svg {
+  color: var(--warning);
+}
+
+.jp-reasons em {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.jp-unscored {
+  margin-top: 12px;
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  color: var(--text-secondary);
+}
+
+.jp-unscored p {
+  margin: 0;
+  max-width: 60ch;
+}
+
+/* One quiet line until an answer is picked. */
+.jp-fit .job-fit-feedback {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 28px;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+}
+
+.jp-fit .job-fit-feedback > strong {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.jp-fit .job-fit-feedback-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.jp-fit .job-fit-feedback-btns .btn {
+  padding: 5px 12px;
+  font-size: 14px;
+  font-weight: 500;
+  background: transparent;
+}
+
+.jp-fit .job-fit-feedback-btns .btn[aria-pressed="true"] {
+  background: var(--accent-light);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.jp-fit .job-fit-note {
+  flex-basis: 100%;
+}
+
+.jp-job {
+  margin-top: 32px;
+  padding-top: 32px;
+  border-top: 1px solid var(--border);
+}
+
+.jp-post {
+  max-width: 68ch;
+  margin-top: 14px;
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.jp-post h3 {
+  margin: 26px 0 6px;
+  font-size: 16px;
+  font-weight: 620;
+  color: var(--text);
+}
+
+.jp-post > :first-child {
+  margin-top: 0;
+}
+
+.jp-post p {
+  margin: 0 0 12px;
+}
+
+.jp-post ul {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  list-style: disc;
+}
+
+.jp-post li {
+  margin: 5px 0;
+  padding-left: 4px;
+}
+
+.jp-post li::marker {
+  color: var(--text-muted);
+}
+
+@media (min-width: 961px) {
+  .job-chat-shell.is-simple .job-chat-bar {
+    align-items: center;
+    gap: 10px;
+    padding-bottom: 20px;
+  }
+
+  .job-chat-shell.is-simple .job-chat-heading {
+    flex: 1 1 420px;
+    margin-right: 14px;
+  }
+
+  .job-chat-shell.is-simple .job-chat-heading h1 {
+    font-size: 30px;
+    text-wrap: balance;
+  }
+
+  .job-chat-shell.is-simple .job-chat-heading-meta {
+    margin-top: 8px;
+    font-size: 15px;
+  }
+
+  /* The three header buttons are one row, one height. */
+  .job-chat-shell.is-simple .job-chat-bar > .btn,
+  .job-chat-shell.is-simple .job-chat-bar > .job-chat-menu-btn {
+    height: 44px;
+    margin: 0;
+    padding: 0 16px;
+    border-radius: var(--radius);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 550;
+  }
+
+  .job-chat-shell.is-simple .job-chat-inspector {
+    padding: 32px 36px 40px;
+  }
+
+  .job-chat-shell.is-simple .job-chat-grid {
+    gap: 24px;
+  }
+
+  /* Closed, the Tools drawer casts no shadow on the page and takes no keyboard focus. */
+  .job-chat-shell.is-simple .job-chat-rail:not(.is-open) {
+    visibility: hidden;
+    box-shadow: none;
+    transition:
+      transform 0.22s ease,
+      visibility 0s 0.22s;
+  }
+}
+
+@media (max-width: 960px) {
+  .job-chat-menu-label {
+    display: none;
+  }
+
+  .jp-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
+    margin: 0 0 20px;
+    font-size: 14px;
+    color: var(--text-secondary);
+  }
+
+  .jp-tabs {
+    flex: none;
+    display: flex;
+    gap: 4px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-card);
+  }
+
+  .jp-tabs button {
+    flex: 1;
+    min-height: 44px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 550;
+    cursor: pointer;
+  }
+
+  .jp-tabs button[aria-selected="true"] {
+    border-bottom-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .job-chat-shell.is-simple .job-chat-bar {
+    border-bottom: 0;
+  }
+
+  .job-chat-shell.is-simple.is-job .job-chat-thread,
+  .job-chat-shell.is-simple.is-chat .job-chat-inspector,
+  .job-chat-shell.is-simple .job-chat-hello,
+  .job-chat-shell.is-simple .job-chat-inspector .job-chat-drawer-head,
+  .job-chat-shell.is-simple .job-chat-sheet-handle {
+    display: none;
+  }
+
+  /* The job is a page here, not a sheet over the chat. */
+  .job-chat-shell.is-simple.is-job .job-chat-inspector {
+    position: static;
+    z-index: auto; /* a flex item keeps its z-index, which put it over the open Tools menu */
+    visibility: visible;
+    transform: none;
+    flex: 1;
+    width: auto;
+    min-height: 0;
+    max-height: none;
+    padding: 20px 16px 32px;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow-y: auto;
+    pointer-events: auto;
+  }
+
+  .jp-fit-head {
+    gap: 14px;
+    margin-top: 12px;
+  }
+
+  .jp-score {
+    font-size: 30px;
+    padding: 8px 11px 10px;
+  }
+
+  .jp-verdict {
+    font-size: 16px;
+  }
+
+  .jp-fit > .btn,
+  .jp-unscored > .btn {
+    width: 100%;
+    min-height: 46px;
+    margin-top: 18px;
+    justify-content: center;
+  }
+
+  .jp-reasons li,
+  .jp-post {
+    font-size: 15px;
+  }
+}

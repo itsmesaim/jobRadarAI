@@ -2,7 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PREFS } from "../utils/defaultPrefs";
 
 // Slow only when the whole suite runs at once: wait longer instead of failing by the clock.
@@ -386,9 +386,59 @@ describe("the score button in Tools", () => {
     h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
     extra.job = over;
     mount();
-    expect(await screen.findByRole("button", { name: says })).toBeTruthy();
+    // An unscored job has the button in the fit panel too, with the same name.
+    expect((await screen.findAllByRole("button", { name: says }))[0]).toBeTruthy();
     expect(screen.queryByRole("button", { name: not })).toBeNull();
     expect(screen.queryByText(/Use Score again/)).toBeNull();
     extra.job = {};
+  });
+});
+
+describe("job details in the plain view", () => {
+  const rated = {
+    score: 7,
+    verdict: "Strong Python match.",
+    location: "Dublin",
+    salary_text: "EUR 70,000 per year",
+    matched_strengths: ["Four years of Python"],
+    gaps: ["[Essential] No Kafka", "[Preferred] No Terraform"],
+    full_text: "About the role\nYou run our services.\n\nWhat we need\n- Python\n- Kafka",
+  };
+  beforeEach(() => {
+    localStorage.setItem("jr-advanced", "0");
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    extra.job = rated;
+  });
+  afterEach(() => {
+    extra.job = {};
+  });
+
+  it("says each thing about the fit once, not again in the chat", async () => {
+    mount();
+    for (const text of ["Strong Python match.", "Four years of Python", "No Kafka"])
+      expect(await screen.findAllByText(text)).toHaveLength(1);
+    expect(screen.queryByText(/\[Essential\]|\[Preferred\]/)).toBeNull();
+    expect(screen.getAllByText("Must have")).toHaveLength(1);
+  });
+
+  it("shows the salary beside the company and place", async () => {
+    mount();
+    const pay = await screen.findByText("EUR 70,000 per year");
+    expect(pay.parentElement?.textContent).toContain("Dublin");
+  });
+
+  it("shows the job post with its headings and lists", async () => {
+    mount();
+    expect(await screen.findByRole("heading", { name: "What we need" })).toBeTruthy();
+    expect(screen.getByText("Kafka").tagName).toBe("LI");
+  });
+
+  it("scores an unscored job from the fit panel", async () => {
+    extra.job = { full_text: rated.full_text };
+    chat.rate.mockReset().mockResolvedValue({});
+    mount();
+    const panel = (await screen.findByText(/Scoring compares this job/)).parentElement!;
+    fireEvent.click(panel.querySelector("button")!);
+    await waitFor(() => expect(chat.rate).toHaveBeenCalled());
   });
 });

@@ -42,28 +42,74 @@ CRAWL_HOURS = (5, 17)
 # without needing one cron job per timezone in use.
 SWEEP_WINDOW_MINUTES = 15
 
+# A slot that passed while a cycle or a restart kept the sweep busy is still run
+# this long after; older than that, the next slot is near enough.
+CATCH_UP_HOURS = 6
+
+
+def _utc(value) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _last_slot(user: dict, now_utc: datetime) -> datetime:
+    """The latest CRAWL_HOURS time, in the user's timezone, that has passed (as UTC)."""
+    local = _user_local_time(user, now_utc)
+    return max(
+        slot
+        for day in (local, local - timedelta(days=1))
+        for hour in CRAWL_HOURS
+        if (slot := day.replace(hour=hour, minute=0, second=0, microsecond=0)) <= local
+    ).astimezone(timezone.utc)
+
+
+# The boot sweep and the 15-minute sweep are two jobs, so max_instances cannot keep them apart.
+_sweep_lock = asyncio.Lock()
+
 
 async def _auto_crawl_and_rate():
-    """Sweep tick: for every user whose local time is in a CRAWL_HOURS window,
+    """One sweep at a time. A tick that finds one running leaves the work to it; slots that
+    pass meanwhile are caught up by the next tick."""
+    if _sweep_lock.locked():
+        print("[scheduler] Sweep skipped - the last one is still running")
+        return
+    async with _sweep_lock:
+        await _sweep()
+
+
+async def _sweep():
+    """For every user whose 5am/5pm passed since the last finished sweep,
     crawl new jobs then rate them."""
     db = get_database()
 
     # Only users who have uploaded a CV (otherwise nothing to match against),
     # aren't paused by an admin, and have been active recently.
-    users = await db.users.find(
-        {"cv": {"$exists": True}, "suspended": {"$ne": True}}
-    ).to_list(length=None)
+    wanted = {"cv": {"$exists": True}, "suspended": {"$ne": True}}
+    users = await db.users.find(wanted).to_list(length=None)
 
     now_utc = datetime.now(timezone.utc)
     min_gap = timedelta(hours=max(1, settings.auto_crawl_interval_hours - 1))
 
-    due = [
-        u
-        for u in users
-        if _user_local_time(u, now_utc).hour in CRAWL_HOURS
-        and _user_local_time(u, now_utc).minute < SWEEP_WINDOW_MINUTES
-    ]
+    state = await db.system_state.find_one({"_id": "auto_sweep"})
+    swept = _utc((state or {}).get("at"))
+    since = (
+        max(swept, now_utc - timedelta(hours=CATCH_UP_HOURS))
+        if swept
+        else now_utc - timedelta(minutes=SWEEP_WINDOW_MINUTES)
+    )
+
+    async def mark_swept():  # when a sweep ends, so a restart repeats what it cut off
+        await db.system_state.update_one(
+            {"_id": "auto_sweep"}, {"$set": {"at": now_utc}}, upsert=True
+        )
+
+    slots = {u["_id"]: _last_slot(u, now_utc) for u in users}
+    due = sorted(
+        (u for u in users if slots[u["_id"]] > since), key=lambda u: slots[u["_id"]]
+    )
     if not due:
+        await mark_swept()
         return
 
     print(f"[scheduler] === AUTO CYCLE START ({len(due)}/{len(users)} users due) ===")
@@ -93,20 +139,31 @@ async def _auto_crawl_and_rate():
             )
             continue
 
-        last_crawl = user.get("last_crawl_at")
-        if last_crawl:
-            if isinstance(last_crawl, datetime) and last_crawl.tzinfo is None:
-                last_crawl = last_crawl.replace(tzinfo=timezone.utc)
-            if isinstance(last_crawl, datetime) and (now_utc - last_crawl) < min_gap:
-                print(
-                    f"[scheduler] [{user_id}] Skipped - crawled {int((now_utc - last_crawl).total_seconds() // 3600)}h ago (min gap {int(min_gap.total_seconds() // 3600)}h)"
-                )
-                continue
-
+        slot = slots[user["_id"]]
         if not await claim_task(user_id, "crawl", CRAWL_STALE_SECONDS):
             print(f"[scheduler] [{user_id}] Skipped - a search is already running")
             continue
         try:
+            # Read again under the claim: the list is as old as the sweep, and the user may
+            # have searched, or another process may have run this slot, since.
+            user = await db.users.find_one({**wanted, "_id": user["_id"]})
+            if not user:
+                print(f"[scheduler] [{user_id}] Skipped - paused or reset meanwhile")
+                continue
+            last_crawl = _utc(user.get("last_crawl_at"))
+            auto = user.get("auto_crawl") or {}
+            # Our own run counts from its slot, however late it ran: a late 5am must not
+            # cost the 5pm one. A manual search counts from when it happened.
+            if last_crawl and last_crawl == _utc(auto.get("at")):
+                last_crawl = _utc(auto.get("slot"))
+            if last_crawl and slot - last_crawl < min_gap:
+                print(
+                    f"[scheduler] [{user_id}] Skipped - already searched for this slot "
+                    f"(min gap {int(min_gap.total_seconds() // 3600)}h)"
+                )
+                continue
+
+            started = datetime.now(timezone.utc).replace(microsecond=0)
             max_stored = settings.auto_crawl_max_stored_per_cycle
             # Jooble + JSearch + company boards (the user's own, or the built-in ones).
             has_ats = bool(boards_for_user(user))
@@ -146,7 +203,12 @@ async def _auto_crawl_and_rate():
 
             await db.users.update_one(
                 {"_id": ObjectId(user_id)},
-                {"$set": {"last_crawl_at": datetime.now(timezone.utc)}},
+                {
+                    "$set": {
+                        "last_crawl_at": started,
+                        "auto_crawl": {"slot": slot, "at": started},
+                    }
+                },
             )
 
             if user.get("auto_score", True):
@@ -168,6 +230,7 @@ async def _auto_crawl_and_rate():
         finally:
             await release_task(user_id, "crawl")
 
+    await mark_swept()
     await db.system_state.update_one(
         {"_id": "auto_cycle"}, {"$set": {"finished_at": datetime.now(timezone.utc)}}
     )

@@ -326,6 +326,7 @@ def _format_job(
         "source": job.get("source", "manual"),
         "company": job.get("company", ""),
         "location": job.get("location", ""),
+        "salary_text": job.get("salary_text", ""),
         # More years than the user's level: the card says so, the job stays.
         "years_asked": years_asked(
             {"experience_level": prefs.get("level")}, job.get("full_text", "")

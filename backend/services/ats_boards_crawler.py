@@ -12,6 +12,7 @@ import json
 import random
 import html
 import re
+import zlib
 from datetime import datetime, timezone
 
 from config import settings
@@ -32,7 +33,8 @@ from services import search_cache
 from services.cv_parser import flatten_skills
 from services.job_age import age_prefs, listing_age
 from services.jooble_crawler import _clean_html, _is_relevant_job, _mentions
-from services.markets import location_ok as _location_ok
+from services.countries import country_from_source
+from services.markets import location_ok as _location_ok, with_country
 
 _MAX_PER_BOARD = 40
 _USER_AGENT = (
@@ -189,6 +191,8 @@ def title_matches_role(user: dict, title: str) -> bool:
             # a team name after it.
             if (head if "engineer" in head else words) <= {"software", "engineer"}:
                 return True
+            if need == {"software", "engineer"} and head & {"backend", "fullstack"}:
+                return True
             if "fullstack" in need and words & _NEARBY:
                 return True
             if need & _FRONTEND_STACKS and "frontend" in words:
@@ -234,9 +238,9 @@ def names_other_stack(user: dict, title: str, text: str) -> bool:
 
 def board_job_ok(user: dict, title: str, location: str, text: str = "") -> bool:
     return (
-        _location_ok(user, location)
-        and title_matches_role(user, title)
+        title_matches_role(user, title)  # cheapest, and most listings fail it
         and not names_other_stack(user, title, text)
+        and _location_ok(user, location)
     )
 
 
@@ -295,10 +299,16 @@ def boards_for_user(user: dict) -> list[tuple[str, str]]:
     return own + shared
 
 
-# One board's listings are cached for everyone. Text is cut and the count capped so one cache
-# document stays far below Mongo's 16 MB limit.
+# One board's listings are cached for everyone. Text is cut, and a large board is compressed,
+# so one cache document stays below Mongo's 16 MB limit.
+# ponytail: a count cap remains; split over several documents if a board ever passes it.
 _CACHE_TEXT = 12000
-_CACHE_JOBS = 500
+_CACHE_JOBS = 3000
+_PACK_ABOVE = 500  # smaller boards are stored as they are
+
+
+def _pack(jobs: list[dict]) -> bytes:
+    return zlib.compress(json.dumps(jobs, default=str).encode(), 1)
 
 
 async def _board_listings(client, ats: str, slug: str, max_age: int) -> list[dict]:
@@ -306,9 +316,14 @@ async def _board_listings(client, ats: str, slug: str, max_age: int) -> list[dic
         jobs = (await _FETCHERS[ats](client, slug))[:_CACHE_JOBS]
         for j in jobs:
             j["full_text"] = (j.get("full_text") or "")[:_CACHE_TEXT]
-        return jobs
+        if len(jobs) <= _PACK_ABOVE:
+            return jobs
+        return await asyncio.to_thread(_pack, jobs)
 
-    return await search_cache.cached_fetch("ats", (ats, slug), fetch, max_age)
+    data = await search_cache.cached_fetch("ats", (ats, slug), fetch, max_age)
+    if isinstance(data, bytes):
+        data = await asyncio.to_thread(lambda: json.loads(zlib.decompress(data)))
+    return data
 
 
 _INLINE_TAG = re.compile(
@@ -347,6 +362,14 @@ def _lever_text(posting: dict) -> str:
     for key in ("additional", "salaryDescription"):
         parts.append(posting.get(f"{key}Plain") or board_text(posting.get(key) or ""))
     return _tidy("\n\n".join(p for p in parts if p))
+
+
+def _places(first: str, others: list | None, remote: bool) -> list[str]:
+    """Every location a posting lists, the main one first."""
+    names = list(dict.fromkeys(p for p in [first, *(others or [])] if p)) or [""]
+    if remote:
+        names = [f"{p} (Remote)" if p else "Remote" for p in names]
+    return names
 
 
 async def _fetch_greenhouse(client: httpx.AsyncClient, slug: str) -> list[dict]:
@@ -394,14 +417,22 @@ async def _fetch_lever(client: httpx.AsyncClient, slug: str) -> list[dict]:
             continue
         for j in data:
             cats = j.get("categories") or {}
-            loc = cats.get("location") or j.get("country") or ""
+            country = country_from_source(j.get("country"))
+            main = cats.get("location") or ""
+            # The country is the main location's; the others come without one.
+            places = _places(
+                with_country(main, country) or country,
+                [p for p in cats.get("allLocations") or [] if p != main],
+                (j.get("workplaceType") or "").lower() == "remote",
+            )
             text = _lever_text(j)
             jobs.append(
                 {
                     "title": j.get("text") or "Unknown Role",
                     "url": j.get("hostedUrl") or j.get("applyUrl") or "",
                     "company": slug,
-                    "location": loc,
+                    "location": places[0],
+                    "locations": places,
                     "full_text": text,
                     "snippet": text[:400],
                     "posted_at": j.get("createdAt"),
@@ -412,6 +443,11 @@ async def _fetch_lever(client: httpx.AsyncClient, slug: str) -> list[dict]:
         if jobs:
             break
     return jobs
+
+
+def _ashby_place(location: str | None, address: dict | None) -> str:
+    country = country_from_source((address or {}).get("addressCountry"))
+    return with_country(location or "", country)
 
 
 async def _fetch_ashby(client: httpx.AsyncClient, slug: str) -> list[dict]:
@@ -425,15 +461,25 @@ async def _fetch_ashby(client: httpx.AsyncClient, slug: str) -> list[dict]:
         if j.get("isListed") is False:
             continue
         text = j.get("descriptionPlain") or _clean_html(j.get("descriptionHtml") or "")
-        loc = j.get("location") or ""
-        if j.get("isRemote") or (j.get("workplaceType") or "").lower() == "remote":
-            loc = f"{loc} (Remote)".strip() if loc else "Remote"
+        # isRemote is true for hybrid jobs too, so it only counts when workplaceType is missing.
+        workplace = (j.get("workplaceType") or "").lower()
+        address = (j.get("address") or {}).get("postalAddress") or {}
+        places = _places(
+            _ashby_place(j.get("location"), address),
+            [
+                _ashby_place(s.get("location"), s.get("address"))
+                for s in j.get("secondaryLocations") or []
+                if isinstance(s, dict)
+            ],
+            workplace == "remote" if workplace else bool(j.get("isRemote")),
+        )
         jobs.append(
             {
                 "title": j.get("title") or "Unknown Role",
                 "url": j.get("jobUrl") or j.get("applyUrl") or "",
                 "company": slug,
-                "location": loc,
+                "location": places[0],
+                "locations": places,
                 "full_text": text,
                 "snippet": text[:400],
                 "posted_at": j.get("publishedAt"),
@@ -550,7 +596,6 @@ async def crawl_jobs_for_user_ats_boards(
             url = job.get("url") or ""
             title = job.get("title") or "Unknown Role"
             company = job.get("company") or slug
-            location = job.get("location") or ""
             full_text = job.get("full_text") or ""
             if mine:
                 found += 1
@@ -558,8 +603,13 @@ async def crawl_jobs_for_user_ats_boards(
             if not url or len(full_text) < 80:
                 skipped += 1
                 continue
+            # The first listed location the user can work in.
+            places = job.get("locations") or [job.get("location") or ""]
             # Cheap checks first: a built-in board lists hundreds of jobs for other people.
-            if not board_job_ok(user, title, location, full_text):
+            location = next(
+                (p for p in places if board_job_ok(user, title, p, full_text)), None
+            )
+            if location is None:
                 skipped += 1
                 continue
             if not _is_relevant_job(full_text, job.get("snippet") or "", user):
@@ -614,6 +664,7 @@ async def crawl_jobs_for_user_ats_boards(
         "own_boards": len(own),
         "new_old": new_old,
         "errors": errors,
+        "searched": any(not isinstance(r, BaseException) for r in loaded),
     }
 
 

@@ -43,6 +43,7 @@ import {
   usePackReview,
 } from "../components/PackReview";
 import { GapsPrep } from "../components/GapsPrep";
+import { JobText } from "../components/JobText";
 import { KeywordCoverage } from "../components/KeywordCoverage";
 import { BulletReview } from "../components/BulletReview";
 import type { AiModelCatalogEntry, Job, MasterCvProposal, UserPreferences } from "../types";
@@ -51,6 +52,7 @@ import { PREFERENCES_KEY, refreshCv } from "../utils/queryKeys";
 import { downloadMessage } from "../utils/downloadMessage";
 import { plural } from "../utils/plural";
 import { saveRowPrefs } from "./settings/savePrefs";
+import "./jobPage.css";
 
 type ChatAction =
   | "make_pack"
@@ -117,6 +119,8 @@ function detectIntent(text: string): ChatIntent {
   return "chat";
 }
 
+const GAP_LEVEL = /^\[(Essential|Preferred)\]\s*/;
+
 function scoreClass(score: number | null | undefined) {
   if (score == null) return "";
   if (score >= 8) return "";
@@ -170,8 +174,15 @@ function formatChatText(text: string): ReactNode {
   });
 }
 
-function buildLocalRatingBrief(job: Job): string {
+/** The first chat message. The plain page already shows the score and its reasons beside the
+ * chat, so only the advanced view, which has no fit panel, gets them written out. */
+function buildLocalRatingBrief(job: Job, advanced: boolean): string {
   const score = job.score;
+  if (!advanced && score != null && !job.insufficient_info) {
+    return job.apply_pack_ready
+      ? "Your CV and cover letter for this job are ready. Download them here, or ask me anything about the job."
+      : "I have read this job and your CV. Ask me anything, or paste the questions from the application form.";
+  }
   if (job.insufficient_info) {
     return `${job.verdict}\n\n**Next:** paste the full description, then tap Re-rate.`;
   }
@@ -490,6 +501,8 @@ function JobChat() {
   const [showRefuseChips, setShowRefuseChips] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Phones show the job or the chat, one at a time. The job comes first.
+  const [view, setView] = useState<"job" | "chat">("job");
   // Model pickers, run steps and raw output are for power users: hidden until asked.
   const [advanced, setAdvanced] = useState(() => localStorage.getItem("jr-advanced") === "1");
   const toggleAdvanced = () =>
@@ -574,7 +587,10 @@ function JobChat() {
     if (job?.apply_pack_ats) setPackAts(job.apply_pack_ats);
   }, [job?.apply_pack_ats]);
 
-  const ratingBrief = useMemo(() => (job ? buildLocalRatingBrief(job) : ""), [job]);
+  const ratingBrief = useMemo(
+    () => (job ? buildLocalRatingBrief(job, advanced) : ""),
+    [job, advanced],
+  );
 
   const messages: ChatMsg[] = useMemo(() => {
     if (storedMessages.length) return storedMessages;
@@ -641,6 +657,12 @@ function JobChat() {
     const el = messagesRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages.length, packBusy, chatQ.isFetching]);
+
+  // On phones the list cannot scroll while the job tab hides it, so go to the newest on opening.
+  useEffect(() => {
+    const el = messagesRef.current;
+    if (el && view === "chat") el.scrollTop = el.scrollHeight;
+  }, [view]);
 
   // Mobile: lock page scroll and use the real nav height so the shell fits exactly.
   useEffect(() => {
@@ -1256,50 +1278,72 @@ function JobChat() {
     </>
   );
 
+  const packButton = (
+    <button
+      type="button"
+      className={`btn btn-primary${preparingClass(downloading)}`}
+      disabled={packBusy || downloading !== null}
+      onClick={() => void (packReady ? reviewFirst("cv") : runPack(false, false))}
+    >
+      {packBusy || downloading ? (
+        <Loader size={14} className="animate-spin" />
+      ) : (
+        <Sparkles size={14} />
+      )}
+      {packBusy
+        ? (checkingText ?? "Writing your CV...")
+        : downloading
+          ? "Preparing PDF..."
+          : packReady
+            ? "Download my CV"
+            : "Make my CV and cover letter"}
+    </button>
+  );
+
   const fitBlock = (
     <>
-      <h2 className="job-fit-title">How you fit</h2>
+      <h2>How you fit</h2>
       {score != null && score > 0 ? (
         <>
-          <div className="job-fit-head">
-            <p className="job-fit-score" aria-label={`Score ${score} out of 10`}>
-              <span className="job-fit-num">{score}</span>
-              <span className="job-fit-of">/10</span>
+          <div className="jp-fit-head">
+            <p className={`jp-score${scoreClass(score)}`} aria-label={`Score ${score} out of 10`}>
+              {score}
+              <span>/10</span>
             </p>
-            <div className="job-fit-meter" aria-hidden>
-              {Array.from({ length: 10 }, (_, i) => (
-                <i key={i} className={i < score ? "is-on" : ""} />
-              ))}
-            </div>
+            {job?.verdict && <p className="jp-verdict">{job.verdict}</p>}
           </div>
-          {job?.verdict && <p className="job-fit-verdict">{job.verdict}</p>}
-          {!!job?.matched_strengths?.length && (
-            <section className="job-fit-group">
-              <h3>What fits</h3>
-              <ul className="job-fit-list">
-                {job.matched_strengths.slice(0, 5).map((t) => (
-                  <li key={t} className="is-have">
-                    <Check size={16} aria-hidden /> <span>{t}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-          {!!job?.gaps?.length && (
-            <section className="job-fit-group">
-              <h3>Worth checking</h3>
-              <ul className="job-fit-list">
-                {job.gaps.slice(0, 5).map((t) => (
-                  <li key={t} className="is-gap">
-                    <span aria-hidden className="job-fit-dash">
-                      !
-                    </span>{" "}
-                    <span>{t.replace(/^\[(Essential|Preferred)\]\s*/, "")}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
+          {isMobileChat && packButton}
+          <div className="jp-reasons">
+            {!!job?.matched_strengths?.length && (
+              <section>
+                <h3>What fits</h3>
+                <ul>
+                  {job.matched_strengths.slice(0, 5).map((t) => (
+                    <li key={t} className="is-have">
+                      <Check size={16} aria-hidden />
+                      <span>{t}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {!!job?.gaps?.length && (
+              <section>
+                <h3>Worth checking</h3>
+                <ul>
+                  {job.gaps.slice(0, 5).map((t) => (
+                    <li key={t} className="is-gap">
+                      <AlertCircle size={16} aria-hidden />
+                      <span>
+                        {t.replace(GAP_LEVEL, "")}
+                        {/^\[Essential\]/.test(t) && <em>Must have</em>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </div>
           <div className="job-fit-feedback">
             <strong>Is this score off?</strong>
             {scoreFeedback ? (
@@ -1410,42 +1454,46 @@ function JobChat() {
           </div>
         </>
       ) : (
-        <p className="job-fit-verdict">
+        <div className="jp-unscored">
           {job?.insufficient_info ? (
             <>
               <strong>Not enough info to score</strong>
-              <br />
-              {job.verdict}
+              <p>{job.verdict}</p>
             </>
           ) : job ? (
-            "Not scored yet. Open Tools and press Score this job."
+            <>
+              <p>Not scored yet. Scoring compares this job with your CV, line by line.</p>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={rateMutation.isPending}
+                onClick={() => rateMutation.mutate()}
+              >
+                {rateMutation.isPending && <Loader size={14} className="animate-spin" />}
+                Score this job
+              </button>
+            </>
           ) : (
-            "Loading..."
+            <p>Loading...</p>
           )}
-        </p>
+          {isMobileChat && job && packButton}
+        </div>
       )}
     </>
   );
-  const jdBlock = (
-    <>
-      {job?.full_text && (
-        <>
-          <h2 className="job-fit-title">The job</h2>
-          {(job.posted_at_actual || job.crawled_at) && (
-            <p className="job-fit-posted">
-              {job.posted_at_actual ? "Posted" : "Found"}{" "}
-              {timeAgo(job.posted_at_actual || job.crawled_at)} on {sourceLabel(job.source)}.
-            </p>
-          )}
-          <div className="job-fit-jd">{job.full_text}</div>
-        </>
-      )}
-    </>
-  );
+  const posted = job?.posted_at_actual || job?.crawled_at;
+  const facts = [
+    job?.company,
+    job?.location,
+    job?.salary_text,
+    posted &&
+      `${job?.posted_at_actual ? "Posted" : "Found"} ${timeAgo(posted)} on ${sourceLabel(job!.source)}`,
+  ].filter((f): f is string => !!f);
+  const showFit = () => (advanced ? setSheetOpen(true) : setView("job"));
 
   return (
     <div
-      className={`job-chat-shell${drawerOpen || sheetOpen ? " has-overlay" : ""}${advanced ? "" : " is-simple"}`}
+      className={`job-chat-shell${drawerOpen || sheetOpen ? " has-overlay" : ""}${advanced ? "" : ` is-simple is-${view}`}`}
     >
       <header className="job-chat-bar">
         <button type="button" className="job-chat-back" onClick={() => navigate("/")}>
@@ -1454,9 +1502,11 @@ function JobChat() {
         </button>
         <div className="job-chat-heading">
           <h1>{jobQ.isLoading ? "Loading…" : job?.title || "Job"}</h1>
-          {(job?.company || job?.location) && (
+          {job && (
             <p className="job-chat-heading-meta">
-              {[job?.company, job?.location].filter(Boolean).join(" · ")}
+              {facts.map((fact) => (
+                <span key={fact}>{fact}</span>
+              ))}
             </p>
           )}
         </div>
@@ -1464,33 +1514,13 @@ function JobChat() {
           <button
             type="button"
             className={`job-chat-score${scoreClass(score)}`}
-            onClick={() => setSheetOpen(true)}
+            onClick={showFit}
             aria-label={`Fit ${score} out of 10. Show how you fit`}
           >
             {score}/10
           </button>
         )}
-        {!advanced && (
-          <button
-            type="button"
-            className={`btn btn-primary job-chat-pack-btn${preparingClass(downloading)}`}
-            disabled={packBusy || downloading !== null}
-            onClick={() => void (packReady ? reviewFirst("cv") : runPack(false, false))}
-          >
-            {packBusy || downloading ? (
-              <Loader size={14} className="animate-spin" />
-            ) : (
-              <Sparkles size={14} />
-            )}
-            {packBusy
-              ? (checkingText ?? "Writing your CV...")
-              : downloading
-                ? "Preparing PDF..."
-                : packReady
-                  ? "Download my CV"
-                  : "Make my CV and cover letter"}
-          </button>
-        )}
+        {!advanced && !isMobileChat && packButton}
         {applyUrl ? (
           <a
             className={`btn ${advanced ? "btn-primary" : "btn-secondary"} job-chat-apply job-chat-apply--desktop`}
@@ -1512,8 +1542,30 @@ function JobChat() {
           }}
         >
           <PanelLeft size={20} />
+          <span className="job-chat-menu-label">Tools</span>
         </button>
       </header>
+
+      {!advanced && (
+        <div className="jp-tabs" role="tablist" aria-label="This job">
+          {(
+            [
+              ["job", "Job and fit"],
+              ["chat", "Chat"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={view === id}
+              onClick={() => setView(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {job && (
         <div className="job-chat-meta-wrap">
@@ -1786,27 +1838,32 @@ function JobChat() {
 
         <section className="job-chat-thread">
           <div className="job-chat-hello">
-            Ask about <strong>{job?.title || "this job"}</strong>
-            {job?.company ? ` at ${job.company}` : ""}
-            <button
-              type="button"
-              className="job-chat-details-btn"
-              onClick={() => setSheetOpen(true)}
-            >
-              Job and fit
-            </button>
+            {advanced ? (
+              <>
+                Ask about <strong>{job?.title || "this job"}</strong>
+                {job?.company ? ` at ${job.company}` : ""}
+                <button
+                  type="button"
+                  className="job-chat-details-btn"
+                  onClick={() => setSheetOpen(true)}
+                >
+                  Run output
+                </button>
+              </>
+            ) : (
+              <h2>Ask about this job</h2>
+            )}
           </div>
-          <div className="job-chat-quickbar" role="toolbar" aria-label="Job shortcuts">
-            <button type="button" onClick={() => setSheetOpen(true)}>
-              Fit and report
-            </button>
-            <button type="button" onClick={() => setSheetOpen(true)}>
-              Job post
-            </button>
-            <button type="button" onClick={() => setDrawerOpen(true)}>
-              Tools
-            </button>
-          </div>
+          {advanced && (
+            <div className="job-chat-quickbar" role="toolbar" aria-label="Job shortcuts">
+              <button type="button" onClick={() => setSheetOpen(true)}>
+                Run output
+              </button>
+              <button type="button" onClick={() => setDrawerOpen(true)}>
+                Tools
+              </button>
+            </div>
+          )}
           <div className="job-chat-messages" ref={messagesRef}>
             {messages.map((m, i) => {
               const isUser = m.role === "user";
@@ -1823,7 +1880,7 @@ function JobChat() {
                   >
                     <div className="job-chat-who">
                       {isUser ? displayName : APP_NAME}
-                      {m.local ? " · rating summary" : ""}
+                      {m.local && advanced ? " · rating summary" : ""}
                     </div>
                     <div className="job-chat-body">
                       {isUser ? formatChatText(m.content) : <FaqRichText text={m.content} />}
@@ -1934,7 +1991,12 @@ function JobChat() {
                         !storedMessages.length &&
                         !m.actions?.length)) && (
                       <div className="job-chat-inline-chips">
-                        {HELP_CHIPS.filter((c) => !c.label.startsWith("Who")).map((c) => (
+                        {HELP_CHIPS.filter((c) =>
+                          // Under the greeting only questions about the job; app help is in the menu.
+                          advanced || m.refuse
+                            ? !c.label.startsWith("Who")
+                            : !c.label.includes(APP_NAME) && !c.label.startsWith("Who"),
+                        ).map((c) => (
                           <button
                             key={c.label}
                             type="button"
@@ -1944,7 +2006,7 @@ function JobChat() {
                             {c.label}
                           </button>
                         ))}
-                        {!packReady && (
+                        {!packReady && (advanced || m.refuse) && (
                           <button
                             type="button"
                             className="chip chip-primary"
@@ -2024,11 +2086,23 @@ function JobChat() {
               <pre>{stepOut}</pre>
             </>
           ) : (
-            <div className="job-fit">
+            <>
+              {isMobileChat && facts.length > 0 && (
+                <p className="jp-facts">
+                  {facts.map((fact) => (
+                    <span key={fact}>{fact}</span>
+                  ))}
+                </p>
+              )}
+              <section className="jp-fit">{fitBlock}</section>
               {job?.short_preview && <ShortPreview job={job} />}
-              <div className="job-fit-in-sheet">{fitBlock}</div>
-              {jdBlock}
-            </div>
+              {job?.full_text && (
+                <section className="jp-job">
+                  <h2>The job post</h2>
+                  <JobText text={job.full_text} />
+                </section>
+              )}
+            </>
           )}
           <button type="button" className="job-chat-advanced-toggle" onClick={toggleAdvanced}>
             {advanced ? "Hide advanced tools" : "Show advanced tools (models, run steps)"}

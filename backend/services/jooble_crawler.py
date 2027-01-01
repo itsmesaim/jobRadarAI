@@ -136,6 +136,7 @@ async def crawl_jobs_for_user_jooble(
 
     extras = search_plan.ExtraBudget()  # real calls beyond the primary role this run
     capped = False  # the month is used up: serve the cache, make no real call
+    searched = False  # any answer, live or cached
 
     async with httpx.AsyncClient(timeout=15) as client:
         for term in search_terms:
@@ -196,6 +197,7 @@ async def crawl_jobs_for_user_jooble(
                         break
                     continue
 
+                searched = True
                 # Jooble doesn't sort by date - newest first so the
                 # per-cycle stored cap doesn't fill up with stale postings.
                 jobs = sorted(
@@ -302,7 +304,13 @@ async def crawl_jobs_for_user_jooble(
                         f"[jooble] Stored: {doc['title']} @ {doc['company']} ({raw_location})"
                     )
 
-    return {"found": found, "stored": stored, "skipped": skipped, "errors": errors}
+    return {
+        "found": found,
+        "stored": stored,
+        "skipped": skipped,
+        "errors": errors,
+        "searched": searched,
+    }
 
 
 def _is_relevant_job(

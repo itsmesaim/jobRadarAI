@@ -29,7 +29,12 @@ const jobs = Array.from({ length: 20 }, (_, i) => ({
   title: `Job number ${i}`,
 }));
 
-async function openTools(page: Page) {
+const chat = Array.from({ length: 30 }, (_, i) => ({
+  role: i % 2 ? "assistant" : "user",
+  content: i === 29 ? "The newest message" : `Message ${i}. `.repeat(20),
+}));
+
+async function openTools(page: Page, messages: typeof chat = []) {
   await page.route("http://api.test/**", (route) => {
     const path = new URL(route.request().url()).pathname;
     const answers: Record<string, unknown> = {
@@ -37,7 +42,7 @@ async function openTools(page: Page) {
       "/cv/me": { filename: "cv.pdf", structured: { name: "Riley", skills: [] } },
       "/jobs": { jobs, total: 20, pages: 1 },
       "/jobs/j0": job,
-      "/jobs/j0/chat": { messages: [] },
+      "/jobs/j0/chat": { messages },
     };
     const one = new URL(route.request().url()).searchParams.get("job_id");
     return route.fulfill({
@@ -90,6 +95,8 @@ for (const [width, height] of [
       r.fulfill({ status: 500, json: { detail: "Could not score this job" }, headers: CORS }),
     );
     await page.getByRole("button", { name: "Score again" }).click();
+    const chatTab = page.getByRole("tab", { name: "Chat" });
+    if (await chatTab.isVisible()) await chatTab.dispatchEvent("click"); // Tools lies over it
     const toast = page.locator(".app-toast").first();
     await expect(toast).toBeVisible();
     await page.waitForTimeout(400); // fade in
@@ -112,3 +119,28 @@ for (const [width, height] of [
     });
     expect(covered).toEqual([]);
   });
+
+test("a phone opens on the job, and the chat is one tap away", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 664 });
+  await openTools(page);
+  await page.getByRole("button", { name: "Close menu" }).click();
+  const box = page.getByPlaceholder(/Ask a follow-up/);
+  await expect(page.getByRole("heading", { name: "How you fit" })).toBeInViewport();
+  await expect(box).toBeHidden();
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await expect(box).toBeInViewport();
+  await expect(page.getByRole("heading", { name: "How you fit" })).toBeHidden();
+});
+
+test("a phone opens a long chat on the newest message, each time", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 664 });
+  await openTools(page, chat);
+  await page.getByRole("button", { name: "Close menu" }).click();
+  const tab = (name: string) => page.getByRole("tab", { name }).click();
+  await tab("Chat");
+  await expect(page.getByText("The newest message")).toBeInViewport();
+  await page.locator(".job-chat-messages").evaluate((el) => el.scrollTo({ top: 0 }));
+  await tab("Job and fit");
+  await tab("Chat");
+  await expect(page.getByText("The newest message")).toBeInViewport();
+});

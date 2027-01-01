@@ -169,6 +169,52 @@ def search_locations(user: dict) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+# Boards often write the city alone. Used only when the text holds nothing else that could
+# be a place: "Cambridge MA", "Paris, Ontario" and "Porto Alegre" are somewhere else.
+# ponytail: a short hand list; a city not in it is still dropped. Add rows as users report them.
+_CITIES = {
+    "australia": "perth, adelaide, canberra",
+    "austria": "vienna, graz, linz",
+    "belgium": "brussels, antwerp, ghent, leuven",
+    "brazil": "s\u00e3o paulo, sao paulo, rio de janeiro",
+    "canada": "ottawa, calgary, waterloo",
+    "czech republic": "prague, brno",
+    "denmark": "copenhagen, aarhus",
+    "egypt": "cairo",
+    "finland": "helsinki, espoo, tampere",
+    "france": "paris, lyon, marseille, toulouse, nantes, lille, bordeaux, grenoble",
+    "germany": "cologne, stuttgart, d\u00fcsseldorf, dusseldorf, leipzig, dresden, nuremberg",
+    "greece": "athens, thessaloniki",
+    "hungary": "budapest",
+    "india": "gurugram, gurgaon, noida, kolkata, ahmedabad, kochi",
+    "israel": "tel aviv",
+    "italy": "milan, rome, turin, bologna",
+    "japan": "tokyo, osaka",
+    "norway": "oslo, bergen",
+    "poland": "warsaw, krakow, krak\u00f3w, wroclaw, wroc\u0142aw, gdansk, gda\u0144sk, poznan",
+    "portugal": "lisbon, porto, braga",
+    "romania": "bucharest, cluj",
+    "spain": "barcelona, madrid, valencia, seville, malaga, m\u00e1laga, bilbao",
+    "sweden": "stockholm, gothenburg, malm\u00f6, malmo",
+    "switzerland": "zurich, z\u00fcrich, geneva, basel, lausanne",
+    "turkey": "istanbul, ankara",
+    "united kingdom": "cambridge, oxford, bristol, leeds, birmingham, glasgow, reading",
+}
+
+
+def _cities_of(country: str) -> list[str]:
+    return [c for c in _CITIES.get(_canon(country), "").split(", ") if c]
+
+
+def _only_cities(where: str) -> bool:
+    """Listed cities and words that name no place ("Lisbon / Paris (Hybrid)"), no more."""
+    text = f" {_words(where)} "
+    for country in _CITIES:
+        for city in _cities_of(country):
+            text = text.replace(f" {city} ", " ")
+    return set(text.split()) <= _NO_PLACE
+
+
 def market_for_job(user: dict, job: dict | None) -> dict | None:
     """The card a job belongs to: the search that found it, else its location text."""
     if not job:
@@ -194,6 +240,10 @@ def market_for_job(user: dict, job: dict | None) -> dict | None:
         words = [*_COUNTRY_WORDS.get(want, []), *_names(want)]
         if any(_has(where, w) for w in words):
             return card
+    if _only_cities(where) and not _named_countries(where):
+        for card in places:
+            if any(_has(where, city) for city in _cities_of(card["country"])):
+                return card
     return (
         next((c for c in cards if c["country"] == "Remote"), None)
         if (searched == "remote")
@@ -262,7 +312,6 @@ def names_other_country(location: str, card: dict) -> bool:
     for country, words in _OTHER_COUNTRIES.items():
         if any(_has(location, w) for w in words):
             named.add(country)
-    named.discard("ireland") if want == "ireland" else None
     return bool(named) and want not in named
 
 
@@ -398,9 +447,8 @@ def _phrases() -> list[tuple[str, frozenset[str]]]:
     return sorted(out.items(), key=lambda item: len(item[0]), reverse=True)
 
 
-def _named_countries(where: str) -> set[str]:
-    """The countries a location names, through a country, region or US state. A city only
-    counts when none of those is written ("Dublin, Ohio" is not Ireland)."""
+def _written_countries(where: str) -> set[str]:
+    """The countries a location names through a country, region or US state."""
     where = in_english(where)
     text = f" {_words(where)} "
     found: set[str] = set()
@@ -410,13 +458,25 @@ def _named_countries(where: str) -> set[str]:
             text = text.replace(f" {phrase} ", " | ")
     if any(part.strip() in _US_CODES for part in re.split(r"[,/|()\-]", where)):
         found.add("United States")
-    if not found:
-        found = {
-            canonical_country(country) or country.title()
-            for country, words in _COUNTRY_WORDS.items()
-            if any(_has(where, w) for w in words)
-        }
     return {_canon(c) for c in found}
+
+
+def _named_countries(where: str) -> set[str]:
+    """The countries a location names. A city only counts when no country, region or state
+    is written ("Dublin, Ohio" is not Ireland)."""
+    return _written_countries(where) or {
+        _canon(canonical_country(country) or country.title())
+        for country, words in _COUNTRY_WORDS.items()
+        if any(_has(where, w) for w in words)
+    }
+
+
+def with_country(location: str, country: str) -> str:
+    """ "Cambridge" and the source's own "United States" as "Cambridge, United States".
+    Unchanged when the text already names a country, region or state."""
+    if not location or not country or _written_countries(location):
+        return location
+    return f"{location}, {country}"
 
 
 def location_ok(
@@ -435,11 +495,11 @@ def location_ok(
     enabled = {_canon(c["country"]) for c in on}
     where = in_english(location or "").strip()
     remote = remote or bool(_REMOTE_TEXT.search(where))
-    if not remote:
-        if country:
-            return _canon(country) in enabled
-        if not where:
-            return "remote" in enabled
+    # The source's own country beats a city name: "Cambridge" in the US is not the UK.
+    if country and (not remote or not _written_countries(where)):
+        return _canon(country) in enabled
+    if not remote and not where:
+        return "remote" in enabled
 
     places = [c for c in on if c["country"] != "Remote"]
     card = market_for_job({"markets": places}, {"location": where})
@@ -451,8 +511,6 @@ def location_ok(
     named = _named_countries(where)
     if named:
         return bool(named & enabled)
-    if country:
-        return _canon(country) in enabled
     return "remote" in enabled and set(_words(where).split()) <= _NO_PLACE
 
 
