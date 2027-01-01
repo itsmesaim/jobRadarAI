@@ -31,6 +31,7 @@ or RATING_PROVIDER - they're a cheap, working cosine-prefilter step, not
 worth switching when the main/rating providers change.
 """
 
+import json
 import re
 from functools import lru_cache
 
@@ -237,6 +238,37 @@ def _claude_class():
             return super().with_structured_output(schema, method=method, **kw)
 
     return Claude
+
+
+def text_of(response) -> str:
+    """The text of a model's answer. Some models send a list of blocks, or nothing."""
+    content = getattr(response, "content", None)
+    if isinstance(content, list):
+        content = "".join(
+            b if isinstance(b, str) else str(b.get("text") or "")
+            for b in content
+            if isinstance(b, str) or (isinstance(b, dict) and b.get("type") == "text")
+        )
+    return str(content or "").strip()
+
+
+def json_object(text: str) -> dict:
+    """The JSON object in a model's answer, also with words around it or inside a list.
+    Raises ValueError when there is none, or when it is cut off or broken: an object from
+    inside a broken one is not the answer."""
+    decoder = json.JSONDecoder()
+    for start in (m.start() for m in re.finditer(r"[{\[]", text)):
+        try:
+            value, _ = decoder.raw_decode(text, start)
+        except ValueError:
+            if re.match(r'\{\s*"', text[start:]):
+                raise
+            continue  # a brace in the words around it
+        if isinstance(value, list):
+            value = next((v for v in value if isinstance(v, dict)), None)
+        if isinstance(value, dict) and value:
+            return value
+    raise ValueError("no JSON object in the answer")
 
 
 def structured_output_kwargs(provider: str | None) -> dict:

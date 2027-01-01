@@ -566,7 +566,7 @@ def spelling_rule(job: dict) -> str:
         if in_the_us(place):
             styles.add(_SPELLING["united states"])
     style = styles.pop() if len(styles) == 1 else None
-    return f"LANGUAGE: write in English with {style or 'the spelling the CV uses'}."
+    return f"LANGUAGE: write in English with {style or 'the spelling the CV uses'}, also when the posting or the CV is in another language."
 
 
 def with_country(location: str, country: str) -> str:

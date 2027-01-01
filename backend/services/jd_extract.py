@@ -8,7 +8,6 @@ spend a token.
 Self-check: `python -m services.jd_extract`
 """
 
-import json
 import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -16,7 +15,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from config import settings
 from services.ai_models import env_llm
 from services.ai_usage import record_from_llm_response
-from services.llm import get_llm
+from services.jd_text import fit_jd
+from services.llm import get_llm, json_object, text_of
 from services.prompt_safety import fence
 
 _DASH = chr(0x2013) + chr(
@@ -254,8 +254,14 @@ def extract_fields(text: str) -> dict:
 _LLM_PROMPT = (
     "Read the job posting and return ONLY a JSON object "
     '{"title": "", "company": "", "location": ""}. Use an empty string for anything '
-    "the text does not state. Never guess. No markdown, no commentary."
+    "the text does not state. Copy its words, never translate or guess. No markdown, no commentary."
 )
+
+
+def _words_in(value: str, text: str) -> bool:
+    """These words, in this order, are in the text."""
+    want, have = (" ".join(re.findall(r"\w+", s.casefold())) for s in (value, text))
+    return bool(want) and f" {want} " in f" {have} "
 
 
 async def llm_title_company(text: str, user_id: str) -> dict:
@@ -265,11 +271,10 @@ async def llm_title_company(text: str, user_id: str) -> dict:
         response = await llm.ainvoke(
             [
                 SystemMessage(content=_LLM_PROMPT),
-                HumanMessage(content=fence("job posting", text[:3000])),
+                HumanMessage(content=fence("job posting", fit_jd(text))),
             ]
         )
-        raw = (response.content or "").strip()
-        data = json.loads(raw[raw.index("{") : raw.rindex("}") + 1])
+        data = json_object(text_of(response))
     except Exception:
         return {}
     model = getattr(llm, "model", getattr(llm, "model_name", settings.openai_model))
@@ -280,9 +285,17 @@ async def llm_title_company(text: str, user_id: str) -> dict:
         provider=settings.llm_provider,
         model=str(model or "unknown"),
     )
-    return _cap(
-        {k: _clean(str(data.get(k) or "")) for k in ("title", "company", "location")}
-    )
+
+    def said(key: str) -> str:
+        """The value, when the post has those words."""
+        value = data.get(key) or ""
+        value = value[0] if isinstance(value, list) and value else value
+        value = _clean(str(value))
+        # "Cork, Ireland" for a post that only says Cork: the part it says
+        parts = value.split(",") if key == "location" else [value]
+        return ", ".join(_clean(p) for p in parts if _words_in(p, text))
+
+    return _cap({k: said(k) for k in ("title", "company", "location")})
 
 
 if __name__ == "__main__":

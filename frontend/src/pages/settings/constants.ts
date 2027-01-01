@@ -28,7 +28,14 @@ export const CV_TEMPLATE_PRESETS: { id: string; label: string; hint: string }[] 
 
 export const CV_SECTION_KEYS: {
   id:
-    "summary" | "skills" | "experience" | "projects" | "education" | "certifications" | "languages";
+    | "summary"
+    | "skills"
+    | "experience"
+    | "projects"
+    | "education"
+    | "certifications"
+    | "languages"
+    | "other_sections";
   label: string;
 }[] = [
   { id: "summary", label: "Summary" },
@@ -38,6 +45,7 @@ export const CV_SECTION_KEYS: {
   { id: "education", label: "Education" },
   { id: "certifications", label: "Certifications" },
   { id: "languages", label: "Languages" },
+  { id: "other_sections", label: "Other sections" },
 ];
 
 export const EXPERIENCE_LEVELS: {

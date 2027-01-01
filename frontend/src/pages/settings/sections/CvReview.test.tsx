@@ -20,6 +20,26 @@ const cv = (parse_warnings?: string[]) => ({
 });
 
 describe("CV review list", () => {
+  it("names the sections that have no field of their own", async () => {
+    const more = cv();
+    h.get.mockResolvedValue({
+      ...more,
+      structured: {
+        ...more.structured,
+        other_sections: [
+          { title: "Publications", items: ["Graphs at scale"] },
+          { title: "Awards", items: ["Best Newcomer"] },
+        ],
+      },
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CvRow />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText(/Publications, Awards/)).toBeTruthy();
+  });
+
   it("stays on the page until the user says they checked it", async () => {
     h.get.mockResolvedValue(cv([WARNING]));
     h.reviewed.mockImplementation(async () => h.get.mockResolvedValue(cv()));

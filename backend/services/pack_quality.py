@@ -13,6 +13,7 @@ from services.tracing import trace
 
 from services import keyword_coverage as kc
 from services.ai_tells import find_tells
+from services.language import looks_english
 from services.apply_pack_backstops import (
     _NUM,
     GENERIC_ALIAS_WORDS,
@@ -200,7 +201,7 @@ def check_pack(
 
     # 5b. The "why this job" line must come from the posting, not from flattery.
     why = content.cover_letter.why_this_job
-    if why and jd_text:
+    if why and jd_text and looks_english(jd_text):
         jd_words = set(re.findall(r"[a-z]{4,}", jd_text.lower()))
         words = [w for w in re.findall(r"[a-z]{6,}", why.lower())]
         stems = {w[:5] for w in jd_words}

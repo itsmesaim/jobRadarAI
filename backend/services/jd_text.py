@@ -8,8 +8,9 @@ from config import settings
 
 MIN_JD_LENGTH = 200
 # How much of a job post a model is shown. One number, so the rating, chat, pack, claim
-# check and brief all judge the same text.
-JD_PROMPT_CHARS = 12000
+# check and brief all judge the same text. Nearly every post fits.
+JD_PROMPT_CHARS = 20000
+_ALWAYS = 12000  # of a longer post, the first part no step may lose
 # $unset this wherever a job's text is replaced: both were made from the old text.
 MADE_FROM_TEXT = {"jd_embedding": "", "jd_chunks": ""}
 # A preview is a few hundred characters that stop mid-sentence. Longer text that happens to
@@ -18,6 +19,19 @@ MAX_PREVIEW_LENGTH = 1500
 _CUT_END = re.compile(
     r"(?:\.\.\.|\u2026)\]?\s*(?:(?:read|see|view|show)\s+more\W*)?$", re.I
 )
+
+
+_LEFT_OUT = "\n\n[part of this long post was left out here]\n\n"
+
+
+def fit_jd(text: str | None) -> str:
+    """The job post as a model is shown it: whole when it fits, else its start and its end
+    with a note between them. No guessing which part holds the requirements."""
+    text = text or ""
+    if len(text) <= JD_PROMPT_CHARS:
+        return text
+    end = JD_PROMPT_CHARS - _ALWAYS - len(_LEFT_OUT)
+    return text[:_ALWAYS] + _LEFT_OUT + text[-end:]
 
 
 def is_cut_off(text: str) -> bool:

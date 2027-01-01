@@ -71,7 +71,7 @@ async def test_markdown_fenced_json_is_accepted(parse_llm):
 
 @pytest.mark.anyio
 async def test_invalid_json_raises(parse_llm):
-    with pytest.raises(ValueError, match="invalid JSON"):
+    with pytest.raises(ValueError, match="could not read your CV"):
         await _parse(parse_llm, "sorry, I cannot parse this")
 
 

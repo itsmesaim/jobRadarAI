@@ -121,7 +121,7 @@ async function downloadFile(
     custom_template_skipped:
       "Your own .tex template was not used (it has a command we block). See Settings.",
     extras_not_in_template:
-      "Your own .tex template has no place for your certifications or languages, so they are not on this CV.",
+      "Your own .tex template has no place for your certifications, languages or other sections, so they are not on this CV.",
     pdf_missing: "PDF missing",
     page_overflow: "Your CV is longer than one page. No lines were left out.",
     pdftotext_failed: "Could not extract PDF text",

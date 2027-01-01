@@ -49,13 +49,13 @@ describe("Add a job dialog", () => {
 
 describe("a long page from a link", () => {
   it("says that the end was cut", async () => {
-    h.fetch.mockResolvedValue({ title: "Dev", text: "x".repeat(12000), truncated: true });
+    h.fetch.mockResolvedValue({ title: "Dev", text: "x".repeat(20000), truncated: true });
     open();
     fireEvent.click(screen.getByRole("tab", { name: /link/i }));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "https://a.example/j" } });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(expect.stringContaining("12,000"), expect.anything()),
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining("20,000"), expect.anything()),
     );
   });
 });

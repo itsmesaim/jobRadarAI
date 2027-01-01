@@ -220,36 +220,36 @@ async def test_a_changed_pack_never_gets_the_old_pdf(monkeypatch):
     assert k1 != k2 and k1 == pdf_compile.pdf_key("cv", user, "abc", content)
 
 
-async def _lag_while(coro_factory):
-    """Longest pause of the event loop while the work runs."""
-    worst, stop = 0.0, asyncio.Event()
-
-    async def probe():
-        nonlocal worst
-        last = time.perf_counter()
-        while not stop.is_set():
-            await asyncio.sleep(0.01)
-            now = time.perf_counter()
-            worst, last = max(worst, now - last - 0.01), now
-
-    p = asyncio.create_task(probe())
-    await coro_factory()
-    stop.set()
-    await p
-    return worst
-
-
 @pytest.mark.anyio
 async def test_api_stays_responsive_during_compiles(app_client, monkeypatch):
-    monkeypatch.setattr(pdf_compile, "_compile", Counter(0.5))
+    """No clock, so a busy machine cannot fail it: the compiles end only when the event loop
+    says so. Work done on the loop itself would keep it from ever saying so."""
+    loop_thread, released = threading.get_ident(), threading.Event()
+    started, on_loop, in_time = threading.Event(), [], []
+    build = jobs_routes.compile_apply_pack_cv_pdf
+
+    def whole_build(*a, **k):  # the TeX is put together here too, not only compiled
+        on_loop.append(threading.get_ident() == loop_thread)
+        return build(*a, **k)
+
+    def compile_(tex, timeout_s=60):
+        started.set()
+        in_time.append(all(in_time) and released.wait(15))
+        return b"%PDF-1.4 fake", 1
+
+    monkeypatch.setattr(jobs_routes, "compile_apply_pack_cv_pdf", whole_build)
+    monkeypatch.setattr(pdf_compile, "_compile", compile_)
     monkeypatch.setattr(pdf_compile, "_SLOTS", threading.BoundedSemaphore(3))
-
-    async def six_jobs():
-        await asyncio.gather(
-            *[app_client.get(f"/jobs/j{i}/apply-pack/cv.pdf") for i in range(6)]
-        )
-
-    assert await _lag_while(six_jobs) < 0.2
+    downloads = [
+        asyncio.create_task(app_client.get(f"/jobs/j{i}/apply-pack/cv.pdf"))
+        for i in range(6)
+    ]
+    assert await asyncio.to_thread(started.wait, 20)
+    other = await app_client.get("/no-such-page")  # another request, while they compile
+    assert other.status_code == 404 and not any(d.done() for d in downloads)
+    released.set()
+    await asyncio.gather(*downloads)
+    assert in_time == [True] * 6 and on_loop == [False] * 6
 
 
 @pytest.mark.anyio

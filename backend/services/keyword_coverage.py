@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 _TOKEN = re.compile(r"[a-z0-9]+[+#]*")
+_WORDS = re.compile(r"[A-Za-z0-9]+[+#]*")  # the same, with the case kept
 _PAREN = re.compile(r"\s*\([^)]*\)")
 MAX_TERM_LEN = 40
 MAX_TERM_WORDS = 3  # short skill terms only; whole sentences are not keywords
@@ -254,19 +255,80 @@ def _tokens(text: str) -> list[str]:
     return [_canon(t) for t in _TOKEN.findall((text or "").lower())]
 
 
+# Short names that are also ordinary words: (before, after) that make it the ordinary word.
+# Anything else in its usual spelling counts, so a real skill is not lost.
+_ORDINARY = {
+    "go": (
+        r"\bno[-\s]$",
+        r"[-\s]*(?:to[-\s]+market|live|ahead|no[-\s]?go|beyond|above|through|further|forward)\b",
+    ),
+    "r": (r"(?!)", r"\s*&\s*[DBR]\b"),
+    "c": (
+        r"(?:\bobjective-|\b(?:vitamin|series|grade|plan|class|category|level|band)\s)$",
+        r"[-\s]*(?:level|suite|section)\b|/o\b",
+    ),
+    "rest": (r"(?!)", r"\s+of\b"),
+    "net": (r"(?!)", r"\s+(?:revenue|profit|income|worth|sales|promoter)\b"),
+    "ml": (r"(?!)", r"(?!)"),
+}
+
+
+def _is_ordinary_word(text: str, start: int, end: int) -> bool:
+    """ "go" in "go to market", "rest" in "the rest of the team", "ml" in "5 ml"."""
+    word = text[start:end]
+    low = word.lower()
+    if low not in _ORDINARY:
+        return False
+    if low == "go" and word != "go":
+        return False  # a capital Go is the language: "Used Go to build APIs"
+    before, after = text[max(0, start - 30) : start], text[end : end + 30]
+    left, right = _ORDINARY[low]
+    if re.search(left, before, re.I) or re.match(right, after, re.I):
+        return True
+    if low == "net":  # ".NET" and "ASP.NET", not "example.net"
+        dotted = re.search(r"(?:(?<!\w)|\b(?:asp|vb|ado))\.$", before, re.I)
+        return not (
+            dotted or word == "NET" or re.match(r"\s+(?:core|framework)\b", after, re.I)
+        )
+    if low == "ml":
+        return word == "ml" and bool(re.search(r"\d\s*$", before))
+    # "go to meetings", but "moved from go to rust". Any other use counts as the skill: a
+    # real one that is missed costs the user more than an ordinary word that is counted.
+    return (
+        low == "go"
+        and bool(re.match(r"\s+to\b", after))
+        and not re.search(r"\b(?:in|with|using|from)\s+$", before, re.I)
+    )
+
+
+def _words_of(text: str) -> tuple[list[str], set[int]]:
+    """The tokens of a text, and the places of those that are only an ordinary word there.
+    They still count as part of a longer name ("go to market")."""
+    text = text or ""
+    found = list(_WORDS.finditer(text))
+    return [m.group(0).lower() for m in found], {
+        i for i, m in enumerate(found) if _is_ordinary_word(text, m.start(), m.end())
+    }
+
+
+def _named_in(text: str, longest: int) -> set[str]:
+    """Every name `text` has, in the form _joined gives a term."""
+    return _compacts(*_words_of(text), longest=longest)
+
+
 def _is_react_native(tokens: list[str], i: int) -> bool:
     return tokens[i] == "react" and tokens[i + 1 : i + 2] == ["native"]
 
 
-def _compacts(tokens: list[str], longest: int) -> set[str]:
+def _compacts(tokens: list[str], ordinary=frozenset(), *, longest: int) -> set[str]:
     """Every run of 1..longest neighbouring tokens, joined: 'node js' -> 'nodejs'."""
     out = set()
     for i in range(len(tokens)):
         joined = ""
         for n in range(min(longest, len(tokens) - i)):
             joined += tokens[i + n]
-            if n == 0 and _is_react_native(tokens, i):
-                continue  # another framework, not React
+            if n == 0 and (i in ordinary or _is_react_native(tokens, i)):
+                continue  # an ordinary word; or another framework, not React
             key = _strip(joined)
             out.add(key)
             if key in _ALIAS:
@@ -283,7 +345,7 @@ def term_in_text(term: str, text: str) -> bool:
     t = _tokens(term)
     if not t:
         return False
-    return _in_pool(_joined(t), _compacts(_tokens(text), max(len(t) + 1, _MAX_WINDOW)))
+    return _in_pool(_joined(t), _named_in(text, max(len(t) + 1, _MAX_WINDOW)))
 
 
 # "MongoDB or PostgreSQL", "React/Vue": alternatives, split into separate keywords. A candidate
@@ -375,7 +437,7 @@ def skill_in_text(item: str, text: str) -> bool:
     t = _tokens(item)
     if not t:
         return False
-    return _in_pool(_joined(t), _compacts(_tokens(text), max(len(t) + 1, _MAX_WINDOW)))
+    return _in_pool(_joined(t), _named_in(text, max(len(t) + 1, _MAX_WINDOW)))
 
 
 def clean_skill(item: str, text: str) -> str | None:
@@ -490,7 +552,7 @@ def overclaims(text: str, master_text: str) -> list[str]:
             if w in _STRONG
         ]
         if any(
-            _joined(_tokens(p)) in _compacts(words, _MAX_WINDOW)
+            _joined(_tokens(p)) in _compacts(words, longest=_MAX_WINDOW)
             for named, _ in _limits(master_text)
             for p in re.split(r"\s+(?:and|or)\s+|\s*[/&]\s*", named)
             for words in near
@@ -543,9 +605,9 @@ def coverage(
     master_text: str,
     groups: list[list[str]] | None = None,
 ) -> dict:
-    cv_tokens = _compacts(_tokens(cv_text), _MAX_WINDOW)
-    letter_tokens = _compacts(_tokens(letter_text), _MAX_WINDOW)
-    master_tokens = _compacts(_tokens(master_text), _MAX_WINDOW)
+    cv_tokens = _named_in(cv_text, _MAX_WINDOW)
+    letter_tokens = _named_in(letter_text, _MAX_WINDOW)
+    master_tokens = _named_in(master_text, _MAX_WINDOW)
 
     def has(term: str, pool: set[str]) -> bool:
         t = _tokens(term)
@@ -585,7 +647,6 @@ def coverage(
 
 
 # ── exact JD spelling in the shipped text ──────────────────────────────────────────
-_WORDS = re.compile(r"[A-Za-z0-9]+[+#]*")
 
 
 def jd_spelling(term: str, jd_text: str) -> str | None:
@@ -619,6 +680,7 @@ def variant_spans(form: str, text: str) -> list[tuple[int, int, str]]:
             key = _joined([t[2] for t in toks[i : i + n]])
             if n == 1 and (
                 _is_react_native([t[2] for t in toks[i : i + 2]], 0)
+                or _is_ordinary_word(text, toks[i][0], toks[i][1])
                 or text[toks[i][0] : toks[i][1]] == "react"  # the verb
             ):
                 continue
@@ -651,8 +713,8 @@ def spelling_mismatches(
         if not form or _has_exact(form, cv_text):
             continue
         t = _tokens(form)
-        if not t or _joined(t) not in _compacts(
-            _tokens(master_text), max(len(t) + 1, _MAX_WINDOW)
+        if not t or _joined(t) not in _named_in(
+            master_text, max(len(t) + 1, _MAX_WINDOW)
         ):
             continue  # the CV does not truly have it: never respell into a claim
         spans = variant_spans(form, cv_text)

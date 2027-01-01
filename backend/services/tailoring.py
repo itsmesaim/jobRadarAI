@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from services.roles import originals_for
 from services.prompt_safety import fence
-from services.bullet_review import MIN_SOURCE_OVERLAP, _best_source
+from services.bullet_review import MIN_SOURCE_OVERLAP, _best_source, _same_language
 
 
 def _uses(term: str, text: str) -> bool:
@@ -26,10 +26,14 @@ def _sources(entries: list, key: str, name: str) -> list[str]:
     ]
 
 
-def _settle(texts: list[str], pool: list[str], terms: list[str]) -> list[str | None]:
+def _settle(
+    texts: list[str], pool: list[str], terms: list[str], cv: dict
+) -> list[str | None]:
     """Per bullet: its text, its source's text, or None for a second use of one source."""
     from services.apply_pack import _tokens
 
+    if not _same_language(pool, cv):
+        return list(texts)  # the CV's own wording is not in the pack's language
     used, out = set(), []
     for text in texts:
         source, score = _best_source(text, pool)
@@ -54,13 +58,13 @@ def keep_source_wording(content, cv: dict, terms: list[str]):
     jobs = originals_for(out.tailored_experience, cv.get("experience") or [])
     for role, job in zip(out.tailored_experience, jobs):
         pool = [b for b in job.get("bullets") or [] if b]
-        settled = _settle([b.text for b in role.bullets], pool, terms)
+        settled = _settle([b.text for b in role.bullets], pool, terms, cv)
         role.bullets = [
             b.model_copy(update={"text": t}) for b, t in zip(role.bullets, settled) if t
         ]
     for project in out.selected_projects:
         pool = _sources(cv.get("projects"), "name", project.name)
-        project.bullets = [t for t in _settle(project.bullets, pool, terms) if t]
+        project.bullets = [t for t in _settle(project.bullets, pool, terms, cv) if t]
     return out
 
 

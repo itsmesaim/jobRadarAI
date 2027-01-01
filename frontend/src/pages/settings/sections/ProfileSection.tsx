@@ -100,6 +100,7 @@ export function CvRow() {
   const counts = cv?.structured
     ? `${skillCount(cv.structured.skills)}, ${cv.structured.projects?.length ?? 0} projects, ${cv.structured.experience?.length ?? 0} roles`
     : "";
+  const others = (cv?.structured?.other_sections ?? []).map((s) => s.title).join(", ");
   return (
     <>
       <div className="s2-row" data-tour="cv">
@@ -115,7 +116,11 @@ export function CvRow() {
           ) : cv ? (
             <>
               {cv.filename}
-              <span className="s2-note"> · {counts}</span>
+              <span className="s2-note">
+                {" "}
+                · {counts}
+                {others && `, and ${others}`}
+              </span>
             </>
           ) : cvLoading ? (
             <span className="s2-note">Loading...</span>

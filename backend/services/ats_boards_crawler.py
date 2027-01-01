@@ -31,6 +31,7 @@ from services.job_dedup import (
 )
 from services import search_cache
 from services.cv_parser import flatten_skills
+from services.jd_text import fit_jd
 from services.job_age import age_prefs, listing_age
 from services.jooble_crawler import _clean_html, _is_relevant_job, _mentions
 from services.countries import country_from_source
@@ -302,9 +303,8 @@ def boards_for_user(user: dict) -> list[tuple[str, str]]:
 # One board's listings are cached for everyone. Text is cut, and a large board is compressed,
 # so one cache document stays below Mongo's 16 MB limit.
 # ponytail: a count cap remains; split over several documents if a board ever passes it.
-_CACHE_TEXT = 12000
 _CACHE_JOBS = 3000
-_PACK_ABOVE = 500  # smaller boards are stored as they are
+_PACK_ABOVE = 300  # smaller boards are stored as they are
 
 
 def _pack(jobs: list[dict]) -> bytes:
@@ -315,7 +315,7 @@ async def _board_listings(client, ats: str, slug: str, max_age: int) -> list[dic
     async def fetch():
         jobs = (await _FETCHERS[ats](client, slug))[:_CACHE_JOBS]
         for j in jobs:
-            j["full_text"] = (j.get("full_text") or "")[:_CACHE_TEXT]
+            j["full_text"] = fit_jd(j.get("full_text"))
         if len(jobs) <= _PACK_ABOVE:
             return jobs
         return await asyncio.to_thread(_pack, jobs)

@@ -18,9 +18,11 @@ import httpx
 
 from fastapi import HTTPException, status
 
+from services.jd_text import JD_PROMPT_CHARS
+
 _MAX_BYTES = 512_000
 _TIMEOUT = 12.0
-_MAX_TEXT = 12_000  # characters of page text kept: what the rating reads
+_MAX_TEXT = JD_PROMPT_CHARS  # characters of page text kept: what the AI steps read
 
 _BLOCKED_HOSTNAMES = frozenset(
     {

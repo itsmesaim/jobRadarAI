@@ -111,16 +111,29 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         print(f"[startup] WARNING: low-balance line migration failed: {exc}")
 
-    from services.cv_parser import backfill_project_tech
+    from services.cv_parser import backfill_project_tech, repair_saved_cvs
 
     try:
         await backfill_project_tech(db)
     except Exception as exc:
         print(f"[startup] WARNING: project technologies backfill failed: {exc}")
 
+    try:
+        await repair_saved_cvs(db)
+    except Exception as exc:
+        print(f"[startup] WARNING: repair of saved CVs failed: {exc}")
+
     cut_off = await jobs.clear_cut_off_packs(db)
     if cut_off:
         print(f"[startup] Cleared {cut_off} CV build(s) cut off by a restart")
+
+    from services.rating import clear_cut_off_ratings
+
+    cut_off = await clear_cut_off_ratings(db)
+    if cut_off:
+        print(
+            f"[startup] Freed {cut_off} job(s) whose scoring was cut off by a restart"
+        )
 
     orphan_result = await db.jobs.delete_many(
         {

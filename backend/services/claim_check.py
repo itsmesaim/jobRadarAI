@@ -13,7 +13,8 @@ import time
 
 from pydantic import BaseModel
 
-from services.jd_text import JD_PROMPT_CHARS
+from services.jd_text import fit_jd
+from services.language import looks_english
 from services.roles import match_roles
 from services.prompt_safety import fence
 from services.cover_letter import LENGTH_RULE
@@ -38,7 +39,8 @@ CHECK_SYSTEM = (
     "work. A job's or project's listed technologies were used in it, each in the part "
     "that kind of tool serves. A sentence about the job, or about what the candidate "
     "wants or offers to do, is fine if it adds no experience. Titles and dates in the "
-    "sources may be stated as they are. Return one entry for every claim, with an empty "
+    "sources may be stated as they are. Sources may be in another language: a faithful "
+    "translation is not a problem. Return one entry for every claim, with an empty "
     "problems list when it is supported.\n"
     "duties: for every duty or requirement of the job that the claim says or implies the "
     "candidate has done, meets or overlaps with, give the duty and the ID of the CV fact "
@@ -148,6 +150,9 @@ def fact_sheet(user: dict, job: dict, note: str = "") -> dict[str, str]:
         facts[f"C{n}"] = str(c)
     for n, lang in enumerate(cv.get("languages") or [], 1):
         facts[f"L{n}"] = str(lang)
+    for n, s in enumerate(cv.get("other_sections") or [], 1):
+        for i, item in enumerate(s.get("items") or [], 1):
+            facts[f"X{n}.{i}"] = f"{s.get('title') or 'Other'}: {item}"
     # Experience the user confirmed themselves (Settings, or the Accept card in chat).
     for n, (skill, text) in enumerate((user.get("skill_overrides") or {}).items(), 1):
         if keyword_coverage.shows_experience(str(text), str(skill)):
@@ -157,7 +162,7 @@ def fact_sheet(user: dict, job: dict, note: str = "") -> dict[str, str]:
     if note.strip():  # what the user asked for in this letter: a wish, like A
         facts["A2"] = note.strip()
     lines = [job.get("title"), job.get("company"), job.get("location")]
-    lines += (job.get("full_text") or "")[:JD_PROMPT_CHARS].split("\n")
+    lines += fit_jd(job.get("full_text")).split("\n")
     for n, line in enumerate((x.strip() for x in lines if x and x.strip()), 1):
         facts[f"J{n}"] = line
     return facts
@@ -285,10 +290,15 @@ def code_problems(text: str, kind: str, ids: list[str], facts: dict) -> list[str
     # candidate is held to the candidate's own facts.
     about_job = kind == "letter" and not _FIRST_PERSON.search(low)
     said = f"{known} {cited_job}" if about_job else known
+    # The word lists are English: they cannot tell a translation from an addition, so then
+    # only figures are compared here and the model's check does the rest.
+    readable = looks_english(" ".join(v for k, v in facts.items() if k[0] in "SEPX"))
+    if about_job:
+        readable = readable and looks_english(" ".join(posting))
     problems = [
         f"adds {name}"
         for name, pattern in _ADDED.items()
-        if re.search(pattern, low) and not re.search(pattern, said)
+        if readable and re.search(pattern, low) and not re.search(pattern, said)
     ]
     # A letter or summary may describe a job it cites with any of that job's lines.
     numbered = known
@@ -301,9 +311,11 @@ def code_problems(text: str, kind: str, ids: list[str], facts: dict) -> list[str
     if about_job:
         numbered += " " + cited_job
     new = _numbers(low) - _numbers(numbered)
+    if not readable:  # "fünf Jahre" is "five years"
+        new = {n for n in new if n in low}
     if new:
         problems.append(f"adds number {', '.join(sorted(new))}")
-    if kind != "bullet":
+    if kind != "bullet" and readable:
         problems += _unlisted_titles(text, kind, facts)
     if _LEAKED.search(low):
         problems.append("talks about the checking, not about the candidate")
@@ -316,7 +328,7 @@ def code_problems(text: str, kind: str, ids: list[str], facts: dict) -> list[str
             if _named(tool, text) and not _named(tool, done)
         ]
     for clause in re.split(r"[,;:]| and | which | where ", text):
-        for years in _YEARS.findall(clause.lower()):
+        for years in _YEARS.findall(clause.lower()) if readable else ():
             same = " ".join(s for s in support if _numbers(years) & _numbers(s))
             for tool in _tools(facts):
                 if keyword_coverage.skill_in_text(
@@ -636,7 +648,8 @@ async def ground(content, *, user: dict, job: dict, ask, faults=None, note: str 
             out = await call(
                 Rewrites,
                 MEND_SYSTEM,
-                _listing([c for c, _ in orphans], facts, {**texts, **listed}),
+                f"{spelling}\n\n"
+                + _listing([c for c, _ in orphans], facts, {**texts, **listed}),
                 f"{step}mend",
             )
             for x in out.claims if out else []:

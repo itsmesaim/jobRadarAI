@@ -86,10 +86,12 @@
     "aliases": [
       "what is apply pack",
       "how cv generation works",
+      "can i get a cv in german or french",
+      "which languages are supported",
       "tailored cv",
       "cover letter how"
     ],
-    "answer": "An apply pack drafts a tailored CV + cover letter for **one job** from your MASTER CV and the JD (draft, ATS screen, optional revise). It will not invent employers or metrics.\n\nAfter it finishes, use **Download CV** and **Download cover** on the job chat left rail. Rebuild only if you changed models or want a fresh draft.\n\n**Next:** open a scored job and tap Build CV + cover."
+    "answer": "An apply pack drafts a tailored CV + cover letter for **one job** from your MASTER CV and the JD (draft, ATS screen, optional revise). It will not invent employers or metrics. CVs and letters are written in **English only** for now, also when the job post or your CV is in another language.\n\nAfter it finishes, use **Download CV** and **Download cover** on the job chat left rail. Rebuild only if you changed models or want a fresh draft.\n\n**Next:** open a scored job and tap Build CV + cover."
   },
   {
     "id": "sources",

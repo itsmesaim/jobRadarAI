@@ -24,18 +24,18 @@ from services import (
     jd_keywords,
     keyword_coverage,
 )
-from services.cv_parser import flatten_skills
+from services.cv_parser import cv_is_english, flatten_skills, other_sections_text
 from services import tailoring as tailoring_rules
 from services import review
 from services.limits import revise_rounds_allowed
 from services.markets import spelling_rule
-from services.apply_pack_backstops import validate_notes
+from services.apply_pack_backstops import _facts, validate_notes
 from services.pack_fix import autofix, cv_tells, letter_faults, tidy
 from services.pack_quality import check_pack
 from services.roles import labels, match_roles, originals_for
 from services.ai_usage import record_from_llm_response
 from services.jd_extract import posting_company
-from services.jd_text import JD_PROMPT_CHARS, is_incomplete_jd
+from services.jd_text import fit_jd, is_incomplete_jd
 from services.llm import get_rating_llm, structured_output_kwargs
 from services.ai_models import pick_llm
 from services.cv_latex_boilerplate import (
@@ -52,6 +52,8 @@ from services.rating import (
 )
 from services.prompt_safety import fence
 from services.skill_prompts import humanizer_system_prompt
+from services.user_time import today_line
+from services.language import CV_NOT_ENGLISH, POST_NOT_ENGLISH, looks_english
 from services.user_time import user_local_time
 
 MIN_APPLY_PACK_SCORE = 6
@@ -164,6 +166,8 @@ Rules:
   advanced anywhere in the CV or the letter. A category with nothing
   relevant to this JD can be omitted entirely.
 
+Write everything in English, also when the JD or MASTER CV is in another language: translate
+its lines faithfully and leave names as they are.
 Keep language concrete. Use only project names, companies, and stack from MASTER CV.
 
 WORDING FOR THE CANDIDATE: everything you write that the candidate will read (honest_notes,
@@ -189,6 +193,8 @@ draft from MASTER CV, don't try to game keyword coverage yourself.
 
 
 ATS_CRITIQUE_SYSTEM_PROMPT = """
+Write in English. When the JD or MASTER CV is in another language, a term in the draft matches
+its translation.
 You are an Applicant Tracking System (ATS) screener. You did NOT write the draft below, a
 different pass did, so read it cold and try to reject it, exactly like a real ATS/recruiter
 scan would. Do not assume the draft is already optimized.
@@ -472,6 +478,12 @@ def _unbacked_summary_terms(summary: str, master_cv_text: str) -> list[str]:
     built entirely from real words (e.g. inventing a metric using real tool names), only a
     genuinely new tool/tech name, that's the specific failure mode this was written for.
     """
+    if not (looks_english(summary) and looks_english(master_cv_text)):
+        # A capital is no sign of a name in German, or next to a translation.
+        known = {w.lower() for w in re.findall(r"[\w+#.]+", master_cv_text)}
+        new = _facts(summary, names=False)[1] - known
+        words = (w.rstrip(".") for w in re.findall(r"[\w+#.]+", summary))
+        return list(dict.fromkeys(w for w in words if w.lower() in new))
     vocab = {w.lower() for w in _PROPER_NOUN_RE.findall(master_cv_text)}
     sentences = re.split(r"(?<=[.!?])\s+", summary.strip())
     unbacked = []
@@ -885,6 +897,9 @@ CERTIFICATIONS:
 
 LANGUAGES:
   {langs_text}
+
+OTHER SECTIONS:
+{other_sections_text(structured) or "  (none listed)"}
 {"=" * 42}
 """.strip()
 
@@ -902,6 +917,7 @@ def _cv_context(user: dict, job: dict | None = None) -> str:
         "education": structured.get("education", []),
         "certifications": structured.get("certifications", []),
         "languages": structured.get("languages", []),
+        "other_sections": structured.get("other_sections", []),
         "about_me": user.get("about_me", ""),
         "skill_overrides": overrides,
         "constraints": _build_constraints_block(user, job),
@@ -1532,7 +1548,7 @@ async def generate_apply_pack_stream(
 
     yield "stage", {"stage": "gathering", "messages": STAGE_FLAVOR["gathering"]}
 
-    jd_text = (job.get("full_text") or "")[:JD_PROMPT_CHARS]
+    jd_text = fit_jd(job.get("full_text"))
     user_id = str(user.get("_id", ""))
     _ap_log(
         f"stream start job={job.get('_id')} title={str(job.get('title', ''))[:60]!r} "
@@ -1575,6 +1591,8 @@ async def generate_apply_pack_stream(
         f"PREFERRED GAPS: {preferred_gaps}",
     )
     job_header = f"""
+{today_line(user)}
+
 JOB:
 {job_identity}
 
@@ -2032,6 +2050,10 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         except Exception:
             pass
     warnings = _pack_warnings(claim_report, sent_faults(parsed))
+    if not looks_english(jd_text):
+        warnings.append(POST_NOT_ENGLISH)
+    if not cv_is_english(structured_cv):
+        warnings.append(CV_NOT_ENGLISH)
     if part != "cv":  # a CV-only build leaves the letter as the user has it
         for text, name in cover_letter.suspected_offers(
             parsed.cover_letter,

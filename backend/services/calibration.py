@@ -23,7 +23,7 @@ from database import get_database
 from services.ai_models import ModelUnavailableError, env_llm
 from services.ai_usage import record_from_llm_response
 from services.limits import credit_hold
-from services.llm import get_llm
+from services.llm import get_llm, text_of
 from services.prompt_safety import fence
 
 # Below this many feedback entries there isn't enough signal to distill
@@ -39,7 +39,7 @@ MAX_DELETED_RULES = 200
 CALIBRATION_SYSTEM_PROMPT = """
 You are analyzing a candidate's feedback on their AI job-fit ratings to
 extract STANDING RULES the rater should follow on every future rating, not
-just similar ones.
+just similar ones. Write the rules in English.
 
 Look for recurring corrections - the same complaint or correction showing up
 across multiple jobs. Ignore one-off comments that don't repeat.
@@ -129,6 +129,8 @@ async def active_rules(db, user_id: str) -> list[str]:
 
 
 async def _collect_feedback_entries(db, user_id: str) -> list[dict]:
+    from services.rating import reviewed_score  # rating imports this module
+
     cursor = (
         db.jobs.find(
             {f"rating_feedback.{user_id}": {"$exists": True}},
@@ -150,7 +152,7 @@ async def _collect_feedback_entries(db, user_id: str) -> list[dict]:
                 # The title is the post's text: one short line. The verdict is left out, as
                 # a model wrote it from the post and a rule must come from the user.
                 "title": " ".join(str(job.get("title") or "Untitled").split())[:80],
-                "score": rating.get("score"),
+                "score": reviewed_score(feedback, rating)[0],
                 "stars": feedback.get("stars"),
                 "comment": feedback.get("comment", ""),
             }
@@ -161,7 +163,8 @@ async def _collect_feedback_entries(db, user_id: str) -> list[dict]:
 def _build_feedback_block(entries: list[dict]) -> str:
     lines = []
     for e in entries:
-        line = f"- {e['title']}: AI scored {e['score']}/10"
+        score = f"{e['score']}/10" if e.get("score") is not None else "it before"
+        line = f"- {e['title']}: AI scored {score}"
         if e.get("verdict"):
             line += f" ({e['verdict']})"
         if e.get("stars"):
@@ -218,7 +221,7 @@ async def regenerate_calibration_notes(user_id: str) -> str | None:
         {"_id": ObjectId(user_id)}, {"calibration_deleted_rules": 1}
     )
     deleted = (now or {}).get("calibration_deleted_rules") or []
-    notes = "\n".join(visible_rules((response.content or "").strip(), deleted))
+    notes = "\n".join(visible_rules(text_of(response), deleted))
 
     saved = await db.users.update_one(
         {"_id": ObjectId(user_id), "calibration_rev": user.get("calibration_rev")},

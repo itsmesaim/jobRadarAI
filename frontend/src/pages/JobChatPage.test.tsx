@@ -128,6 +128,18 @@ describe("job page with not enough information", () => {
   });
 });
 
+describe("job page for a post in another language", () => {
+  it.each([true, false])("says the CV will be in English only when it is so (%s)", async (on) => {
+    localStorage.setItem("jr-advanced", "0");
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    extra.job = { score: 7, verdict: "Good fit.", not_english: on };
+    mount();
+    await screen.findAllByText("Good fit.");
+    expect(screen.queryAllByText(/CVs and letters in English only/).length > 0).toBe(on);
+    extra.job = {};
+  });
+});
+
 describe("job page with a pack that needs reading", () => {
   it("shows the pack warnings", async () => {
     localStorage.setItem("jr-advanced", "0");

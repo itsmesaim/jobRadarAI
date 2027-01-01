@@ -91,7 +91,7 @@ export function ManualJDModal({
       }));
       setTab("paste");
       if (data.truncated)
-        toast("That page is long: we kept the first 12,000 characters. Check nothing is missing.", {
+        toast("That page is long: we kept the first 20,000 characters. Check nothing is missing.", {
           duration: 8000,
         });
       else toast.success("Job details fetched, review and rate");

@@ -40,6 +40,11 @@ def user_day_start_utc(user: dict, now_utc: datetime | None = None) -> datetime:
     return local_midnight.astimezone(timezone.utc)
 
 
+def today_line(user: dict) -> str:
+    """For a prompt: a model does not know the date and guesses "Present" and "3 years ago"."""
+    return f"Today is {user_today(user).isoformat()}."
+
+
 def user_today(user: dict):
     """The calendar date it is now in the user's own timezone."""
     return user_local_time(user, utc_now()).date()

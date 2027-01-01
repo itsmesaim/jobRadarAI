@@ -472,6 +472,7 @@ async def release_credits(user_id: str, hold_id: str) -> None:
 class CreditHold:
     def __init__(self, ok: bool, message: str):
         self.ok, self.message = ok, message
+        self.busy = message == _BUSY  # credits are left, but other requests hold them
         self.failed = False  # set it to refund a failure that does not raise
 
 

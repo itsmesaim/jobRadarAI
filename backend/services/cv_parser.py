@@ -11,7 +11,6 @@ for rating + CV tailoring in Week 2.
 
 import codecs
 import io
-import json
 import logging
 import re
 import zipfile
@@ -29,7 +28,8 @@ from services.keyword_coverage import skill_limit
 from services.sandbox import run_limited
 from services.ai_models import ModelUnavailableError, pick_llm
 from services.ai_usage import record_from_llm_response
-from services.llm import get_llm
+from services.llm import get_llm, json_object, text_of
+from services.language import CV_NOT_ENGLISH, looks_english
 from services.prompt_safety import fence
 from services.tracing import trace
 
@@ -394,7 +394,8 @@ The JSON must follow this exact structure:
     }
   ],
   "languages": ["English", "etc"],
-  "certifications": []
+  "certifications": [],
+  "other_sections": [{"title": "the heading as written, e.g. Publications", "items": ["item1", "item2"]}]
 }
 
 Rules:
@@ -405,7 +406,10 @@ Rules:
   a clear category under "Other" rather than forcing it somewhere it doesn't belong.
 - Keep a limit the CV puts on a skill, word for word, on each skill it covers:
   "PostgreSQL (familiar)", "PyTorch (coursework)".
-- Keep bullet points exactly as written in the CV.
+- Keep bullet points exactly as written in the CV, in its own language. Never translate.
+- other_sections: every section that has no field above (publications, awards, memberships,
+  patents, courses, conferences, interests and so on), each item exactly as written. Leave out
+  references: they hold other people's details.
 - links/live_url/repo_url: only fill these in if a URL is actually written in the CV
   text, verbatim, never construct or guess one (e.g. never invent a github.com/username
   URL just because a username is mentioned elsewhere). null if not present. Hyperlinked
@@ -566,17 +570,15 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
             provider=provider,
             model=model,
         )
-    content = response.content.strip()
-
-    # strip markdown fences if model wraps anyway
-    content = re.sub(r"^```[a-z]*\n?", "", content)
-    content = re.sub(r"\n?```$", "", content)
-    content = content.strip()
-
     try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"LLM returned invalid JSON: {e}\n\nRaw output:\n{content}")
+        answer = json_object(text_of(response))
+        parsed = tidy_cv(answer)
+    except ValueError as e:
+        # The answer is the user's CV: not in the log, and no use to them on the screen.
+        log.warning("CV parsing answer was not JSON (%s/%s)", provider, model)
+        raise ValueError(
+            "We could not read your CV this time. Please try again in a minute."
+        ) from e
 
     phone, email = _extract_contact_details(raw_text)
     parsed["phone"] = phone
@@ -590,6 +592,15 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
     parsed.pop("parse_warnings", None)  # ours to fill, never the model's
     keep_limits(parsed, raw_text)
     warnings = _lost_parts(parsed, raw_text)
+    for section in _ENTRIES:
+        value = answer.get(section)
+        if any(
+            isinstance(v, str) for v in (value if isinstance(value, list) else [value])
+        ):
+            warnings.append(
+                f"We kept your {section} as plain text, because we could not split it into "
+                "its details. Check it in your CV details."
+            )
     education = parsed.get("education") or []
     has_specialization = any((edu or {}).get("specialization") for edu in education)
     if education and not has_specialization and _MINOR_HONOURS_RE.search(raw_text):
@@ -601,6 +612,224 @@ async def parse_cv_with_llm(raw_text: str, user: dict | None = None) -> dict:
         parsed["parse_warnings"] = warnings
 
     return parsed
+
+
+# Keys that only say what their value is. Any other key may be a name, and is kept.
+_LABELS = {"name", "title", "category", "skill", "language", "level", "text", "url"}
+
+
+def _plain_text(value) -> str:
+    """One line of text from whatever the model put there: {"irish": "fluent"} gives
+    "irish: fluent"."""
+    if isinstance(value, dict):
+        value = [
+            t if k in _LABELS else f"{k}: {t}"
+            for k, v in value.items()
+            if (t := _plain_text(v))
+        ]
+    if isinstance(value, list):
+        return ", ".join(t for v in value if (t := _plain_text(v)))
+    return "" if value is None else str(value).strip()
+
+
+def _texts(value) -> list[str]:
+    if isinstance(value, str):
+        value = value.splitlines()
+    items = value if isinstance(value, list) else [value]
+    return [t for v in items if (t := _plain_text(v))]
+
+
+def _listed(value) -> list[str]:
+    """The same, where one text holds several things: "React, Node"."""
+    if isinstance(value, str):
+        value = re.split(r"[,;\n]\s*", value)
+    return _texts(value)
+
+
+# Per section: the field that names an entry, its other fields, and those that are lists.
+_ENTRIES = {
+    "experience": ("company", ("title", "start", "end"), ("bullets",)),
+    "projects": ("name", ("description",), ("tech", "bullets")),
+    "education": ("degree", ("institution", "start", "end"), ()),
+}
+
+
+def _entries(value, section: str) -> list[dict]:
+    """The entries of a section as dicts. Plain text becomes an entry with that text as its
+    name and any further lines as its bullets."""
+    name, fields, lists = _ENTRIES[section]
+    if isinstance(value, dict) and not value.keys() & {name, *fields, *lists}:
+        out = []
+        for (
+            key,
+            entry,
+        ) in value.items():  # {"Acme": {...}}: the key goes in a free field
+            if not isinstance(entry, dict):
+                entry = (
+                    {"bullets": _texts(entry)}
+                    if lists
+                    else {fields[0]: _plain_text(entry)}
+                )
+            free = next((f for f in (name, fields[0]) if not entry.get(f)), None)
+            if key in map(_plain_text, entry.values()):
+                out.append(dict(entry))
+            elif free:
+                out.append({**entry, free: key})
+            else:
+                out.append({**entry, name: f"{_plain_text(entry[name])} ({key})"})
+        return out
+    if isinstance(value, str) and section != "experience":
+        value = value.splitlines()
+    out = []
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict):
+            if item:
+                out.append(dict(item))
+        elif lines := _texts(item):
+            entry = {name: lines[0], **dict.fromkeys(fields, "")}
+            if lists:
+                entry["bullets"] = lines[1:]
+            else:
+                entry[name] = ", ".join(lines)
+            out.append(entry)
+    return out
+
+
+def links_by_kind(value) -> dict:
+    """The links by kind, each one text, from a dict, a list or plain text. Those without a
+    field of their own are kept under "other"."""
+    if isinstance(value, dict):
+        out = {k: v for k, v in value.items() if v is None or isinstance(v, str)}
+        value = [v for k, v in value.items() if k not in out]
+    else:
+        out = {}
+    other = []
+    for url in re.split(r"[\s,;]+", "\n".join(_texts(value))):
+        kind = next((k for k in ("github", "linkedin") if f"{k}.com" in url), "website")
+        if "." in url and not out.get(kind):
+            out[kind] = url
+        elif url:
+            other.append(url)
+    return {**out, "other": other} if other else out
+
+
+def _skills(value) -> list:
+    if isinstance(value, dict) and "items" not in value:  # {"Backend": ["Python"]}
+        value = [{"category": k, "items": v} for k, v in value.items()]
+    groups, loose = [], []
+    for s in value if isinstance(value, list) else [value]:
+        if isinstance(s, dict) and "items" in s:
+            category = _plain_text(s.get("category")) or "Other"
+            groups.append({**s, "category": category, "items": _listed(s["items"])})
+        elif isinstance(s, dict) and any(isinstance(v, list) for v in s.values()):
+            # other field names: each list is a group, named by the rest or by its key
+            rest = _plain_text({k: v for k, v in s.items() if not isinstance(v, list)})
+            lists = {k: _texts(v) for k, v in s.items() if isinstance(v, list)}
+            for key, items in lists.items():
+                name = rest if rest and len(lists) == 1 else f"{rest} {key}".strip()
+                groups.append({"category": name, "items": items})
+        else:
+            loose += _listed(s) if isinstance(value, str) else _texts(s)
+    if groups and loose:
+        groups.append({"category": "Other", "items": loose})
+    return groups or loose  # a flat list, as older CVs have, stays one
+
+
+def tidy_cv(cv: dict) -> dict:
+    """A parsed CV in the shape every page reads: lists are lists and never null, and the
+    values in them are text. Nothing that says something is dropped."""
+    cv = dict(cv)
+    for section, (_, _, lists) in _ENTRIES.items():
+        entries = _entries(cv.get(section), section)
+        for entry in entries:
+            for k, v in entry.items():
+                if k not in lists and v is not None and not isinstance(v, (str, bool)):
+                    entry[k] = _plain_text(v)
+            for k in lists:
+                entry[k] = (_listed if k == "tech" else _texts)(entry.get(k))
+        cv[section] = entries
+    for key in ("languages", "certifications"):
+        value = cv.get(key)
+        if isinstance(value, dict) and not value.keys() & {"name", "title", "language"}:
+            value = [
+                f"{k}: {t}" if (t := _plain_text(v)) else k for k, v in value.items()
+            ]
+        cv[key] = _texts(value)
+    for key in ("name", "location", "summary"):
+        if cv.get(key) is not None and not isinstance(cv[key], str):
+            cv[key] = _plain_text(cv[key])
+    cv["links"] = links_by_kind(cv.get("links"))
+    cv["skills"] = _skills(cv.get("skills"))
+
+    other = cv.pop("other_sections", None)
+    if isinstance(other, dict) and "items" not in other:  # {"Awards": [...]}
+        other = [other]
+    sections = []
+    for s in other if isinstance(other, list) else [other]:
+        if not isinstance(s, dict):
+            found = {"Other": s}
+        elif title := _plain_text(s.get("title") or s.get("name")):
+            rest = {k: v for k, v in s.items() if k not in ("title", "name")}
+            found = {title: s["items"] if "items" in s else rest}
+        else:
+            found = {"Other" if k == "items" else k: v for k, v in s.items()}
+        sections += [
+            {"title": title, "items": items}
+            for title, v in found.items()
+            if (items := _texts(v))
+        ]
+    if sections:
+        cv["other_sections"] = sections
+    return cv
+
+
+def _said(value, keys: bool = False) -> set[str]:
+    """Every word in a parsed CV or a part of it, with `keys` also those in its keys."""
+    if isinstance(value, dict):
+        value = [*value.values(), *(value if keys else ())]
+    if isinstance(value, list):
+        return set().union(*(_said(v, keys) for v in value))
+    return set(re.findall(r"\w+", str(value or "").casefold()))
+
+
+def missing_parts(new: dict, old: dict, raw_text: str) -> list[str]:
+    """Warnings for what the old CV had and this file still has, but this reading does not:
+    most of its words are in the file, and most of those were not read."""
+    words, read = _said(raw_text), _said(new)
+    out = []
+    for part in (*_ENTRIES, "skills", "languages", "certifications", "other_sections"):
+        gone = []
+        for entry in old.get(part) or []:
+            said = _said(entry)
+            there = said & words
+            if len(there) > len(said) / 2 and len(there - read) > len(there) / 2:
+                name = _ENTRIES[part][0] if part in _ENTRIES else "title"
+                name = entry.get(name) if isinstance(entry, dict) else entry
+                gone.append(_plain_text(name) or _plain_text(entry)[:60])
+        if gone:
+            out.append(
+                f"We could not read all {part.replace('_', ' ')} in this file. Missing: "
+                f"{', '.join(gone)}. Check your CV details, or upload the file again."
+            )
+    return out
+
+
+def other_sections_text(structured: dict) -> str:
+    """Publications, awards and so on, for a prompt. Empty when the CV has none."""
+    return "\n".join(
+        f"  {s.get('title')}:\n" + "\n".join(f"    - {i}" for i in s.get("items") or [])
+        for s in structured.get("other_sections") or []
+    )
+
+
+def cv_is_english(structured: dict) -> bool:
+    lines = [structured.get("summary") or "", other_sections_text(structured)]
+    for entry in [
+        *(structured.get("experience") or []),
+        *(structured.get("projects") or []),
+    ]:
+        lines += [entry.get("description") or "", *(entry.get("bullets") or [])]
+    return looks_english("\n".join(lines))
 
 
 def keep_limits(parsed: dict, raw_text: str) -> None:
@@ -628,9 +857,48 @@ _LEADERSHIP_HEAD = re.compile(
 _DISSERTATION = re.compile(r"^\W*(?:\w+ )?(?:dissertation|thesis)\s*:", re.I | re.M)
 
 
+# A heading of a section that has no field of its own.
+_OTHER_HEAD = re.compile(
+    r"^\W*((?:(?:selected|professional|key|honou?rs(?: and| &)?)\s+)?"
+    r"(?:publications?|papers|awards?|prizes|scholarships?|achievements|memberships?|affiliations|"
+    r"patents?|conferences?|talks|courses|training|interests|hobbies)"
+    r"(?:\s*(?:and|&|,)\s*[a-z]+)?)\W*$",
+    re.I | re.M,
+)
+
+
 def _lost_parts(parsed: dict, raw_text: str) -> list[str]:
     """What the text plainly has and the parsed CV has no trace of."""
     out = []
+    read = re.findall(r"\w+", _plain_text(parsed).casefold())
+    titles = " ".join(s["title"] for s in parsed.get("other_sections") or []).casefold()
+    for head in _OTHER_HEAD.finditer(raw_text):
+        name = head[1].strip()
+        under = re.findall(
+            r"\w+", raw_text[head.end() :].strip().split("\n")[0].casefold()
+        )
+        if name.casefold() in titles or not under:
+            continue
+        if sum(w in read for w in under) < 0.7 * len(under):
+            out.append(
+                f'Your CV has a section "{name}" that we could not read. It is not used for '
+                "scores, CVs or letters."
+            )
+    dates = {
+        tuple(_YEAR.findall(f"{e.get('start')} {e.get('end')}"))
+        for section in _ENTRIES
+        for e in parsed.get(section) or []
+    }
+    for line in raw_text.splitlines():  # "Engineer, Acme 2019 - 2021" and no such entry
+        span = _YEAR_RANGE.search(line)
+        if not span or tuple(_YEAR.findall(span[0])) in dates:
+            continue
+        rest = re.findall(r"\w{3,}", line.replace(span[0], " ").casefold())
+        if any(w not in read for w in rest):
+            out.append(
+                f'We may have missed this line of your CV: "{line.strip()[:120]}". '
+                "Check your CV details."
+            )
     if _DISSERTATION.search(raw_text) and not any(
         isinstance(e, dict) and e.get("dissertation")
         for e in parsed.get("education") or []
@@ -710,9 +978,32 @@ async def process_cv(
     raw_text = (await run_limited(extract_text, file_bytes, extension))[:MAX_CV_CHARS]
     structured = await parse_cv_with_llm(raw_text, user=user)
     fill_missing_dates(structured, raw_text)
+    if not looks_english(raw_text):
+        structured["parse_warnings"] = [
+            CV_NOT_ENGLISH,
+            *structured.get("parse_warnings", []),
+        ]
     if wrong := cv_truth.unsupported(structured, raw_text):
         structured["parse_warnings"] = structured.get("parse_warnings", []) + wrong
     return raw_text, structured
+
+
+async def repair_saved_cvs(db) -> int:
+    """CVs saved before tidy_cv: a null list in one broke packs and chat until a new upload.
+    Section by section: one that would lose any word, also of a key, stays as it is."""
+    done = 0
+    query = {"cv.structured": {"$type": "object"}}
+    async for user in db.users.find(query, {"cv.structured": 1}):
+        saved = user["cv"]["structured"]
+        fixed = {
+            f"cv.structured.{k}": v
+            for k, v in tidy_cv(saved).items()
+            if v != saved.get(k) and _said(saved.get(k), True) <= _said(v, True)
+        }
+        if fixed:
+            await db.users.update_one({"_id": user["_id"]}, {"$set": fixed})
+            done += 1
+    return done
 
 
 async def backfill_project_tech(db) -> int:

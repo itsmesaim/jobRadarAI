@@ -87,7 +87,7 @@ def _date_written(value: str, text: str) -> bool:
 
 
 def unsupported(structured: dict, raw_text: str) -> list[str]:
-    """One sentence for each employer, title, date, degree or skill not in the CV text."""
+    """One sentence for each employer, title, date, degree, skill or award not in the CV text."""
     text = _plain(raw_text)
     lines = [_tokens(line) for line in text.splitlines()]
     words = [w for line in lines for w in line]
@@ -122,4 +122,7 @@ def unsupported(structured: dict, raw_text: str) -> list[str]:
                     or all(_written(p, lines, words) for p in re.split(r"[(),/]", v))
                 ),
             )
+    for section in structured.get("other_sections") or []:
+        for item in section.get("items") or []:
+            check(section.get("title") or "Item", item)
     return list(dict.fromkeys(out))

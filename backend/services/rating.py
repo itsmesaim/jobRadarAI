@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from datetime import datetime, timezone
 
 from bson import ObjectId
@@ -24,7 +25,7 @@ from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 
 from database import get_database
-from services.jd_text import JD_PROMPT_CHARS, is_cut_off, no_short_previews
+from services.jd_text import fit_jd, is_cut_off, no_short_previews
 from services.markets import market_for_job, salary_text
 from services.job_filters import above_level, not_level_hidden
 from services.job_age import age_bucket, age_prefs, engaged_clause
@@ -43,7 +44,7 @@ from services.llm import (
 from services import ai_events, work_rights
 from services.ai_models import ModelBusyError, ModelUnavailableError, env_llm, pick_llm
 from services.cv_latex_boilerplate import format_boilerplate_section
-from services.cv_parser import flatten_skills
+from services.cv_parser import flatten_skills, other_sections_text
 from services.keyword_coverage import _METHODS, _NOT_KEYWORDS, term_in_text
 from services.calibration import active_rules
 from services.prompt_safety import fence, preferences
@@ -58,6 +59,7 @@ from services.limits import (
     release_task,
 )
 from services.tracing import trace
+from services.user_time import today_line
 from services.vectorstore import build_faiss_index, chunk_text, retrieve_top_k
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
@@ -363,9 +365,10 @@ def _clean_rating_lists(
     umbrella label instead of checking the named alternatives individually,
     the model's own gap text still names the specific tech, that's enough to
     catch it here without needing it in matched_strengths first).
-    half the gap's meaningful words also present in one strength), not
-    semantic matching, upgrade to embedding similarity if paraphrased
-    dupes start slipping through. Skill matching uses a stricter full-subset
+
+    A gap goes only when one strength has every meaningful word and number of it. One
+    shared word is not enough: "AWS deployments" does not answer "AWS certification".
+    ponytail: paraphrased doubles stay, upgrade to embedding similarity if they bother. Skill matching uses a stricter full-subset
     check (skill name is specific enough that partial overlap would false-drop).
     """
 
@@ -401,6 +404,7 @@ def _clean_rating_lists(
     strength_token_sets = [
         set(_TOKEN_RE.findall(norm(s))) - _GENERIC_TOKENS for s in deduped_strengths
     ]
+    strength_numbers = [set(re.findall(r"\d+", norm(s))) for s in deduped_strengths]
     # Short single-word skills (SQL, Git, API...) are excluded, they're
     # substrings of unrelated named technologies (T-SQL, PL-SQL, SQL Server
     # are not satisfied by generic "SQL"), a real gap for the specific tech
@@ -433,9 +437,10 @@ def _clean_rating_lists(
         if not key or key in seen_gaps:
             continue
         gap_tokens = set(_TOKEN_RE.findall(key)) - _GENERIC_TOKENS
-        overlap_needed = max(1, -(-len(gap_tokens) // 2))  # ceil(len/2), min 1
+        numbers = set(re.findall(r"\d+", key))
         if gap_tokens and any(
-            len(gap_tokens & st) >= overlap_needed for st in strength_token_sets
+            gap_tokens <= st and numbers <= nums
+            for st, nums in zip(strength_token_sets, strength_numbers)
         ):
             continue
         # Skill-name match is scoped tight to the exact reported failure mode:
@@ -450,7 +455,7 @@ def _clean_rating_lists(
         # tool ("Kafka", "C#/.NET") mentioned nearby in the same sentence.
         # Requiring " or " keeps this to the alternatives-list shape only.
         core_key = _PAREN_RE.sub(" ", key)
-        if " or " in core_key:
+        if " or " in core_key and not numbers:  # "8+ years of X or Y" asks for years
             core_tokens = set(_TOKEN_RE.findall(core_key)) - _GENERIC_TOKENS
             if len(core_tokens) <= _SKILL_GAP_TOKEN_CEILING and any(
                 st <= core_tokens for st in skill_token_sets
@@ -488,6 +493,8 @@ def hard_disqualify(
 
 RATING_SYSTEM_PROMPT = """
 You are a senior recruiter rating how well a candidate matches a job.
+Write every field in English, also when the job or the CV is in another language. A skill
+named in another language counts like its English name.
 
 Be honest. Do not inflate scores. If the JD text names no tech stack,
 requirements or responsibilities, or appears to be a search results page rather
@@ -734,7 +741,7 @@ it's true, not because it's mean for no reason.
 
 Keep it to 4-6 punchy lines. End with one (sarcastic) actionable tip.
 
-Do not hold back. This is for entertainment, the user explicitly asked
+Write in English. Do not hold back. This is for entertainment, the user explicitly asked
 to be roasted. Do not soften it into generic encouragement.
 """.strip()
 
@@ -885,6 +892,16 @@ _CORRECTION = {
 }
 
 
+def reviewed_score(feedback: dict, rating: dict) -> tuple[int | None, bool]:
+    """(the score the candidate's feedback was about, whether the job was scored again
+    since). None when that is not known: feedback saved before it kept its score."""
+    at, since = feedback.get("created_at"), rating.get("rated_at")
+    scored_again = bool(at and since and since > at)
+    if feedback.get("score") is not None:
+        return feedback["score"], scored_again
+    return (None if scored_again else rating.get("score")), scored_again
+
+
 def _build_own_feedback_block(job: dict, user_id: str) -> str:
     """The candidate's feedback on this very job, for when it is rated again."""
     feedback = (job.get("rating_feedback") or {}).get(user_id) or {}
@@ -895,6 +912,9 @@ def _build_own_feedback_block(job: dict, user_id: str) -> str:
     comment = (feedback.get("comment") or "").strip()
     if comment:
         said += f"\nTheir words: {comment}"
+    score, _ = reviewed_score(feedback, (job.get("ratings") or {}).get(user_id) or {})
+    if score:
+        said = f"The score they reviewed was {score}/10.\n{said}"
     return (
         "The candidate reviewed your earlier rating of this same job. Check their point "
         "against the CV and the job description, and take it into account:\n"
@@ -997,6 +1017,22 @@ def keeps_old_rating(old: dict | None, new: dict) -> bool:
 # ── Rate-all query helpers ────────────────────────────────────────────────────
 
 
+async def clear_cut_off_ratings(db) -> int:
+    """At start-up no job is being scored: a mark left by a server that stopped would keep
+    the job on "Scoring now" and out of every queue. Gives back the score it had before.
+    ponytail: one server process, as deployed, like clear_cut_off_packs."""
+    freed = 0
+    async for user in db.users.find({}, {"_id": 1}):
+        uid = str(user["_id"])
+        path = f"ratings.{uid}"
+        left = await db.jobs.update_many(
+            {"crawled_by": uid, f"{path}.verdict": RATING_IN_PROGRESS},
+            [{"$set": {path: {"$ifNull": [f"${path}.before", "$$REMOVE"]}}}],
+        )
+        freed += left.modified_count
+    return freed
+
+
 def unrated_jobs_filter(user_id: str) -> dict:
     """Jobs eligible for bulk rating: never rated, a rating that FAILED, or thin JD re-rate.
 
@@ -1056,14 +1092,15 @@ def _should_skip_rating(job: dict, user_id: str) -> bool:
 
 
 def _languages_and_certs(structured: dict) -> str:
-    """The two CV sections a job often makes a must-have."""
+    """The two CV sections a job often makes a must-have, and those without a field."""
+    other = other_sections_text(structured)
     return "\n".join(
         f"{label}: {', '.join(str(x) for x in structured.get(key) or []) or '(none listed)'}"
         for label, key in (
             ("Languages", "languages"),
             ("Certifications", "certifications"),
         )
-    )
+    ) + (f"\nOther sections:\n{other}" if other else "")
 
 
 async def _current_calibration(job: dict, user: dict) -> tuple[dict, dict]:
@@ -1141,18 +1178,8 @@ Education: {json.dumps(structured.get("education", []))}
 
     user_id = str(user.get("_id", ""))
 
-    # RAG: retrieve the JD chunks most relevant to this candidate instead of
-    # naively truncating, so long JDs don't silently lose tail content.
-    # char_budget is generous on purpose: the retrieval query is cv_text, so
-    # a CV/about_me/skill_overrides edit between two ratings of the SAME job
-    # changes which chunks get selected, which reads as rating
-    # non-determinism when it's actually two different slices of the JD
-    # being shown to the model. A large budget means most JDs fit in full,
-    # so retrieval only trims the rare oversized JD instead of driving
-    # everyday CV-edit-triggered re-rates.
-    jd_context = await _retrieve_relevant_jd_context(
-        job, cv_text, char_budget=JD_PROMPT_CHARS
-    )
+    # Not the parts most like the CV: those leave out what the candidate does not have.
+    jd_context = fit_jd(jd_text)
 
     # Calibrate against the user's own rating history on similar jobs
     # (reuses jd_embedding if already cached from the prefilter step).
@@ -1172,7 +1199,7 @@ Education: {json.dumps(structured.get("education", []))}
     # Compose the human message in the order that matters most
     # (about_me and overrides BEFORE the JD so they're in the LLM's context
     # when it reads the requirements, not appended as an afterthought)
-    sections = ["CANDIDATE CV:", cv_text]
+    sections = [today_line(user), "", "CANDIDATE CV:", cv_text]
 
     if about_me_block:
         sections += ["", about_me_block]
@@ -1383,6 +1410,10 @@ Education: {json.dumps(structured.get("education", []))}
 RATING_CONCURRENCY = settings.rating_concurrency
 # Providers with strict rate limits get a lower cap than RATING_CONCURRENCY.
 PROVIDER_CONCURRENCY_CAP = {"mistral": 1}
+
+# How often, and for how long, bulk scoring waits for credits another request holds.
+BUSY_POLL_SECONDS = 1.0
+BUSY_WAIT_SECONDS = 300.0
 
 # Embedding similarity threshold (cosine).
 # Jobs below this get a cheap low score (no full LLM call) to save tokens on irrelevant results from broad search.
@@ -1688,6 +1719,7 @@ async def _retrieve_similar_rated_jobs(
                 continue
             user_feedback = (c.get("rating_feedback") or {}).get(user_id, {})
             stance = feedback_stance(user_feedback)
+            about, scored_again = reviewed_score(user_feedback, rating)
             # Disputed with nothing to say which way or why: there is no correction to
             # show, and the score must not be shown as if it were right.
             if stance == "disputed" and not user_feedback.get("comment"):
@@ -1703,6 +1735,8 @@ async def _retrieve_similar_rated_jobs(
                     "feedback": user_feedback.get("comment", ""),
                     "stars": user_feedback.get("stars"),
                     "stance": stance,
+                    "reviewed_score": about,
+                    "scored_again": bool(stance) and scored_again,
                     "sim": _cosine_similarity(current_job_embedding, c["jd_embedding"]),
                 }
             )
@@ -1739,7 +1773,18 @@ def _build_similar_jobs_block(similar: list[dict]) -> str:
         stance = s.get("stance") or feedback_stance(
             {"comment": s.get("feedback"), "stars": s.get("stars")}
         )
-        if stance in _CORRECTION:
+        again, about = s.get("scored_again"), s.get("reviewed_score")
+        if again and stance in _CORRECTION:
+            was = _CORRECTION[stance].replace(
+                "the earlier score",
+                f"the earlier score of {about}/10" if about else "an earlier score",
+            )
+            line = (
+                f"  - {s['title']}: now {s.get('score')}/10, scored again after {was}"
+            )
+        elif again and about:
+            line = f"  - {s['title']}: {about}/10, and the candidate agreed"
+        elif stance in _CORRECTION:
             # The disputed score and the verdict that argued for it are left out.
             line = f"  - {s['title']}: {_CORRECTION[stance]}"
         else:
@@ -1928,7 +1973,27 @@ async def _rate_all(
     )
     print(f"[rating] Starting bulk rating for {len(jobs)} jobs (prefilter active)...")
 
-    async with credit_hold(user, "embedding") as hold:
+    busy_since: float | None = None
+
+    async def hold_when_free(stack: AsyncExitStack, user: dict, operation: str):
+        """Credits held by another request are not spent: most come back when it ends.
+        After BUSY_WAIT_SECONDS without a free credit the whole run stops waiting."""
+        nonlocal busy_since
+        while True:
+            hold = await stack.enter_async_context(credit_hold(user, operation))
+            if not hold.busy:
+                busy_since = None
+                return hold
+            now = time.monotonic()
+            busy_since = busy_since or now
+            if now - busy_since > BUSY_WAIT_SECONDS:
+                return hold
+            await asyncio.sleep(BUSY_POLL_SECONDS)
+            if not await _mark_bulk_rating(user_id):  # the user resets their data
+                return hold
+
+    async with AsyncExitStack() as holds:
+        hold = await hold_when_free(holds, user, "embedding")
         if not hold.ok:
             print(f"[rating] Skipped for {user_id}: {hold.message}")
             return {"rated": 0, "error": hold.message}
@@ -1988,18 +2053,27 @@ async def _rate_all(
                     "crawled_by": user_id,
                     **queue_filter,
                 },
-                {
-                    "$set": {
-                        f"ratings.{user_id}": {
-                            "score": 0,
-                            "matched_strengths": [],
-                            "gaps": [],
-                            "verdict": RATING_IN_PROGRESS,
-                            "auto_reject": False,
-                            "rated_at": datetime.now(timezone.utc),
+                [
+                    {
+                        "$set": {
+                            # $mergeObjects: a plain object would be mixed into the old rating
+                            f"ratings.{user_id}": {
+                                "$mergeObjects": [
+                                    {
+                                        "score": 0,
+                                        "matched_strengths": [],
+                                        "gaps": [],
+                                        "verdict": RATING_IN_PROGRESS,
+                                        "auto_reject": False,
+                                        "rated_at": datetime.now(timezone.utc),
+                                        # for clear_cut_off_ratings, if the server stops now
+                                        "before": f"$ratings.{user_id}",
+                                    }
+                                ]
+                            }
                         }
                     }
-                },
+                ],
                 return_document=ReturnDocument.BEFORE,
             )
             if not claimed:
@@ -2036,7 +2110,7 @@ async def _rate_all(
             if not fresh_user:
                 return 0
 
-            hold = await stack.enter_async_context(credit_hold(fresh_user, "rating"))
+            hold = await hold_when_free(stack, fresh_user, "rating")
             if not hold.ok:
                 print(f"[rating] Token cap hit mid-batch for {user_id}: {hold.message}")
                 return 0
@@ -2154,9 +2228,7 @@ Experience: {json.dumps(structured.get("experience", []))}
 {_languages_and_certs(structured)}
 """.strip()
 
-    jd_context = await _retrieve_relevant_jd_context(
-        job, cv_text, k=5, char_budget=3000
-    )
+    jd_context = fit_jd(job.get("full_text") or job.get("snippet"))
 
     user_id = str(user.get("_id", ""))
     try:
@@ -2246,7 +2318,7 @@ async def generate_job_brief(job: dict, user: dict, rating: dict) -> str:
 
     from services.jd_text import is_incomplete_jd
 
-    jd_body = job.get("full_text", "")[:JD_PROMPT_CHARS]
+    jd_body = fit_jd(job.get("full_text"))
     jd_warning = ""
     jd_label = "FULL JOB DESCRIPTION"
     if is_incomplete_jd(jd_body):

@@ -82,6 +82,7 @@ from services.pdf_compile import PdfBusyError, PdfCompileError, compile_once, pd
 from services.countries import canonical_country
 from services.jd_extract import extract_fields, llm_title_company
 from services.places import search_pattern
+from services.language import looks_english
 from services.limits import (
     check_ai_token_quota,
     check_and_increment_apply_pack,
@@ -1323,6 +1324,15 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
 
 
 # ── RATING FEEDBACK, "did we miss something?" ────
+def _shown_score(job: dict, user_id: str) -> int | None:
+    """The score the user is looking at, kept with their feedback: the job may be scored
+    again later. While it is being scored, the one before."""
+    rating = (job.get("ratings") or {}).get(user_id) or {}
+    if rating.get("verdict") == RATING_IN_PROGRESS:
+        rating = rating.get("before") or {}
+    return rating.get("score")
+
+
 class RatingFeedbackRequest(BaseModel):
     comment: str = ""
     stars: int | None = None
@@ -1376,6 +1386,7 @@ async def submit_rating_feedback(
                     "comment": comment[:1000],
                     "stars": stars,
                     "stance": stance,
+                    "score": _shown_score(job_doc, user_id),
                     "created_at": datetime.now(timezone.utc),
                 }
             }
@@ -2136,6 +2147,7 @@ async def get_job(job_id: str, user=Depends(get_current_user)):
     cv_uploaded_at = (user.get("cv") or {}).get("uploaded_at")
     result = _format_job(job, user_id, cv_uploaded_at, age_prefs(user))
     result["full_text"] = job.get("full_text", "")[:3000]
+    result["not_english"] = not looks_english(job.get("full_text") or "")
     cached = (job.get("apply_pack_cache") or {}).get(user_id)
     result["apply_pack_ats"] = (
         (cached or {}).get("ats") if result["apply_pack_ready"] else None
@@ -2268,6 +2280,9 @@ async def hide_job(
         update[f"rating_feedback.{user_id}.comment"] = _HIDE_REASON_COMMENTS[reason]
         update[f"rating_feedback.{user_id}.stance"] = ""  # not about the old comment
         update[f"rating_feedback.{user_id}.created_at"] = datetime.now(timezone.utc)
+        if not (job.get("rating_feedback") or {}).get(user_id, {}).get("stars"):
+            # stars given earlier stay with the score they were given for
+            update[f"rating_feedback.{user_id}.score"] = _shown_score(job, user_id)
     await db.jobs.update_one({"_id": ObjectId(job_id)}, {"$set": update})
     if reason:
         background_tasks.add_task(regenerate_calibration_notes, user_id)

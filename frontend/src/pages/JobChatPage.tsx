@@ -2123,6 +2123,11 @@ function JobChat() {
                 </p>
               )}
               <section className="jp-fit">{fitBlock}</section>
+              {job?.not_english && (
+                <p className="s2-note">
+                  This post is not in English. We write CVs and letters in English only for now.
+                </p>
+              )}
               {job?.short_preview && <ShortPreview job={job} />}
               {job?.full_text && (
                 <section className="jp-job">

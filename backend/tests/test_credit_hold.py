@@ -236,6 +236,12 @@ async def _run_batch(mongo_db, action):
 
 @pytest.mark.anyio
 async def test_parallel_rate_all_starts_one_model_call(api, mongo_db):
+    # a rating that succeeds: a failed one is refunded, so it would not spend the credit
+    rt.Fake.reply = staticmethod(
+        lambda schema, system, human: schema(
+            score=7, matched_strengths=[], gaps=[], verdict="ok", auto_reject=False
+        )
+    )
     await mongo_db.jobs.update_many({}, {"$set": {"ratings": {}}})
     out = await _run_batch(mongo_db, lambda c, n: c.post("/jobs/rate-all"))
     assert len(started()) == 1, f"{len(started())}; {[r.status_code for r in out]}"

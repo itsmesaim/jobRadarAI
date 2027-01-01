@@ -274,7 +274,7 @@ async def test_a_real_cv_read_sends_no_cv(turn_on, monkeypatch):
     monkeypatch.setattr(cv_parser, "pick_llm", pick)
     monkeypatch.setattr(cv_parser, "record_from_llm_response", pick)
     session = turn_on()
-    with pytest.raises(ValueError, match="invalid JSON"):
+    with pytest.raises(ValueError, match="could not read your CV"):
         await cv_parser.parse_cv_with_llm(TEXT, user=USER)
     _nothing_private(session)
     assert "parse_cv_with_llm" in session.text and USER["_id"] in session.text

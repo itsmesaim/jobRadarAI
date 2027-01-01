@@ -7,6 +7,8 @@ import re
 
 from services import keyword_coverage as kc
 from services.roles import originals_for
+from services.cv_parser import cv_is_english
+from services.language import looks_english
 from services.apply_pack_backstops import _NUM, new_facts
 
 _TOK = re.compile(r"[a-z0-9+#.]+")
@@ -51,6 +53,13 @@ def _best_source(text: str, pool: list[str]) -> tuple[str | None, float]:
     return best, score
 
 
+def _same_language(pool: list[str], cv: dict) -> bool:
+    """False when the CV lines are in another language than the pack, which is English:
+    then shared words say nothing about where a line came from. One job can be too short
+    to tell, so the whole CV counts too."""
+    return looks_english("\n".join(pool)) and cv_is_english(cv)
+
+
 def review(roles, structured: dict, master_text: str, jd_terms: list[str]) -> dict:
     jobs = structured.get("experience", [])
     everything = [b for e in jobs for b in e.get("bullets") or [] if b]
@@ -61,7 +70,11 @@ def review(roles, structured: dict, master_text: str, jd_terms: list[str]) -> di
         for b in role.bullets:
             source, score = _best_source(b.text, pool)
             flags: list[str] = []
-            if not source or score < MIN_SOURCE_OVERLAP:
+            if (not source or score < MIN_SOURCE_OVERLAP) and not _same_language(
+                pool, structured
+            ):
+                source, status = None, "reworded"  # translated: no words to compare
+            elif not source or score < MIN_SOURCE_OVERLAP:
                 source, status = None, "unsourced"
                 flags.append("no source: nothing like this in your CV")
             elif b.text.strip().lower() == source.strip().lower():
@@ -125,6 +138,9 @@ def enforce(roles, structured: dict):
     out, dropped = [], []
     for role, job in zip(roles, originals_for(roles, jobs)):
         pool = [b for b in job.get("bullets") or [] if b] or everything
+        if role.bullets and not _same_language(pool, structured):
+            out.append(role)  # translated: the claim check decides
+            continue
         best: dict[str, tuple[float, int]] = (
             {}
         )  # source -> (score, index) of its best bullet

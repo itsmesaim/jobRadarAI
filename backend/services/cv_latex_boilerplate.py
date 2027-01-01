@@ -34,6 +34,7 @@ _DEFAULT_SECTIONS = (
     "education",
     "certifications",
     "languages",
+    "other_sections",
 )
 _SECTION_TITLES = {
     "summary": "Summary",
@@ -43,6 +44,7 @@ _SECTION_TITLES = {
     "education": "Education",
     "certifications": "Certifications",
     "languages": "Languages",
+    "other_sections": "Additional Information",
 }
 _SECTION_PLACEHOLDERS = {
     "summary": "{{{SUMMARY_PLACEHOLDER}}}",
@@ -52,6 +54,7 @@ _SECTION_PLACEHOLDERS = {
     "education": "{{{EDUCATION_PLACEHOLDER}}}",
     "certifications": "{{{CERTIFICATIONS_PLACEHOLDER}}}",
     "languages": "{{{LANGUAGES_PLACEHOLDER}}}",
+    "other_sections": "{{{OTHER_SECTIONS_PLACEHOLDER}}}",
 }
 
 # Default structure, external LLM tailors body sections from MASTER CV; keep preamble intact.
@@ -270,6 +273,8 @@ _LATEX_SPECIALS = {
     # like ^^5cinput^^7b/etc/x^^7d reads server files into the PDF.
     "^": r"\textasciicircum{}",
     "~": r"\textasciitilde{}",
+    # \item [x] and \\[x] read a bracket as an option, not as text.
+    "[": "{[}",
 }
 _LATEX_SPECIALS_RE = re.compile("|".join(re.escape(c) for c in _LATEX_SPECIALS))
 
@@ -426,7 +431,10 @@ def clean_link(value: str | None) -> str:
 
 def cv_links(user: dict) -> dict[str, str]:
     """Links as the CV parse gave them, cleaned. Unusable ones are empty."""
-    found = ((user.get("cv") or {}).get("structured") or {}).get("links") or {}
+    from services.cv_parser import links_by_kind  # late: it loads the PDF readers
+
+    found = ((user.get("cv") or {}).get("structured") or {}).get("links")
+    found = links_by_kind(found)
     return {key: clean_link(found.get(key)) for key in LINK_KEYS}
 
 
@@ -662,7 +670,7 @@ def personalize_boilerplate(
     edu_lines = []
     for edu in structured.get("education", []):
         degree = _latex_escape(edu.get("degree") or "Degree")
-        inst = _latex_escape(edu.get("institution") or "Institution")
+        inst = _latex_escape(edu.get("institution") or "")
         start = _latex_escape(str(edu.get("start") or "").strip())
         end = _latex_escape(str(edu.get("end") or "").strip())
         grade = _latex_escape(edu.get("grade") or "")
@@ -676,8 +684,9 @@ def personalize_boilerplate(
         if dissertation:
             grade_part += f"\\\\\nDissertation: {dissertation}"
         edu_lines.append(
-            f"\\textbf{{{degree}}} \\hfill {when}\\\\\n"
-            f"{inst}{grade_part}\n\n\\vspace{{3pt}}"
+            f"\\textbf{{{degree}}} \\hfill {when}"
+            + (f"\\\\\n{inst}{grade_part}" if inst or grade_part else "")
+            + "\n\n\\vspace{3pt}"
         )
     education = "\n".join(edu_lines) if edu_lines else "% Add education from MASTER CV"
 
@@ -693,6 +702,13 @@ def personalize_boilerplate(
         _latex_escape(x) for x in structured.get("languages") or [] if x
     )
 
+    other = "\n\n".join(
+        f"\\textbf{{{_latex_escape(s.get('title'))}}}\n\n\\begin{{itemize}}\n"
+        + "\n".join(f"  \\item {_latex_escape(i)}" for i in s.get("items") or [])
+        + "\n\\end{itemize}"
+        for s in structured.get("other_sections") or []
+    )
+
     tex = _boilerplate_for_user(user)
     replacements = {
         "NAME_PLACEHOLDER": _latex_escape(name),
@@ -705,6 +721,7 @@ def personalize_boilerplate(
         "{{{EDUCATION_PLACEHOLDER}}}": education,
         "{{{CERTIFICATIONS_PLACEHOLDER}}}": certifications,
         "{{{LANGUAGES_PLACEHOLDER}}}": languages,
+        "{{{OTHER_SECTIONS_PLACEHOLDER}}}": other,
     }
     return _drop_empty_sections(_strip_empty_items(_fill(tex, replacements)))
 
@@ -970,14 +987,15 @@ def _trim_one_bullet(
 
 
 def _extras_left_out(user: dict) -> bool:
-    """The user's own template has no place for certifications or languages they have."""
+    """The user's own template has no place for certifications, languages or other
+    sections they have."""
     custom = (user.get("cv_latex_template") or "").strip()
     if not custom or custom_template_error(user):
         return False
     structured = (user.get("cv") or {}).get("structured") or {}
     return any(
         structured.get(key) and _SECTION_PLACEHOLDERS[key] not in custom
-        for key in ("certifications", "languages")
+        for key in ("certifications", "languages", "other_sections")
     )
 
 
@@ -1083,7 +1101,7 @@ Rules for the external LLM:
 # The PDF jail has no network, so every class, package and font file a template needs must
 # already be in the Tectonic cache. Tectonic fetches those lazily, so one real document per
 # template, with every shape and glyph a letter can use, is what fills the cache.
-_WARM_TEXT = "Zoë Müller, São Paulo, Łódź, Åsa, François, €120 £90 • AT&T 50% #1 a_b {x} $5 ~ ^ \\ “quoted” – dash"
+_WARM_TEXT = "Zoë Müller, São Paulo, Łódź, Åsa, François, €120 £90 • AT&T 50% #1 a_b {x} [y] $5 ~ ^ \\ “quoted” – dash"
 _WARM_SHAPES = (
     "\n\\par\\textbf{Bold} \\textit{Italic} \\textbf{\\textit{Bold italic}} "
     "{\\small small} {\\footnotesize footnote} {\\large large} {\\LARGE Large}\\par\n"

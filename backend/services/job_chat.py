@@ -8,7 +8,7 @@ Allowlist beats a model refuse-flag on on-topic asks; do not roast on LLM errors
 from __future__ import annotations
 
 import logging
-from services.jd_text import JD_PROMPT_CHARS
+from services.jd_text import fit_jd
 from services.markets import market_for_job, salary_text
 from services.tracing import trace
 import re
@@ -34,6 +34,7 @@ from services.job_chat_grounding import GROUNDING_SYSTEM
 from services.prompt_safety import fence, leaks_prompt
 from services.apply_pack import _format_master_cv
 from services.ai_usage import record_from_llm_response
+from services.user_time import today_line
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +44,6 @@ _MAX_HISTORY = 40
 _MAX_REPLY = 12000
 _MAX_ANSWER = 12000
 _CUT_NOTE = " [Cut here: too long. Ask for a shorter one.]"
-JOB_CHAT_JD_CHARS = JD_PROMPT_CHARS
 
 _HELP_MENU = (
     "Here is what I can help with for **this role**:\n"
@@ -63,6 +63,8 @@ _REFUSE_TEXT = (
 _RETRY_TEXT = "I could not finish that reply. Please try again in a moment."
 
 _SYSTEM = f"""You are {settings.app_name}'s sharp per-job assistant for ONE application.
+Write in English. If USER_MESSAGE is in another language, answer in English and say once that
+only English is supported for now.
 Voice: direct, useful, calm. No fluff, no emojis, no corporate cheerleading.
 
 Default refuse=false. Anything a person might ask while deciding on, applying
@@ -742,7 +744,7 @@ async def reply_to_job_chat(
     if routed:
         return routed
 
-    jd = (job.get("full_text") or "")[:JOB_CHAT_JD_CHARS]
+    jd = fit_jd(job.get("full_text"))
     master = _chat_cv(user, job)
     rating_blob = (
         f"score={rating.get('score')}\n"
@@ -754,6 +756,7 @@ async def reply_to_job_chat(
     history = format_chat_history(thread)
     human = "\n\n".join(
         [
+            today_line(user),
             fence(
                 "JOB",
                 f"{job.get('title')} @ {job.get('company')}\n{job.get('location', '')}",

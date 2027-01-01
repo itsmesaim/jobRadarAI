@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from services import keyword_coverage
+from services.language import looks_english
 
 EM_DASH = "\u2014"
 EN_DASH = "\u2013"
@@ -111,7 +112,9 @@ def _known(term: str, vocab: set[str]) -> bool:
     )
 
 
-def _facts(text: str) -> tuple[set[str], set[str]]:
+def _facts(text: str, names: bool = True) -> tuple[set[str], set[str]]:
+    """(numbers, terms). `names`: a capitalised word counts as a term, which is only right
+    in English; words like PostgreSQL or C++ always count."""
     nums = set(_NUM.findall(text))
     techs: set[str] = set()
     for sentence in re.split(r"(?<=[.!?:])\s+|\n", text):
@@ -135,7 +138,7 @@ def _facts(text: str) -> tuple[set[str], set[str]]:
             technical = any(c.isupper() for c in w[1:]) or any(
                 c in w for c in "0123456789.+#/_"
             )
-            if technical or w[0].isupper():
+            if technical or (names and w[0].isupper()):
                 techs.add(w.lower().strip(".,;:"))
     return nums, techs
 
@@ -154,8 +157,9 @@ def new_facts(
     bullet's tool name echoed into the summary) is not flagged as invented -
     only the section-local `before` is used otherwise.
     """
-    n0, t0 = _facts(before)
-    n1, t1 = _facts(after)
+    names = looks_english(before) and looks_english(after)
+    n0, t0 = _facts(before, names)
+    n1, t1 = _facts(after, names)
     vocab = pack_vocab if pack_vocab is not None else vocab_of(before)
     nums_allowed = pack_nums if pack_nums is not None else n0
     new_nums = sorted(n for n in (n1 - n0) if n not in nums_allowed)
@@ -420,9 +424,10 @@ def validate_notes(notes: list[str], source_text: str) -> tuple[list[str], list[
         w.lower().strip(".,;:") for w in _TOKEN.findall(source_text)
     } | _NOTE_OK_WORDS
     nums = set(_NUM.findall(source_text))
+    english = looks_english(source_text)
     kept, dropped = [], []
     for note in notes or []:
-        n_nums, n_terms = _facts(note)
+        n_nums, n_terms = _facts(note, english and looks_english(note))
         bad = [n for n in n_nums if n not in nums] + [
             t for t in n_terms if t not in vocab
         ]

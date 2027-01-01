@@ -28,6 +28,7 @@ export interface Job {
   rated_at?: string; // when this job was last rated for the current user
   rating_in_progress?: boolean; // a background worker is rating this job right now
   short_preview?: boolean; // only a teaser stored; the user can paste the full text
+  not_english?: boolean; // the post is in another language; only on GET /jobs/{id}
   insufficient_info?: boolean; // judged: the post says too little for a score (score is null)
   rated_by_model?: string | null; // "<provider>:<model>", or an "auto" label for the no-LLM cheap path
   source:
@@ -218,6 +219,7 @@ export interface UserPreferences {
     education?: boolean;
     certifications?: boolean;
     languages?: boolean;
+    other_sections?: boolean;
     order?: string[];
   };
   /** Company ATS boards: careers URLs or greenhouse:slug / ashby:slug / lever:slug */
@@ -283,6 +285,8 @@ export interface CVData {
       end: string;
       grade: string | null;
     }>;
+    /** Publications, awards and so on: sections without a field above. */
+    other_sections?: { title: string; items: string[] }[];
     parsed_by_model?: string | null;
   };
 }

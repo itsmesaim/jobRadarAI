@@ -100,7 +100,7 @@ async def test_llm_title_company_parses_json_and_survives_garbage(monkeypatch):
         return None
 
     monkeypatch.setattr(jd_extract, "record_from_llm_response", no_record)
-    got = await jd_extract.llm_title_company("text", "u1")
+    got = await jd_extract.llm_title_company("Initech needs a QA Lead.", "u1")
     assert got == {"title": "QA Lead", "company": "Initech", "location": ""}
 
     monkeypatch.setattr(jd_extract, "get_llm", lambda: FakeChatLLM("no json here"))
