@@ -16,6 +16,8 @@ from pydantic import BaseModel
 from services.jd_text import JD_PROMPT_CHARS
 from services.roles import match_roles
 from services.prompt_safety import fence
+from services.cover_letter import LENGTH_RULE
+from services.markets import spelling_rule
 from services import keyword_coverage
 
 LETTER_FIELDS = ("strongest_match", "concrete_example", "why_this_job", "close")
@@ -24,8 +26,8 @@ SENDABLE_LETTER_WORDS = 90  # the floor check_pack already uses
 
 ATTRIBUTE_SYSTEM = (
     "For every claim, list the IDs of the facts it rests on. Use only IDs from FACTS. "
-    "A bullet cites facts of its own job or project. J facts describe the job and A is "
-    "what the candidate wants: neither is experience. A letter sentence about the job, or "
+    "A bullet cites facts of its own job or project. J facts describe the job and A "
+    "and A2 are what the candidate wants: neither is experience. A letter sentence about the job, or "
     "asking to talk about its work, cites the J or A facts it draws on. Cite nothing when "
     "no fact supports the claim."
 )
@@ -59,8 +61,10 @@ LETTER_SYSTEM = (
     "strongest match for the job; concrete_example proves it; why_this_job names work "
     "from the posting; close is one specific sentence. First person, plain words. Add no "
     "ownership, scope, purpose, outcome, number, duration or experience the facts do not "
-    "state, never mention facts or IDs, and repeat nothing. Aim for 180 to 250 words, but stop when the facts run "
-    "out: a short honest letter is right, a padded one is wrong."
+    "state, never mention facts or IDs, and repeat nothing. "
+    + LENGTH_RULE
+    + " A2, when present, is what the candidate asked this letter to say: say it in their voice "
+    "if it is about them, and never as experience."
     " Use each CV fact in one sentence only, and say you match a duty only when a CV "
     "fact shows it. Never write a sentence or paragraph that only repeats what the posting "
     "asks for. Keep what the job asks and what you did in separate sentences, and "
@@ -116,7 +120,7 @@ def letter_words(letter) -> int:
     return len(" ".join(getattr(letter, f) for f in LETTER_FIELDS).split())
 
 
-def fact_sheet(user: dict, job: dict) -> dict[str, str]:
+def fact_sheet(user: dict, job: dict, note: str = "") -> dict[str, str]:
     cv = (user.get("cv") or {}).get("structured") or {}
     facts: dict[str, str] = {}
     if cv.get("summary"):
@@ -145,10 +149,13 @@ def fact_sheet(user: dict, job: dict) -> dict[str, str]:
     for n, lang in enumerate(cv.get("languages") or [], 1):
         facts[f"L{n}"] = str(lang)
     # Experience the user confirmed themselves (Settings, or the Accept card in chat).
-    for n, (skill, note) in enumerate((user.get("skill_overrides") or {}).items(), 1):
-        facts[f"O{n}"] = f"{skill}: {note}"
+    for n, (skill, text) in enumerate((user.get("skill_overrides") or {}).items(), 1):
+        if keyword_coverage.shows_experience(str(text), str(skill)):
+            facts[f"O{n}"] = f"{skill}: {text}"
     if (user.get("about_me") or "").strip():
         facts["A"] = user["about_me"].strip()
+    if note.strip():  # what the user asked for in this letter: a wish, like A
+        facts["A2"] = note.strip()
     lines = [job.get("title"), job.get("company"), job.get("location")]
     lines += (job.get("full_text") or "")[:JD_PROMPT_CHARS].split("\n")
     for n, line in enumerate((x.strip() for x in lines if x and x.strip()), 1):
@@ -270,7 +277,8 @@ def code_problems(text: str, kind: str, ids: list[str], facts: dict) -> list[str
             if any(name in line for line in posting):
                 checked = checked.replace(name, " ")
     low = checked.lower()
-    support = [facts[i] for i in ids if i[0] != "J"]
+    # The note is an instruction, never proof of anything in the CV.
+    support = [facts[i] for i in ids if i[0] != "J" and (kind == "letter" or i != "A2")]
     known = " ".join(support).lower()
     cited_job = " ".join(facts[i] for i in ids if i[0] == "J").lower()
     # Only a sentence with no "I" in it may repeat the job's words: a sentence about the
@@ -316,6 +324,41 @@ def code_problems(text: str, kind: str, ids: list[str], facts: dict) -> list[str
                 ) and not keyword_coverage.skill_in_text(tool, same):
                     problems.append(f"adds duration: {years} years of {tool}")
     return problems
+
+
+# Words that say nothing by themselves, so sharing one with the note means nothing.
+_PLAIN = frozenset(
+    "a about all also am an and are as at be been but by can could did do for from had has "
+    "have he her his i if in into is it its let letter like ll m me mention more my not of "
+    "on or our please s say she so t tell that the their them they this to us ve was we were "
+    "what when which who will with would write you your".split()
+)
+
+
+def _content_words(text: str) -> set[str]:
+    words = set(re.findall(r"[\w+#]+", text.replace("\u2019", "'").lower()))
+    return (words | _numbers(text)) - _PLAIN - set(_WORDS)
+
+
+def rests_on_note(text: str, ids: list[str], facts: dict) -> bool:
+    """True when this sentence rests on the user's note for the letter and the CV does not
+    show all of it: the user confirms it. The checker named the note as a source, or the
+    sentence has a word that only the note has. When unsure, True: one click too many is
+    better than a false claim."""
+    if "A2" not in facts:
+        return False
+    own = _content_words(
+        " ".join(v for k, v in facts.items() if k[0] != "J" and k != "A2")
+    )
+    said = _content_words(text)
+    if "A2" in ids:
+        return not any(i[0] not in "JA" for i in ids) or bool(said - own)
+    from_note = _content_words(facts["A2"]) - own
+    if not _FIRST_PERSON.search(text.lower()):  # about the job, in the job's words
+        from_note -= _content_words(
+            " ".join(v for k, v in facts.items() if k[0] == "J")
+        )
+    return bool(said & from_note)
 
 
 def _sentences(text: str) -> list[str]:
@@ -395,12 +438,13 @@ def _listing(claims: list[dict], facts: dict, texts: dict, why: dict | None = No
     return fence("CLAIMS AND SOURCES", "\n\n".join(out))
 
 
-async def ground(content, *, user: dict, job: dict, ask, faults=None):
+async def ground(content, *, user: dict, job: dict, ask, faults=None, note: str = ""):
     """(content with only supported claims, report). `ask(schema, system, human, step)`
     returns the parsed object or None. `faults(content)` lists what the quality gate
     finds in the letter: a rewrite with more of them is not used."""
     started = time.monotonic()
-    facts = fact_sheet(user, job)
+    facts = fact_sheet(user, job, note)
+    spelling = spelling_rule(job)
     claims = _claims(content, user)
     calls = 0
 
@@ -475,8 +519,11 @@ async def ground(content, *, user: dict, job: dict, ask, faults=None):
             # Citing a line of a job or project cites its title, employer and stack too.
             heads = [i.split(".")[0] for i in ids if "." in i]
             c["ids"] = list(dict.fromkeys(ids + [h for h in heads if h in facts]))
+            if c["kind"] != "letter":  # the note is no source for a line of the CV
+                c["ids"] = [i for i in c["ids"] if i != "A2"]
             if found is None:  # no model: every fact this claim is allowed to use
                 c["ids"] = c["own"] or [k for k in facts if k[0] != "J"]
+                c["guessed"] = True
             if problems := _problems(c, c["text"], facts):
                 why[c["id"]] = problems
         why.update(
@@ -494,7 +541,7 @@ async def ground(content, *, user: dict, job: dict, ask, faults=None):
         out = await call(
             Rewrites,
             REWRITE_SYSTEM,
-            _listing(rejected, facts, texts, why),
+            f"{spelling}\n\n{_listing(rejected, facts, texts, why)}",
             "regenerate",
         )
         retry = {x.claim_id: x.text.strip() for x in out.claims} if out else {}
@@ -602,6 +649,11 @@ async def ground(content, *, user: dict, job: dict, ask, faults=None):
 
     letter = {"rewritten": False, "words": 0, "needs_edits": False}
     sources: dict[str, list[str]] = {}
+
+    def sources_of(c) -> list[str]:
+        # With no model every fact was allowed: that does not say the note was used.
+        return [i for i in c.get("ids", []) if i != "A2" or not c.get("guessed")]
+
     had_letter = letter_words(content.cover_letter) > 0
 
     def weak(cl) -> bool:
@@ -612,7 +664,7 @@ async def ground(content, *, user: dict, job: dict, ask, faults=None):
         new = await call(
             LetterRewrite,
             LETTER_SYSTEM,
-            f"{fence('FACTS', listing)}\n\nAlready rejected, do not repeat:\n{avoid or '(none)'}",
+            f"{spelling}\n\n{fence('FACTS', listing)}\n\nAlready rejected, do not repeat:\n{avoid or '(none)'}",
             "letter_rewrite",
         )
         if new:
@@ -652,7 +704,7 @@ async def ground(content, *, user: dict, job: dict, ask, faults=None):
             ]
             for c in batch:
                 if text := kept.get(c["slot"]):
-                    sources[_norm(text)] = c.get("ids", [])
+                    sources[_norm(text)] = sources_of(c)
             score = lambda cl: (bool(cl.strongest_match), letter_words(cl))
             worse = faults is not None and len(faults(draft)) > len(faults(out))
             if score(draft.cover_letter) > score(out.cover_letter) and not worse:
@@ -660,7 +712,7 @@ async def ground(content, *, user: dict, job: dict, ask, faults=None):
     for c in claims:
         text = final.get(c["slot"])
         if text:
-            sources[_norm(text)] = c.get("ids", [])
+            sources[_norm(text)] = sources_of(c)
     if had_letter:
         letter["words"] = letter_words(out.cover_letter)
         # Short is fine when the facts are thin; no opening or too short to send is not.

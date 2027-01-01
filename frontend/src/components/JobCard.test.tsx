@@ -13,11 +13,11 @@ vi.mock("react-hot-toast", () => ({
 import toast from "react-hot-toast";
 import { JobCard } from "./JobCard";
 
-const card = (status: string) => (
+const card = (status: string, extra: object = {}, variant: "row" | undefined = "row") => (
   <QueryClientProvider client={new QueryClient()}>
     <MemoryRouter>
       <JobCard
-        variant="row"
+        variant={variant}
         job={
           {
             id: "j1",
@@ -28,6 +28,7 @@ const card = (status: string) => (
             matched_strengths: [],
             gaps: [],
             status,
+            ...extra,
           } as never
         }
         onStatusChange={() => {}}
@@ -60,4 +61,11 @@ it("a double click saves once and says so once", async () => {
   done({});
   await waitFor(() => expect(save().disabled).toBe(false));
   expect(toast.success).toHaveBeenCalledTimes(1);
+});
+
+it.each(["row", undefined] as const)("says when a score used the old CV (%s)", (variant) => {
+  const { rerender } = render(card("NEW", { score_outdated: true }, variant));
+  expect(screen.getByText(/Scored with your old CV/)).toBeTruthy();
+  rerender(card("NEW", {}, variant));
+  expect(screen.queryByText(/Scored with your old CV/)).toBeNull();
 });

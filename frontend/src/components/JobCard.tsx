@@ -323,6 +323,9 @@ export function JobCard({
             </a>
             {where && <p className="dn-row-where">{where}</p>}
             {why && <p className="dn-row-why">{why}</p>}
+            {job.score_outdated && (
+              <p className="dn-row-where">Scored with your old CV. Open it to score it again.</p>
+            )}
             {!!job.years_asked && <p className="dn-row-where">Asks for {job.years_asked}+ years</p>}
             {job.short_preview && <p className="dn-row-where">{preview}</p>}
           </div>
@@ -680,6 +683,11 @@ export function JobCard({
               {isUnrated
                 ? "Not scored yet. Use Score jobs at the top, or open it to score it."
                 : ""}
+            </p>
+          )}
+          {job.score_outdated && (
+            <p style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", margin: 0 }}>
+              Scored with your old CV. Open it to score it again.
             </p>
           )}
           {!isUnrated && !isRating && (job.matched_strengths.length > 0 || job.gaps.length > 0) && (

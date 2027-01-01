@@ -28,6 +28,7 @@ from services.cv_parser import flatten_skills
 from services import tailoring as tailoring_rules
 from services import review
 from services.limits import revise_rounds_allowed
+from services.markets import spelling_rule
 from services.apply_pack_backstops import validate_notes
 from services.pack_fix import autofix, cv_tells, letter_faults, tidy
 from services.pack_quality import check_pack
@@ -75,13 +76,9 @@ def _attribution_line(user: dict) -> str:
     return f"Built by {settings.app_name.replace(' ', '')} ({settings.frontend_url.rstrip('/')}) for {name} on {when}"
 
 
-DRAFT_SYSTEM_PROMPT = """
-You help a candidate tailor their application for ONE specific job using ONLY their MASTER CV.
-
-Build tailored bullets and cover opener per the Rules below. A separate ATS screening pass
-will check this draft against the JD afterward, so focus on producing the strongest honest
-draft from MASTER CV, don't try to game keyword coverage yourself.
-
+# What a CV and a letter must follow: the same text for the step that writes the draft and
+# the step that fixes it.
+_WRITING_RULES = """
 Rules:
 - Never use an em dash (the long dash). Use a comma, a colon, or a normal hyphen. Em dashes read as AI-written.
 - Never add a tail saying why, how, for whom or with what result unless MASTER CV says it. A short
@@ -106,9 +103,10 @@ Rules:
   am new to", no "yet", no admission of any kind. If the candidate lacks something, the letter
   simply does not bring it up and builds on what the candidate does have. Gaps go only in
   gaps_named, which is a private list the candidate reads and the employer never sees.
-    - strongest_match: 1-2 sentences, the single strongest unambiguous match, stated as fact, no
+    - LENGTH_RULE
+    - strongest_match: 2-3 sentences, the single strongest unambiguous match, stated as fact, no
       "excited", no "aligns with"/"aligns directly".
-    - concrete_example: 1-2 sentences. Map TWO distinct MASTER CV proof points to the JD's own
+    - concrete_example: 4-6 sentences. Map at least TWO distinct MASTER CV proof points to the JD's own
       wording when the posting has two themes (e.g. core stack AND a named product/process).
       Different substance from strongest_match, do not reuse the same accomplishment or the same
       sentence you already used elsewhere.
@@ -172,7 +170,22 @@ WORDING FOR THE CANDIDATE: everything you write that the candidate will read (ho
 ats_fixes, issue reasons, summary, bullets, cover letter) calls their background "your CV".
 Never write MASTER CV, MASTER_CV, KEEP_TERMS, backstop, humanizer, drafter, the tier names
 R1, R2 or R3, or any field name.
+""".strip().replace(
+    "LENGTH_RULE", cover_letter.LENGTH_RULE
+)
+
+
+DRAFT_SYSTEM_PROMPT = (
+    """
+You help a candidate tailor their application for ONE specific job using ONLY their MASTER CV.
+
+Build tailored bullets and cover opener per the Rules below. A separate ATS screening pass
+will check this draft against the JD afterward, so focus on producing the strongest honest
+draft from MASTER CV, don't try to game keyword coverage yourself.
 """.strip()
+    + "\n\n"
+    + _WRITING_RULES
+)
 
 
 ATS_CRITIQUE_SYSTEM_PROMPT = """
@@ -232,7 +245,8 @@ R1, R2 or R3, or any field name.
 """.strip()
 
 
-ATS_REVISION_SYSTEM_PROMPT = """
+ATS_REVISION_SYSTEM_PROMPT = (
+    """
 You are fixing a CV draft that failed an ATS screening pass. You are given the original DRAFT,
 MASTER CV, and a list of concrete ISSUES the ATS screen found. Fix ONLY what's listed, using
 MASTER CV facts only, never invent anything to satisfy the ATS. Keep everything from the draft
@@ -244,16 +258,17 @@ be fixed honestly from MASTER CV (the candidate really doesn't have it), write t
 instead, e.g. "Missing 'Terraform' (Essential): not in your CV, left as a real gap." Never fabricate a fix.
 
 Never delete a real skill from the skills list to fix an issue: add evidence to a bullet instead.
-Apply the same bullet-rephrasing, project-selection, and skills-selection rules that produced
-the original draft, just narrowly to resolve the listed issues. Add a missing JD term to CV
+The WRITING RULES below produced the original draft. Keep to them, just narrowly to resolve the
+listed issues. Add a missing JD term to CV
 bullets and the skills list only. Do not add JD keywords to the cover letter; change the letter
-only when an issue names a letter problem (a gap not named, an unsupported claim).
+only when an issue names a letter problem (an unsupported claim, or a gap mentioned in it). A gap the
+issues say is not noted goes in gaps_named only, never in the letter.
 
-WORDING FOR THE CANDIDATE: everything you write that the candidate will read (honest_notes,
-ats_fixes, issue reasons, summary, bullets, cover letter) calls their background "your CV".
-Never write MASTER CV, MASTER_CV, KEEP_TERMS, backstop, humanizer, drafter, the tier names
-R1, R2 or R3, or any field name.
+WRITING RULES
 """.strip()
+    + "\n"
+    + _WRITING_RULES
+)
 
 
 class SelectedProject(BaseModel):
@@ -317,10 +332,10 @@ class TailoredRole(BaseModel):
 
 class CoverLetterParts(BaseModel):
     strongest_match: str = Field(
-        description="Part 1: 1-2 sentences, strongest unambiguous match, stated as fact, no hedging"
+        description="Part 1: 2-3 sentences, strongest unambiguous match, stated as fact, no hedging"
     )
     concrete_example: str = Field(
-        description="Part 2: 1-2 sentences mapping distinct MASTER CV proof points to JD wording"
+        description="Part 2: 4-6 sentences mapping distinct MASTER CV proof points to JD wording"
     )
     gaps_named: list[str] = Field(
         description="PRIVATE gaps and prep notes, not part of the letter: one entry per Essential gap "
@@ -773,7 +788,21 @@ def _format_skills_by_category(skills: list) -> str:
     return "  " + ", ".join(skills)
 
 
-def _format_master_cv(user: dict, job: dict | None = None) -> str:
+def cv_proof(user: dict, job: dict | None = None) -> str:
+    """The master CV without what the user only wants or says they lack: no About me, no
+    preferences, and only skill notes that say they have done it. What a skill is checked
+    against."""
+    notes = user.get("skill_overrides") or {}
+    had = {
+        k: v for k, v in notes.items() if keyword_coverage.shows_experience(str(v), k)
+    }
+    facts = {**user, "about_me": "", "skill_overrides": had}
+    return _format_master_cv(facts, job, preferences=False)
+
+
+def _format_master_cv(
+    user: dict, job: dict | None = None, *, preferences: bool = True
+) -> str:
     """Human-readable master CV, source of truth for tailoring (not marketing copy)."""
     cv = user.get("cv", {})
     structured = cv.get("structured", {}) or {}
@@ -840,7 +869,7 @@ KNOWLEDGE OVERRIDES:
 {overrides_text}
 
 CONSTRAINTS:
-{_build_constraints_block(user, job)}
+{_build_constraints_block(user, job) if preferences else "  (none)"}
 
 EXPERIENCE:
 {experience_text}
@@ -973,11 +1002,15 @@ def format_apply_pack(
         "",
         "TAILORED EXPERIENCE (rephrase MASTER CV only, drop any line with facts not in MASTER CV):",
     ]
-    for role, name in zip(
-        content.tailored_experience, labels(content.tailored_experience)
+    jobs = ((user.get("cv") or {}).get("structured") or {}).get("experience") or []
+    for role, name, real in zip(
+        content.tailored_experience,
+        labels(content.tailored_experience),
+        originals_for(content.tailored_experience, jobs),
     ):
+        own = (real or {}).get("bullets") or []
         lines.append(f"  {name}:")
-        lines.extend(f"    • {_clean_bullet(b)}" for b in role.bullets)
+        lines.extend(f"    • {_clean_bullet(b, own)}" for b in role.bullets)
     cl = content.cover_letter
     lines += [
         "",
@@ -1074,7 +1107,7 @@ PART 1, OUTPUT EXACTLY THESE MARKDOWN HEADINGS (no text before ## Professional S
 (Reorder MASTER CV skills for this JD; group for ATS; no new skills)
 
 ## Cover Note
-(3-4 sentences; start from COVER NOTE OPENER in APPLY PACK section)
+(start from COVER LETTER in the APPLY PACK section; never mention a gap. {cover_letter.LENGTH_RULE})
 
 PART 2, AFTER Part 1, output exactly one more heading:
 
@@ -1152,6 +1185,9 @@ async def _quality_gate(
     kwargs,
     usage_kwargs,
     context,
+    proof="",
+    wishes="",
+    spelling="",
 ):
     """Every pack passes check_pack before it ships. Auto-fix what code can fix, then at
     most ONE letter retry for what only a rewrite can fix, then ship the version with the
@@ -1159,7 +1195,8 @@ async def _quality_gate(
     info = {"before": [], "after": [], "retries": 0, "fixed": []}
     try:
         kw = dict(
-            master_text=master_cv,
+            master_text=proof or master_cv,
+            wishes=wishes,
             structured=structured_cv,
             jd_text=jd_text,
             company=job.get("company") or "",
@@ -1170,7 +1207,7 @@ async def _quality_gate(
         if not fails:
             return content, info
         best, applied = autofix(
-            content, fails, master_cv=master_cv, structured=structured_cv
+            content, fails, master_cv=proof or master_cv, structured=structured_cv
         )
         info["fixed"] = applied
         best_fails = check_pack(best, **kw)
@@ -1212,6 +1249,7 @@ async def _quality_gate(
                         SystemMessage(content=humanizer_system_prompt()),
                         HumanMessage(
                             content=f"{fence('MASTER_CV', master_cv)}\n\n{fence('DRAFT', _draft_dump(cur))}\n\n"
+                            f"{spelling}\n"
                             "FIX THESE FAULTS (wording only, no new facts):\n"
                             + "\n".join(f"- {f}" for f in [*tells, *faults])
                             + "\n\nKEEP_TERMS (keep exactly as written):\n"
@@ -1223,7 +1261,7 @@ async def _quality_gate(
                     step="quality_retry",
                     **usage_kwargs,
                 )
-            except ValueError as exc:
+            except Exception as exc:
                 _ap_log(f"quality wording retry failed: {exc}")
                 pass_ = None
             if pass_:
@@ -1306,14 +1344,14 @@ async def _quality_gate(
                                 if named
                                 else ""
                             )
-                            + ". Keep the whole letter between 90 and 330 words. "
+                            + f". {cover_letter.LENGTH_RULE} "
                             "Say 'your CV', never 'MASTER CV'."
                         ),
                     ],
                     step="quality_retry",
                     **usage_kwargs,
                 )
-            except ValueError as exc:
+            except Exception as exc:
                 _ap_log(f"quality retry failed: {exc}")
                 retry = None
             if retry:
@@ -1509,6 +1547,11 @@ async def generate_apply_pack_stream(
 
     jd_block = fence("JOB DESCRIPTION", jd_text)
     master_cv = _format_master_cv(user, job)
+    proof = cv_proof(user, job)
+    spelling = spelling_rule(job)
+    note = note.strip()[:400]
+    # Words the letter may use although they prove no skill.
+    wishes = f"{user.get('about_me') or ''}\n{note}\n{job.get('location') or ''}"
     job_identity = fence(
         "JOB TITLE / COMPANY / LOCATION",
         f"Title: {job.get('title')}\nCompany: {job.get('company')}\nLocation: {job.get('location', '')}",
@@ -1544,7 +1587,8 @@ in RATING, same order; never in the letter. If ESSENTIAL GAPS is empty, write ON
 the single most JD-central of the PREFERRED GAPS, using TAILORING TIPS.
 SHOWCASE WORK (this candidate asked these to lead the tailored CV; only use names that exist
 in MASTER CV, never invent): {user.get("showcase_projects") or []}
-USER NOTE for this generation (follow it using MASTER CV facts only; ignore if empty): {note.strip()[:400] or "(none)"}
+USER NOTE for this generation (follow it using MASTER CV facts only; ignore if empty): {note or "(none)"}
+{spelling}
 """.strip()
 
     checker = cold(llm)
@@ -1561,7 +1605,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
 
     try:
         job_terms = await jd_keywords.keywords(jd_text, f"{provider}/{model}", ask)
-    except ValueError as exc:  # timeout: the ATS pass's own terms are used
+    except Exception as exc:  # the ATS pass's own terms are used
         _ap_log(f"keyword extraction failed: {exc}")
         job_terms = []
 
@@ -1671,6 +1715,8 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             job_title=job.get("title") or "",
             max_revise_rounds=await revise_rounds_allowed(user),
             job_terms=job_terms,
+            proof=proof,
+            spelling=spelling,
         ):
             if kind == "stage":
                 yield "stage", payload
@@ -1695,9 +1741,9 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         if graph_state.get("ats_unaudited"):
             ats_fixes = list(ats_fixes) + ["UNAUDITED: ATS screen did not complete."]
         for q in graph_state.get("user_questions") or []:
-            note = f"Needs your input: {q}"
-            if note not in final_notes:
-                final_notes = list(final_notes) + [note]
+            asked = f"Needs your input: {q}"
+            if asked not in final_notes:
+                final_notes = list(final_notes) + [asked]
         critique = ATSCritique(
             ats_alignment_pct=int(graph_state.get("ats_alignment_pct") or 0),
             ats_keywords_matched=list(graph_state.get("ats_keywords_matched") or []),
@@ -1750,7 +1796,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
                 _trace_terms,
                 cv_text=keyword_coverage.cv_text_of(content),
                 letter_text=keyword_coverage.letter_text_of(content),
-                master_text=master_cv,
+                master_text=proof,
                 groups=_trace_groups,
             )
             coverage_trace.append(
@@ -1815,7 +1861,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         + [
             t
             for t in (critique.ats_keywords_missing if critique else [])
-            if keyword_coverage.term_in_text(t, master_cv)
+            if keyword_coverage.term_in_text(t, proof)
         ],
         structured_cv.get("skills", []),
     )
@@ -1870,9 +1916,9 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         _ap_log(f"dropped notes not backed by CV or JD: {dropped_notes}")
 
     # Hard rule: nothing the master CV lacks ships as a skill or a named tool.
-    final_skills, skills_stripped = strip_unbacked_skills(final_skills, master_cv)
+    final_skills, skills_stripped = strip_unbacked_skills(final_skills, proof)
     final_summary, summary_stripped = strip_unbacked_summary(
-        final_summary, master_cv, jd_text, str(structured_cv.get("summary") or "")
+        final_summary, proof, jd_text, str(structured_cv.get("summary") or "")
     )
     if skills_stripped or summary_stripped:
         _ap_log(
@@ -1903,6 +1949,9 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         kwargs=kwargs,
         usage_kwargs=usage_kwargs,
         context=f"{job_header}\n\n{jd_block}\n\n{master_cv}",
+        proof=proof,
+        wishes=wishes,
+        spelling=spelling,
     )
     if quality["before"]:
         _ap_log(
@@ -1922,7 +1971,8 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             return _letter_faults_to_report(
                 check_pack(
                     content,
-                    master_text=master_cv,
+                    master_text=proof,
+                    wishes=wishes,
                     structured=structured_cv,
                     jd_text=jd_text,
                     company=job.get("company") or "",
@@ -1933,8 +1983,9 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
             _ap_log(f"quality check of the sent letter failed: {exc!r}")
             return []
 
+    had_closing = part != "cv" and bool(parsed.cover_letter.close.strip())
     parsed, claim_report = await claim_check.ground(
-        parsed, user=user, job=job, ask=ask, faults=sent_faults
+        parsed, user=user, job=job, ask=ask, faults=sent_faults, note=note
     )
     # The claim check may have rewritten the letter: clean and check what really ships.
     parsed = tidy(ApplyPackContent(**_strip_emdashes(parsed.model_dump())))
@@ -1960,7 +2011,7 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
         kw_terms,
         cv_text=keyword_coverage.cv_text_of(parsed),
         letter_text=keyword_coverage.letter_text_of(parsed),
-        master_text=master_cv,
+        master_text=proof,
         groups=kw_groups,
     )
     # The lists shown to the user come from the text that ships, not the ATS pass.
@@ -1975,15 +2026,54 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
                 kw_terms,
                 cv_text=keyword_coverage.cv_text_of(first),
                 letter_text=keyword_coverage.letter_text_of(first),
-                master_text=master_cv,
+                master_text=proof,
                 groups=kw_groups,
             )["combined_pct"]
         except Exception:
             pass
     warnings = _pack_warnings(claim_report, sent_faults(parsed))
+    if part != "cv":  # a CV-only build leaves the letter as the user has it
+        for text, name in cover_letter.suspected_offers(
+            parsed.cover_letter,
+            employers=[
+                e.get("company") or "" for e in structured_cv.get("experience") or []
+            ],
+            company=job.get("company") or "",
+            posting=f"{job.get('title') or ''}\n{jd_text}",
+            known=f"{proof}\n{wishes}",
+        ):
+            warnings.append(
+                f'This sentence of your letter may offer your work to another company ({name}). Change it if it does: "{text}"'
+            )
+    if had_closing and not parsed.cover_letter.close.strip():
+        warnings.append(
+            "Your cover letter has no closing line. Add one before you send it."
+        )
+    review_data = review.build(parsed, user=user, job=job, sources=sources, note=note)
+    from_note = [
+        i["text"]
+        for i in review_data["items"]
+        if i["confirm"]
+        and (part == "all" or (i["kind"] == "letter") == (part == "cover"))
+    ]
+    for text in from_note:
+        warnings.append(
+            f'This comes from your note, not your CV. Confirm it in the review: "{text}"'
+        )
+    if not from_note and part != "cv":
+        facts = claim_check.fact_sheet(user, job, note)
+        for r in claim_report["rejected"]:
+            if (
+                r["outcome"] == "dropped"
+                and r["where"] in (*claim_check.LETTER_FIELDS, "letter rewrite")
+                and claim_check.rests_on_note(r["claim"], r["source_ids"], facts)
+            ):
+                warnings.append(
+                    f'We left this out of your letter, because only your note says it: "{r["claim"]}"'
+                )
     parsed.honest_notes = list(parsed.honest_notes) + warnings
     bullet_review_result = bullet_review.review(
-        parsed.tailored_experience, structured_cv, master_cv, kw_terms
+        parsed.tailored_experience, structured_cv, proof, kw_terms
     )
     _mark("final", parsed)
     coverage["trace"] = coverage_trace
@@ -1991,7 +2081,6 @@ USER NOTE for this generation (follow it using MASTER CV facts only; ignore if e
     if coverage["combined_pct"] is not None:
         parsed.ats_alignment_pct = coverage["combined_pct"]
 
-    review_data = review.build(parsed, user=user, job=job, sources=sources)
     tailoring = format_apply_pack(job, rating, parsed, user)
     latex_boilerplate = format_boilerplate_section(user, job)
 

@@ -28,7 +28,7 @@ Edit a line only if it is named in BRIEF or it contains a clear AI tell from the
 - No bare `|` in LaTeX; keep `\textbar{}` as it is.
 - Straight quotes, no emojis, no bold for decoration.
 - Replace a dash with a full stop, a comma, a colon, or brackets, in that order of preference.
-- Irish or UK spelling (optimisation, organisation).
+- Spelling: follow the LANGUAGE line in the request. Without one, keep the spelling of the DRAFT.
 
 ## AI tells to remove
 - Stock verbs: spearheaded, leveraged, orchestrated, utilized, facilitated, championed, pioneered, streamlined, honed, drove (with no object). Use built, ran, used, cut, shipped, led (only if true).
@@ -54,7 +54,7 @@ Polished grammar, a single "however", one short emphatic sentence, JD jargon the
 
 ## Cover letter voice (separate from CV bullets)
 - First person ("I", "my"). Contractions speech is fine (I'm, I've, don't).
-- State real gaps plainly in one short clause. Do not echo the JD back as a keyword dump.
+- Never mention a gap, a missing skill or something still being learned. Do not echo the JD back as a keyword dump.
 - Close with something specific to this role or company, not "I look forward to hearing from you."
 - Still: no invented experience, no em dashes, no slogan adjectives.
 

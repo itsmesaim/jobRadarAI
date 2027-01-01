@@ -259,7 +259,7 @@ async def test_ats_timeout_ships_unaudited():
     stages, final = await _run(llm)
     assert stages == ["drafting", "screening", "humanize"]
     assert final["ats_unaudited"] is True
-    assert "ATS screen timed out; pack marked unaudited." in final["ats_fixes"]
+    assert "The ATS screen did not finish; pack marked unaudited." in final["ats_fixes"]
     assert final["user_questions"] == []  # system timeout is not a user question
 
 
@@ -275,7 +275,9 @@ async def test_revision_timeout_falls_back_to_draft():
         ]
     )
     _, final = await _run(llm)
-    assert "Revision skipped or timed out; kept the first draft." in final["ats_fixes"]
+    assert (
+        "Revision skipped or not finished; kept the first draft." in final["ats_fixes"]
+    )
 
 
 @pytest.mark.anyio
@@ -318,11 +320,15 @@ async def test_draft_failure_raises_for_the_ui():
 
 
 @pytest.mark.anyio
-async def test_non_timeout_ats_error_is_not_swallowed():
+async def test_an_ats_error_ships_the_draft_unaudited_and_a_draft_error_still_fails():
+    """A paid draft is not thrown away because the check after it failed (#90)."""
     d = _draft()
-    llm = FakeStructuredLLM([d, RuntimeError("401 bad api key")])
+    _, final = await _run(
+        FakeStructuredLLM([d, RuntimeError("401 bad api key"), _humanized(d)])
+    )
+    assert final["ats_unaudited"] is True
     with pytest.raises(RuntimeError, match="bad api key"):
-        await _run(llm)
+        await _run(FakeStructuredLLM([RuntimeError("401 bad api key")]))
 
 
 @pytest.mark.anyio

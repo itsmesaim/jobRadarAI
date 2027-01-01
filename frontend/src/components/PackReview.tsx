@@ -8,7 +8,13 @@ import type { PackReviewAction, PackReviewData, PackReviewItem } from "../types"
 type Kind = "cv" | "cover";
 type Act = (itemId: string, action: PackReviewAction, text?: string) => void;
 
-const FROM = { cv: "Your CV", job: "Job posting", about: "About you" };
+// A Record, so a new source without a name here fails the type check.
+const FROM: Record<PackReviewItem["sources"][number]["from"], string> = {
+  cv: "Your CV",
+  job: "Job posting",
+  about: "About you",
+  note: "Your note",
+};
 const STATE = { pending: "To review", accepted: "Accepted", edited: "Edited", removed: "Removed" };
 const muted = { color: "var(--text-secondary)", fontSize: "var(--text-sm)" };
 const row = { display: "flex", gap: "var(--space-2)", flexWrap: "wrap" as const };
@@ -57,12 +63,22 @@ function Row({ item, busy, onAct }: { item: PackReviewItem; busy: boolean; onAct
               <strong>{FROM[s.from]}:</strong> {s.text}
             </p>
           ))}
+          {item.confirm && (
+            <p role="note" style={{ margin: 0 }}>
+              <strong>This comes from your note, not your CV.</strong> Confirm it only if it is
+              true.
+            </p>
+          )}
         </div>
       </div>
       <div style={row}>
         {draft === null ? (
           <>
-            {button("Accept", () => onAct(item.id, "accept"), item.state === "pending")}
+            {button(
+              item.confirm ? "Confirm" : "Accept",
+              () => onAct(item.id, "accept"),
+              item.state === "pending",
+            )}
             {button("Edit", () => setDraft(item.text))}
             {item.state !== "removed" && button("Remove", () => onAct(item.id, "remove"))}
           </>
@@ -145,7 +161,7 @@ export function PackReviewView({
           {data.pending} left to review. Cover letter: {data.letter_words} words
           {data.has_opening ? "" : ", no opening"}.
         </span>
-        {data.pending > 0 && (
+        {data.pending > (data.unconfirmed ?? 0) && (
           <button
             type="button"
             className="btn btn-secondary"
@@ -254,9 +270,12 @@ function PackReview({
 
 /** True when the review screen should open before this download: lines are still to review
  *  and the user has not downloaded from the screen for this pack yet (stored on the server
- *  with the pack, so it survives a reload; a rebuilt pack starts over). */
-export function needsReview(review: { pending: number; seen?: boolean } | null) {
-  return !!review && review.pending > 0 && !review.seen;
+ *  with the pack, so it survives a reload; a rebuilt pack starts over). A claim only the
+ *  user's note makes opens it every time until it is confirmed, edited or removed. */
+export function needsReview(
+  review: { pending: number; unconfirmed?: number; seen?: boolean } | null,
+) {
+  return !!review && (!!review.unconfirmed || (review.pending > 0 && !review.seen));
 }
 
 /** Downloads go through `gate`: with lines still to review, the review opens instead.

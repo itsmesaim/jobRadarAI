@@ -31,6 +31,8 @@ class ApplyPackGraphState(TypedDict, total=False):
     jd_text: str
     master_cv: str
     cv_context: str
+    proof: str  # the part of master_cv that proves a skill (no wishes)
+    spelling: str
     draft: dict | None
     first_draft: dict | None
     critique: dict | None
@@ -67,6 +69,10 @@ def _jd(state: ApplyPackGraphState) -> str:
 
 def _cv_letter_text(draft: ap.ApplyPackDraft) -> tuple[str, str]:
     return keyword_coverage.cv_text_of(draft), keyword_coverage.letter_text_of(draft)
+
+
+def _proof(state: ApplyPackGraphState) -> str:
+    return state.get("proof") or state.get("master_cv") or ""
 
 
 def _cfg(config: RunnableConfig) -> dict:
@@ -170,14 +176,12 @@ async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
             step="ats_critique",
             **usage,
         )
-    except ValueError as exc:
-        if not ap._is_llm_timeout(exc):
-            raise
+    except Exception as exc:  # a timeout or a provider error: the draft is ready
         if state.get("revise_rounds"):
             # A re-check that times out keeps the first audit; the pack was audited once.
-            ap._ap_log("ATS re-check timed out, keeping the earlier audit")
+            ap._ap_log(f"ATS re-check failed, keeping the earlier audit: {exc!r}")
             return {"revise_issues": []}
-        ap._ap_log("ATS timed out, shipping draft unaudited")
+        ap._ap_log(f"ATS failed, shipping draft unaudited: {exc!r}")
         return {
             "critique": {
                 "ats_alignment_pct": 0,
@@ -189,7 +193,7 @@ async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
             "revise_issues": [],
             "humanizer_brief": [],
             # Not a candidate question - system state. ats_unaudited plus the
-            # "ATS screen timed out" note in humanize_node's ats_fixes already
+            # "ATS screen did not finish" note in humanize_node's ats_fixes already
             # covers this; putting it in user_questions duplicated it under
             # "Needs your input", conflating a system timeout with a real gap.
             "user_questions": [],
@@ -222,7 +226,7 @@ async def ats_node(state: ApplyPackGraphState, config: RunnableConfig) -> dict:
         terms,
         cv_text=cv_t,
         letter_text=letter_t,
-        master_text=state.get("master_cv") or "",
+        master_text=_proof(state),
         groups=groups,
     )
     data["ats_keywords_matched"], data["ats_keywords_missing"] = (
@@ -299,13 +303,15 @@ async def revise_node(state: ApplyPackGraphState, config: RunnableConfig) -> dic
     revision_human = f"""
     {state["job_header"]}
 
+    {state["jd_block"]}
+
     {state["master_cv"]}
 
     ORIGINAL DRAFT:
     {ap._draft_dump(draft)}
 
     ISSUES FROM ATS SCREEN (R1/R2 only - fix these; do not invent facts):
-    {chr(10).join(f"- {issue}" for issue in issues)}
+    {fence("ISSUES", chr(10).join(f"- {issue}" for issue in issues))}
     """.strip()
     try:
         revision = await ap._run_structured(
@@ -317,10 +323,8 @@ async def revise_node(state: ApplyPackGraphState, config: RunnableConfig) -> dic
             step="revision",
             **usage,
         )
-    except ValueError as exc:
-        if not ap._is_llm_timeout(exc):
-            raise
-        ap._ap_log("revision timed out, using ATS-screened draft")
+    except Exception as exc:  # a timeout or a provider error: the draft is ready
+        ap._ap_log(f"revision failed, using ATS-screened draft: {exc!r}")
         revision = None
     if not revision:
         # 99 = stop looping: the prior draft stays and another pass would repeat the timeout.
@@ -365,9 +369,9 @@ async def humanize_node(state: ApplyPackGraphState, config: RunnableConfig) -> d
     else:
         base = draft
         if unaudited:
-            ats_fixes = ["ATS screen timed out; pack marked unaudited."]
+            ats_fixes = ["The ATS screen did not finish; pack marked unaudited."]
         elif state.get("revise_issues"):
-            ats_fixes = ["Revision skipped or timed out; kept the first draft."]
+            ats_fixes = ["Revision skipped or not finished; kept the first draft."]
         else:
             ats_fixes = ["ATS screen found nothing to fix."]
         notes = list(draft.honest_notes)
@@ -411,7 +415,8 @@ KEEP_TERMS (keep each one exactly as written wherever the summary, experience bu
 
 Rewrite summary, experience bullets, project bullets (selected_projects, same names and bullet counts), and cover letter so they sound human. Leave the skills list alone.
 Keep every fact, metric, tool, company, and bullet count from DRAFT / MASTER_CV.
-No em dashes. No invented experience. Cover letter: first person, plain gaps, specific close.
+No em dashes. No invented experience. Cover letter: first person, no gaps or missing skills, specific close.
+{state.get("spelling") or ""}
 """.strip()
 
     polished = None
@@ -426,11 +431,10 @@ No em dashes. No invented experience. Cover letter: first person, plain gaps, sp
             step="humanize",
             **c["usage_kwargs"],
         )
-    except ValueError as exc:
-        if not ap._is_llm_timeout(exc):
-            raise
-        ap._ap_log("humanize timed out, shipping prior draft")
-        fallback = "timeout"  # logged only; the user is not shown fallback text
+    except Exception as exc:  # a timeout or a provider error: the draft is ready
+        # logged only; the user is not shown fallback text
+        fallback = "timeout" if ap._is_llm_timeout(exc) else "error"
+        ap._ap_log(f"humanize failed ({fallback}), shipping prior draft: {exc!r}")
 
     # Field by field: a field that fails its check keeps its pre-humanize text,
     # the others keep the humanized text.
@@ -514,7 +518,7 @@ No em dashes. No invented experience. Cover letter: first person, plain gaps, sp
         terms,
         cv_text=cv_t,
         letter_text=letter_t,
-        master_text=state.get("master_cv") or "",
+        master_text=_proof(state),
     )
     matched, missing = keyword_coverage.split_by_text(terms, cov)
 
@@ -586,6 +590,8 @@ async def stream_apply_pack_graph(
     usage_kwargs: dict,
     jd_text: str = "",
     job_title: str = "",
+    proof: str = "",
+    spelling: str = "",
     max_revise_rounds: int = 1,
     job_terms: list | None = None,
 ) -> AsyncIterator[tuple[str, dict]]:
@@ -599,6 +605,8 @@ async def stream_apply_pack_graph(
         "job_terms": job_terms or [],
         "master_cv": master_cv,
         "cv_context": cv_context,
+        "proof": proof,
+        "spelling": spelling,
         "draft": None,
         "critique": None,
         "revision": None,

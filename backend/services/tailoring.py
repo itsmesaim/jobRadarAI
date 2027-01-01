@@ -122,12 +122,16 @@ async def rank(content, cv: dict, jd_text: str, showcase: list, ask):
             lines.append(f"{key} ({project.name}): {b}")
     projects = {f"P{n}": p.name for n, p in enumerate(out.selected_projects, 1)}
     lines += [f"{k}: project {name}" for k, name in projects.items()]
-    answer = await ask(
-        Ranking,
-        RANK_SYSTEM,
-        f"{fence('JOB DESCRIPTION', jd_text)}\n\nCV:\n" + "\n".join(lines),
-        "rank",
-    )
+    try:
+        answer = await ask(
+            Ranking,
+            RANK_SYSTEM,
+            f"{fence('JOB DESCRIPTION', jd_text)}\n\nCV:\n" + "\n".join(lines),
+            "rank",
+        )
+    except Exception as exc:  # the pack is finished: only its order is at stake
+        print(f"[tailoring] ranking failed, CV order kept: {type(exc).__name__}: {exc}")
+        answer = None
     used = {"bullets": "original", "projects": "original"}
     if answer and sorted(answer.bullet_ids) == sorted(bullets):
         used["bullets"] = "model"

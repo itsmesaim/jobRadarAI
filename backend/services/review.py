@@ -12,7 +12,7 @@ from services.roles import labels
 from services import claim_check
 from services.bullet_review import _best_source
 
-_LABEL = {"J": "job", "A": "about"}
+_LABEL = {"J": "job", "A": "about", "A2": "note"}
 _ORDER = ["summary", *claim_check.LETTER_FIELDS, "role", "project"]
 _GROUPS = {
     "summary": "Summary",
@@ -43,15 +43,16 @@ def _best_two(ids: list[str], text: str, facts: dict, job: dict) -> list[str]:
     )[:2]
 
 
-def build(content, *, user: dict, job: dict, sources: dict) -> dict:
+def build(content, *, user: dict, job: dict, sources: dict, note: str = "") -> dict:
     """Summary and letter sentences, plus bullets not worded as in the CV.
     `sources` maps a checked sentence to the fact IDs behind it."""
-    facts = claim_check.fact_sheet(user, job)
+    facts = claim_check.fact_sheet(user, job, note)
     cv_lines = {claim_check._norm(t) for i, t in facts.items() if i[0] in "EP"}
     items = []
     for c in claim_check._claims(content, user):
         text, slot = c["text"], c["slot"]
         ids = [i for i in sources.get(claim_check._norm(text), []) if i in facts]
+        from_note = claim_check.rests_on_note(text, ids, facts)
         where = _GROUPS[slot[0]]
         if c["kind"] == "bullet":
             if claim_check._norm(text) in cv_lines:
@@ -68,7 +69,11 @@ def build(content, *, user: dict, job: dict, sources: dict) -> dict:
                 closest, _ = _best_source(text, pool)
                 lines = [i for i in c["own"] or [] if facts[i] == closest][:1]
             ids = lines
-        ids = _best_two(ids, text, facts, job)
+        ids = _best_two(
+            [i for i in ids if i != "A2" or not from_note], text, facts, job
+        )
+        if from_note:  # always shown beside the line it is behind
+            ids = ["A2", *ids][:2]
         digest = hashlib.sha1(text.encode()).hexdigest()[:8]
         items.append(
             {
@@ -79,8 +84,11 @@ def build(content, *, user: dict, job: dict, sources: dict) -> dict:
                 "text": text,
                 "original": text,
                 "sources": [
-                    {"from": _LABEL.get(i[0], "cv"), "text": facts[i]} for i in ids
+                    {"from": _LABEL.get(i, _LABEL.get(i[0], "cv")), "text": facts[i]}
+                    for i in ids
                 ],
+                # It rests on the note for this letter: the user confirms it by itself.
+                "confirm": from_note,
                 "state": "pending",
             }
         )
@@ -112,7 +120,7 @@ def apply(data: dict) -> dict:
                 continue
             if item:
                 bullet["text"] = item["text"]
-                if item["state"] == "edited":  # print the user's words as typed
+                if item["text"] != item["original"]:  # the user's words, as typed
                     bullet["has_real_metric"] = True
             bullets.append(bullet)
         role["bullets"] = bullets
@@ -131,12 +139,30 @@ def apply(data: dict) -> dict:
     return out
 
 
+def protected(data: dict | None) -> dict[str, frozenset[str]]:
+    """Experience lines that fitting one page never removes: `typed` in the user's own
+    words, `keep` written by the AI and accepted."""
+    kept = [
+        i
+        for i in (data or {}).get("items", [])
+        if i["slot"][0] == "role" and i["state"] in ("edited", "accepted")
+    ]
+    return {
+        "typed": frozenset(i["text"] for i in kept if i["text"] != i["original"]),
+        "keep": frozenset(i["text"] for i in kept if i["text"] == i["original"]),
+    }
+
+
+def _unconfirmed(item: dict) -> bool:
+    return bool(item.get("confirm")) and item["state"] == "pending"
+
+
 def act(data: dict, item_id: str, action: str, text: str = "") -> None:
     """accept | edit | remove, on one item or (accept only) on "all". KeyError for
     an unknown item, ValueError for a change that would break the CV."""
     if item_id == "all" and action == "accept":
         for item in data["items"]:
-            if item["state"] == "pending":
+            if item["state"] == "pending" and not item.get("confirm"):
                 item["state"] = "accepted"
         return
     item = next((i for i in data["items"] if i["id"] == item_id), None)
@@ -192,6 +218,7 @@ def summary(data: dict | None) -> dict:
         return {
             "items": [],
             "pending": 0,
+            "unconfirmed": 0,
             "letter_words": 0,
             "has_opening": True,
             "seen": True,
@@ -199,10 +226,16 @@ def summary(data: dict | None) -> dict:
     letter = apply(data)["cover_letter"]
     return {
         "items": [
-            {k: i[k] for k in ("id", "where", "kind", "text", "sources", "state")}
+            {
+                **{
+                    k: i[k] for k in ("id", "where", "kind", "text", "sources", "state")
+                },
+                "confirm": _unconfirmed(i),
+            }
             for i in data["items"]
         ],
         "pending": sum(i["state"] == "pending" for i in data["items"]),
+        "unconfirmed": sum(map(_unconfirmed, data["items"])),
         "letter_words": sum(len(letter[f].split()) for f in claim_check.LETTER_FIELDS),
         "has_opening": bool(letter["strongest_match"]),
         # The user already downloaded from the review screen. A rebuilt pack gets a new

@@ -13,6 +13,7 @@ import asyncio
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 from typing import Literal
 
 from bson import ObjectId
@@ -61,6 +62,7 @@ from services.rating import (
     unrated_jobs_filter,
     rate_job_for_user,
     is_insufficient,
+    stamp_rating,
     stance_of_comment,
 )
 from services.apply_pack import (
@@ -177,16 +179,31 @@ async def _release_apply_pack_generation(db, job_id: str, user_id: str) -> None:
     )
 
 
+async def clear_cut_off_packs(db) -> int:
+    """At start-up no build is running: a mark left by a server that stopped would make
+    the next build wait for it. ponytail: one server process, as deployed; with more, give
+    each mark its process's id."""
+    left = await db.jobs.update_many(
+        {"apply_pack_generating": {"$exists": True}},
+        {"$unset": {"apply_pack_generating": ""}},
+    )
+    return left.modified_count
+
+
 async def _wait_for_apply_pack(
-    db, job_id: str, user_id: str, rating: dict, cv_uploaded_at
+    db, job_id: str, user_id: str, rating: dict, cv_uploaded_at, replaces: dict | None
 ) -> dict | None:
+    """The pack another build makes. `replaces`: the pack a rebuild was asked for, which
+    is never the answer."""
     deadline = datetime.now(timezone.utc) + _PACK_GEN_STALE
     while datetime.now(timezone.utc) < deadline:
         job = await db.jobs.find_one({"_id": ObjectId(job_id)})
         if not job:
             return None
         cached = (job.get("apply_pack_cache") or {}).get(user_id)
-        if _apply_pack_cache_fresh(cached, rating, cv_uploaded_at):
+        if _apply_pack_cache_fresh(cached, rating, cv_uploaded_at) and not (
+            replaces and cached.get("generated_at") == replaces.get("generated_at")
+        ):
             return {
                 "pack": cached["pack"],
                 "ats": cached["ats"],
@@ -215,6 +232,15 @@ def _apply_pack_cache_fresh(cached: dict | None, rating: dict, cv_uploaded_at) -
     return _stamp(cached.get("rated_at")) == _stamp(rating.get("rated_at")) and _stamp(
         cached.get("cv_uploaded_at")
     ) == _stamp(cv_uploaded_at)
+
+
+def _score_outdated(rating: dict, cv_uploaded_at) -> bool:
+    """The score was made with a CV the user has replaced since."""
+    rated_at, uploaded = _as_utc(rating.get("rated_at")), _as_utc(cv_uploaded_at)
+    if not rated_at or not uploaded:
+        return False
+    used = _as_utc(rating.get("cv_uploaded_at"))  # not on scores saved before 2027
+    return used != uploaded if used else rated_at < uploaded
 
 
 _PARTIAL_ATS_META_KEYS = ("unaudited", "user_questions", "humanizer_fallback")
@@ -333,6 +359,9 @@ def _format_job(
         ),
         "score": None if in_progress or insufficient else rating.get("score", None),
         "insufficient_info": insufficient,
+        "score_outdated": not (in_progress or insufficient)
+        and rating.get("score") is not None
+        and _score_outdated(rating, cv_uploaded_at),
         "short_preview": is_short_preview(job),
         "matched_strengths": [] if in_progress else rating.get("matched_strengths", []),
         "gaps": [] if in_progress else rating.get("gaps", []),
@@ -1175,7 +1204,7 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
             }
 
         rating = await rate_job_for_user(job_doc, user)
-        rating["rated_at"] = datetime.now(timezone.utc)
+        stamp_rating(rating, user)
         hold.failed = not is_billable_rating(rating)
 
     await db.jobs.update_one(
@@ -1268,7 +1297,7 @@ async def rate_single_job(job_id: str, user=Depends(get_current_user)):
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"{rating['verdict']} Your old score is kept.",
         )
-    rating["rated_at"] = datetime.now(timezone.utc)
+    stamp_rating(rating, user)
     log_rating_drift(job_id, old_rating, rating)
     await db.jobs.update_one(
         {"_id": ObjectId(job_id)}, {"$set": {f"ratings.{user_id}": rating}}
@@ -1677,7 +1706,14 @@ async def get_job_apply_pack(
             remaining = await get_remaining_apply_packs(user)
             print(f"[apply_pack] waiting for in-flight generation job={job_id}")
             task = asyncio.create_task(
-                _wait_for_apply_pack(db, job_id, user_id, rating, cv_uploaded_at)
+                _wait_for_apply_pack(
+                    db,
+                    job_id,
+                    user_id,
+                    rating,
+                    cv_uploaded_at,
+                    cached if regenerate else None,
+                )
             )
     else:
         joining_existing = True
@@ -1826,14 +1862,29 @@ async def update_pack_review(
     return review.summary(data)
 
 
+def _header_list(lines: list[str]) -> str:
+    """Lines as one header value, JSON in URL encoding. A proxy refuses big headers, so long
+    lines are cut short enough for all of them to fit in 2,500 characters."""
+    size = 200
+    while True:
+        cut = [t if len(t) <= size else t[:size].rstrip() + "..." for t in lines]
+        value = quote(json.dumps(cut, ensure_ascii=False), safe=" ")
+        if len(value) <= 2500 or size <= 10:
+            return value
+        size //= 2
+
+
 @router.get("/{job_id}/apply-pack/cv.pdf")
 async def get_apply_pack_cv_pdf(job_id: str, user=Depends(get_current_user)):
     print(f"[apply_pack] CV PDF requested job={job_id}", flush=True)
     job, parsed = await _get_cached_apply_pack_content(job_id, user)
+    safe = review.protected(
+        ((job.get("apply_pack_cache") or {}).get(str(user["_id"])) or {}).get("review")
+    )
     try:
         pdf_bytes, overflow, _dropped, pdf_warns = await compile_once(
-            pdf_key("cv", user, job_id, parsed),
-            lambda: compile_apply_pack_cv_pdf(user, job, parsed),
+            (*pdf_key("cv", user, job_id, parsed), *safe.values()),
+            lambda: compile_apply_pack_cv_pdf(user, job, parsed, **safe),
         )
     except PdfBusyError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
@@ -1853,6 +1904,11 @@ async def get_apply_pack_cv_pdf(job_id: str, user=Depends(get_current_user)):
     from services.apply_pack_backstops import PDF_WARN_CODES
 
     warn_header = ",".join(c for c in (pdf_warns or []) if c in PDF_WARN_CODES)[:200]
+    left_out = [
+        w.removeprefix("left_out: ")
+        for w in (pdf_warns or [])
+        if w.startswith("left_out: ")
+    ]
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -1860,8 +1916,10 @@ async def get_apply_pack_cv_pdf(job_id: str, user=Depends(get_current_user)):
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Apply-Pack-Overflow": "true" if overflow else "false",
             "X-Apply-Pack-Warnings": warn_header,
+            "X-Apply-Pack-Left-Out": _header_list(left_out),
             "Access-Control-Expose-Headers": (
-                "Content-Disposition, X-Apply-Pack-Overflow, X-Apply-Pack-Warnings"
+                "Content-Disposition, X-Apply-Pack-Overflow, X-Apply-Pack-Warnings, "
+                "X-Apply-Pack-Left-Out"
             ),
         },
     )

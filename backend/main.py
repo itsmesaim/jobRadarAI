@@ -118,6 +118,10 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         print(f"[startup] WARNING: project technologies backfill failed: {exc}")
 
+    cut_off = await jobs.clear_cut_off_packs(db)
+    if cut_off:
+        print(f"[startup] Cleared {cut_off} CV build(s) cut off by a restart")
+
     orphan_result = await db.jobs.delete_many(
         {
             "$or": [
@@ -253,6 +257,7 @@ app.add_middleware(
         "Content-Disposition",
         "X-Apply-Pack-Overflow",
         "X-Apply-Pack-Warnings",
+        "X-Apply-Pack-Left-Out",
     ],
 )
 

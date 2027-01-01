@@ -87,7 +87,8 @@ def make_client(send_content: bool, **kwargs: Any) -> Client:
 
 def apply_env(settings) -> None:
     """Called once at start-up (main.py). Exports the LangSmith settings the SDK reads and
-    installs the masking client. Off really is off: the SDK also obeys older variable names."""
+    installs the masking client. Off really is off: the SDK also obeys older variable names.
+    """
     for k in ("TRACING", "TRACING_V2"):
         for prefix in ("LANGSMITH", "LANGCHAIN"):
             os.environ.pop(f"{prefix}_{k}", None)

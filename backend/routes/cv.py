@@ -124,11 +124,14 @@ async def upload_cv(
                     detail="We could not read your CV just now. This did not use an upload. Try again in a minute.",
                 )
 
+        # Reading takes a while: what the user saved in Settings meanwhile counts.
+        db = get_database()
+        now = await db.users.find_one({"_id": ObjectId(user["_id"])}) or user
+
         # A name or location the user corrected in Settings stays corrected.
-        structured.update(user.get("contact_edits") or {})
+        structured.update(now.get("contact_edits") or {})
 
         # ── store in MongoDB ──────────────────────────────────
-        db = get_database()
         update: dict = {
             "$set": {
                 "cv": {
@@ -143,7 +146,9 @@ async def upload_cv(
 
         # Fill empty search prefs from the CV. Never clobber locations or role
         # the user already set. Key skills refresh from this parse.
-        autofilled = _autofill_preferences_from_cv(structured, user)
+        autofilled = _autofill_preferences_from_cv(structured, now)
+        if now.get("key_skills") != user.get("key_skills"):
+            autofilled.pop("key_skills", None)  # edited during the read
         if autofilled:
             update["$set"].update(autofilled)
 

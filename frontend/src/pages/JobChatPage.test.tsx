@@ -14,6 +14,7 @@ const extra = vi.hoisted(() => ({ job: {} as object }));
 const chat = vi.hoisted(() => ({
   post: vi.fn(),
   pack: vi.fn(),
+  downloadCv: vi.fn(),
   rate: vi.fn(),
   listing: vi.fn(async (): Promise<{ status?: string }> => ({})),
   status: vi.fn(async (): Promise<object> => ({})),
@@ -46,6 +47,8 @@ vi.mock("../api/index", () => {
       postChat: chat.post,
       streamApplyPack: chat.pack,
       rateOne: chat.rate,
+      downloadApplyPackCv: chat.downloadCv,
+      getPackReview: async () => ({ items: [], pending: 0, letter_words: 0, has_opening: true }),
       list: async () => ({ jobs: [] }),
     }),
     userApi: api({
@@ -441,4 +444,61 @@ describe("job details in the plain view", () => {
     fireEvent.click(panel.querySelector("button")!);
     await waitFor(() => expect(chat.rate).toHaveBeenCalled());
   });
+});
+
+describe("a score made with an older CV", () => {
+  it("says so and offers to score again", async () => {
+    localStorage.setItem("jr-advanced", "0");
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    chat.rate.mockReset().mockResolvedValue({ score: 8 });
+    extra.job = { score: 7, verdict: "Good fit.", score_outdated: true };
+    mount();
+    expect((await screen.findAllByText(/Scored with your old CV/))[0]).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Score again" })[0]);
+    await waitFor(() => expect(chat.rate).toHaveBeenCalledTimes(1));
+    extra.job = {};
+  });
+});
+
+describe("asking chat for the CV as a file", () => {
+  it.each([
+    [false, "Make my CV and cover letter", "Download CV"],
+    [true, "Download CV", "Make my CV and cover letter"],
+  ])("offers the right button (pack ready: %s)", async (ready, shown, hidden) => {
+    localStorage.setItem("jr-advanced", "0");
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    extra.job = { score: 8, verdict: "Good fit.", apply_pack_ready: ready };
+    const reply = { role: "assistant", content: "Use the button below." };
+    chat.post.mockReset().mockResolvedValue({
+      reply: reply.content,
+      action: "confirm_pack",
+      messages: [{ role: "user", content: "give me my CV as a PDF" }, reply],
+    });
+    mount();
+    const box = await screen.findByPlaceholderText(/Ask a follow-up/);
+    fireEvent.change(box, { target: { value: "give me my CV as a PDF" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByText("Use the button below.");
+    const chips = () => document.querySelector(".job-chat-inline-chips")?.textContent ?? "";
+    await waitFor(() => expect(chips()).toContain(shown));
+    expect(chips()).not.toContain(hidden);
+    extra.job = {};
+  });
+});
+
+it("shows which lines were left out of the CV after a download", async () => {
+  localStorage.setItem("jr-advanced", "0");
+  h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+  extra.job = { score: 8, verdict: "Good fit.", apply_pack_ready: true };
+  chat.downloadCv.mockResolvedValue({
+    overflow: false,
+    warnings: [],
+    leftOut: ["Ran the on-call rota", "Wrote the runbook"],
+  });
+  mount();
+  fireEvent.click((await screen.findAllByRole("button", { name: "Download CV" }))[0]);
+  expect(await screen.findByText(/Ran the on-call rota/)).toBeTruthy();
+  expect(screen.getByText(/Wrote the runbook/)).toBeTruthy();
+  expect(screen.getByText(/2 lines were left out to fit one page/)).toBeTruthy();
+  extra.job = {};
 });

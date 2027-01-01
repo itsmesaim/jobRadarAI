@@ -39,8 +39,9 @@ log = logging.getLogger(__name__)
 
 _MAX_MSG = 4000
 _MAX_HISTORY = 40
-_MAX_REPLY = 2500
-_MAX_ANSWER = 2000
+# Only a stop for text that never ends: a whole CV with advice is under 10,000 characters.
+_MAX_REPLY = 12000
+_MAX_ANSWER = 12000
 _CUT_NOTE = " [Cut here: too long. Ask for a shorter one.]"
 JOB_CHAT_JD_CHARS = JD_PROMPT_CHARS
 
@@ -115,7 +116,11 @@ ON-TOPIC reply format (plain text, use **bold** for labels):
 2) Blank line, then bullets starting with "- "
 3) End with **Next:** and one concrete action
 If answering form questions: fill answers[] (one per question) and keep reply short.
-Each answer in answers[] must be at most 2,000 characters; longer text is cut.
+Keep each answer in answers[] under 2,000 characters unless USER_MESSAGE asks for longer.
+You cannot make or send files. When asked for a CV, a cover letter, a PDF or a Word file,
+do not write the whole document out: say that the button "Make my CV and cover letter" on
+this page makes both as PDFs. Never tell the user to paste your text into Word or Google Docs
+to make a CV or a letter. Other advice about Word is fine.
 For expected salary use only EXPECTED_SALARY from MASTER_CV. Never estimate or convert one.
 If USER_MESSAGE states first-hand experience with a skill, also fill proposed_fact
 (skill + exact quote from USER_MESSAGE) and still answer the request in full.
@@ -227,8 +232,48 @@ _ADD_EXPERIENCE = re.compile(
 )
 
 
+# The same for a file: "give me my CV as a PDF", "how do I download the cover letter?", "pdf
+# please". The user may ask how to get one ("can I download"), not whether to send one
+# ("can I send my CV as a PDF?" is about the employer).
+_A = r"(?:(?:an?|my|the|this|that) )?(?:(?:new|tailored|full|complete|whole|entire|final) )*"
+_DOC = r"(?:cv|resume|cover(?: ?letter)?|letter)"
+_FILE = r"(?:pdf|word|docx?|file|document)(?: (?:file|document|version|copy|format))?"
+_GET_FILE = re.compile(
+    r"^(?:please )?(?P<ask>"
+    r"(?:(?:can|could|will|would) you (?:please )?)?"
+    r"(?:give|send|get|make|create|generate|build|write|download|export|save|convert|turn)"
+    r"(?: me)? "
+    r"|(?:(?:how|where) )?(?:can|do|could) i (?:get|download|export|save|find) "
+    r"|i (?:need|want|would like) (?:to (?:get|download|export|save) )?"
+    r")?(?:"
+    rf"{_A}{_DOC}(?: (?:and|&) {_A}{_DOC})?"
+    rf"(?: {_FILE}| (?:as|in|to|into) {_A}{_FILE}(?: or {_A}{_FILE})?)?"
+    rf"|{_A}{_FILE}(?: (?:of|for|with) {_A}{_DOC})?"
+    r")(?: for me| for this(?: job| role)?| now| here)?(?: please)?[\s.!?]*$",
+    re.I,
+)
+_FILE_POINTER = (
+    "**Next:** tap **Make my CV and cover letter**. When it is ready, **Download CV** and "
+    "**Download cover** give you the PDFs."
+)
+
+# A request names what it wants: "I need a word" and "send this document" do not.
+_NAMES_IT = re.compile(
+    r"\b(?:cv|resume|cover|letter|pdf|docx)\b|(?<!this )(?<!that )\bfile\b", re.I
+)
+
+
 def _looks_build_pack(text: str) -> bool:
-    return bool(_BUILD_PACK.search((text or "").strip()))
+    msg = " ".join((text or "").split())
+    if _BUILD_PACK.search(msg):
+        return True
+    m = _GET_FILE.search(msg)
+    # A bare "letter", "document" or "my cv" asks for nothing; "pdf please" does.
+    return bool(m and _NAMES_IT.search(msg)) and bool(
+        m["ask"]
+        or re.search(r"\b(?:cv|resume|cover|pdf)\b.*\bplease\b", msg, re.I)
+        or re.search(r"\b(?:cv|resume|cover)\b.*\b(?:pdf|word|docx?|file)\b", msg, re.I)
+    )
 
 
 def _looks_add_to_cv(text: str) -> bool:
@@ -582,7 +627,7 @@ def route_free_reply(
             "reply": (
                 "I can make a tailored **CV and cover letter** for this job. "
                 f"{pack_note or 'It uses your AI credits.'}\n\n"
-                "**Next:** tap Make my CV and cover letter to start."
+                f"{_FILE_POINTER}"
             ),
             "answers": [],
             "action": "confirm_pack",
@@ -618,7 +663,7 @@ def route_free_reply(
 
 
 def format_chat_history(
-    thread: list[dict], *, max_messages: int = 8, max_chars: int = 6000
+    thread: list[dict], *, max_messages: int = 8, max_chars: int = _MAX_REPLY + 500
 ) -> str:
     """Last turns of this job's chat, oldest first, for the CHAT_HISTORY fence.
 
@@ -1061,7 +1106,9 @@ def append_thread_messages(job: dict, user_id: str, messages: list[dict]) -> lis
     for m in messages:
         entry = {
             "role": m["role"],
-            "content": str(m.get("content") or "")[:_MAX_MSG],
+            "content": str(m.get("content") or "")[
+                : _MAX_REPLY if m["role"] == "assistant" else _MAX_MSG
+            ],
             "at": now,
             "refuse": bool(m.get("refuse")),
         }

@@ -101,8 +101,11 @@ def check_pack(
     jd_text: str = "",
     company: str = "",
     title: str = "",
+    wishes: str = "",
 ) -> list[str]:
-    """`content` is an ApplyPackContent; `structured` the user's parsed master CV."""
+    """`content` is an ApplyPackContent; `structured` the user's parsed master CV.
+    `wishes`: what the user wrote about themselves (About me, the note for this letter).
+    The letter may say it; it never proves a skill."""
     fails: list[str] = []
     cv = kc.cv_text_of(content)
     letter = kc.letter_text_of(content)
@@ -120,6 +123,8 @@ def check_pack(
     generic = " ".join(sorted(vocab_of(jd_text) & GENERIC_ALIAS_WORDS))
     known = _CICD.sub("CI/CD", "\n".join([master_text, company, title, generic]))
     for where, text in (("cv", cv), ("letter", body)):
+        if where == "letter":
+            known += "\n" + wishes
         for hit in new_facts(known, _CICD.sub("CI/CD", text)):
             if hit != "new term: i":  # the pronoun, capitalised mid-sentence
                 fails.append(f"invented ({where}): {hit}")

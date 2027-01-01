@@ -64,6 +64,7 @@ export interface Job {
   apply_pack_ready?: boolean;
   apply_pack_in_progress?: boolean;
   closes_at?: string | null; // closing date parsed from the listing
+  score_outdated?: boolean; // scored with a CV the user has replaced since
   years_asked?: number | null; // more experience than the user's level asks for
   listing_closed?: boolean; // the user's "Build CV" liveness check found it closed
   cv_generated_at?: string; // only present on GET /jobs/apply-packs
@@ -344,13 +345,17 @@ export interface PackReviewItem {
   where: string;
   kind: "summary" | "letter" | "bullet";
   text: string;
-  sources: { from: "cv" | "job" | "about"; text: string }[];
+  sources: { from: "cv" | "job" | "about" | "note"; text: string }[];
+  /** It rests on the user's note, not on the CV, and the user has not confirmed it yet. */
+  confirm?: boolean;
   state: "pending" | "accepted" | "edited" | "removed";
 }
 
 export interface PackReviewData {
   items: PackReviewItem[];
   pending: number;
+  /** Lines with a `confirm` still to confirm: the review opens until this is 0. */
+  unconfirmed?: number;
   letter_words: number;
   has_opening: boolean;
   /** Downloaded from the review before: later downloads skip the screen. */

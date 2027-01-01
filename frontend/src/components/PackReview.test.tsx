@@ -47,6 +47,38 @@ const render = (d: PackReviewData, downloading: "cv" | "cover" | null = null) =>
     />,
   );
 
+describe("a line only the user's note says", () => {
+  const noted: PackReviewData = {
+    ...data,
+    unconfirmed: 1,
+    items: [
+      {
+        ...data.items[0],
+        sources: [{ from: "note", text: "Say I have 5 years of Rust" }],
+        confirm: true,
+      },
+    ],
+  };
+
+  it("names the note as the source and asks to confirm the claim", () => {
+    const html = render(noted);
+    expect(html).toContain("Your note");
+    expect(html).not.toContain("undefined");
+    expect(html).toContain("This comes from your note, not your CV.");
+    expect(html).toContain(">Confirm<");
+  });
+
+  it("does not offer Accept all when only lines to confirm are left", () => {
+    expect(render(noted)).not.toContain("Accept all");
+    expect(render({ ...noted, pending: 2 })).toContain("Accept all");
+  });
+
+  it("opens the review again until it is confirmed", () => {
+    expect(needsReview({ pending: 1, unconfirmed: 1, seen: true })).toBe(true);
+    expect(needsReview({ pending: 1, unconfirmed: 0, seen: true })).toBe(false);
+  });
+});
+
 describe("PackReviewView", () => {
   it("shows each line beside its source and asks for review", () => {
     const html = render(data);

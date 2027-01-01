@@ -284,16 +284,23 @@ def _latex_escape(text) -> str:
     )
 
 
+# A dot or comma between digits ("99.9%", "1,200") does not end the clause.
 _MEASURED_BY_RE = re.compile(
-    r",?\s*(?:as measured by|measured by)\s+[^,.;]+(?=,|\.|;|$)", re.IGNORECASE
+    r",?\s*(?:as measured by|measured by)\s+(?:[^,.;]|(?<=\d)[.,](?=\d))+",
+    re.IGNORECASE,
 )
 
 
-def _clean_bullet(b) -> str:
+def _same_line(text: str) -> str:
+    return " ".join(_de_emdash(text).split()).rstrip(".").lower()
+
+
+def _clean_bullet(b, cv_lines=()) -> str:
     """Strips any measured-by clause from a TailoredBullet (services.apply_pack) that
     isn't backed by a real MASTER CV metric, regardless of what the bullet text claims.
+    `cv_lines`: that job's own CV bullets. A bullet that is one of them is never cut.
     """
-    if b.has_real_metric:
+    if b.has_real_metric or _same_line(b.text) in map(_same_line, cv_lines):
         return b.text
     return _MEASURED_BY_RE.sub("", b.text).strip()
 
@@ -848,7 +855,8 @@ def assemble_tailored_tex(user: dict, job: dict, parsed) -> tuple[str, list[str]
         company = _latex_escape(real_role.get("company") or "")
         date_line = _date_range_line(real_role.get("start"), real_role.get("end"))
         bullets_tex = "\n".join(
-            f"  \\item {_latex_escape(_clean_bullet(b))}" for b in role.bullets
+            f"  \\item {_latex_escape(_clean_bullet(b, real_role.get('bullets') or []))}"
+            for b in role.bullets
         )
         exp_lines.append(
             _role_head(real_role.get("title"), company, date_line) + "\n\n"
@@ -922,25 +930,43 @@ EXPERIENCE_BULLET_FLOOR = 3
 MAX_OVERFLOW_TRIM_ITERATIONS = 8
 
 
-def _trim_one_bullet(tailored_experience: list) -> tuple[list, bool]:
-    """Drops the last bullet from whichever role currently holds the most bullets above
-    EXPERIENCE_BULLET_FLOOR. Never brings a role at or under the floor, so this can't
-    reintroduce the under-fill bug it's meant to avoid, a role that already has fewer
-    real bullets than the floor (a short leadership entry) is left untouched. Returns
-    (new_list, trimmed), trimmed is False once every role is at/under the floor.
-    """
-    best_idx = None
-    best_count = EXPERIENCE_BULLET_FLOOR
-    for i, role in enumerate(tailored_experience):
-        if len(role.bullets) > best_count:
-            best_idx = i
-            best_count = len(role.bullets)
-    if best_idx is None:
-        return tailored_experience, False
-    new_list = list(tailored_experience)
-    role = new_list[best_idx]
-    new_list[best_idx] = role.model_copy(update={"bullets": role.bullets[:-1]})
-    return new_list, True
+def _trim_one_bullet(
+    roles: list, cv_jobs: list, keep: set[str], typed: set[str]
+) -> tuple[list, str]:
+    """(roles without one bullet, that bullet), or (roles, "") when none may go. It is the
+    last one that may go in the role with the most bullets above EXPERIENCE_BULLET_FLOOR.
+
+    Lines the AI wrote go first. A line of the user's own CV goes only when no AI line is
+    left in the experience. `keep` (accepted in the review) and `typed` (the user's own
+    words) never go."""
+    own = [
+        {_same_line(t) for t in job.get("bullets") or []}
+        for job in originals_for(roles, cv_jobs)
+    ]
+
+    def by_ai(r: int, b) -> bool:
+        return b.text not in typed and _same_line(b.text) not in own[r]
+
+    ai_left = any(by_ai(r, b) for r, role in enumerate(roles) for b in role.bullets)
+    best = None
+    for r, role in enumerate(roles):
+        if len(role.bullets) <= EXPERIENCE_BULLET_FLOOR:
+            continue
+        free = [
+            i
+            for i, b in enumerate(role.bullets)
+            if b.text not in keep | typed and by_ai(r, b) == ai_left
+        ]
+        if free and (best is None or len(role.bullets) > len(roles[best[0]].bullets)):
+            best = (r, free[-1])
+    if best is None:
+        return roles, ""
+    r, last = best
+    bullets = list(roles[r].bullets)
+    gone = bullets.pop(last)
+    out = list(roles)
+    out[r] = roles[r].model_copy(update={"bullets": bullets})
+    return out, gone.text
 
 
 def _extras_left_out(user: dict) -> bool:
@@ -956,30 +982,45 @@ def _extras_left_out(user: dict) -> bool:
 
 
 def compile_apply_pack_cv_pdf(
-    user: dict, job: dict, parsed
+    user: dict,
+    job: dict,
+    parsed,
+    keep: set[str] = frozenset(),
+    typed: set[str] = frozenset(),
 ) -> tuple[bytes, bool, list[str], list[str]]:
     """assemble_tailored_tex() + compile, trimming experience bullets one at a time
     (most over-provisioned role first, floor at EXPERIENCE_BULLET_FLOOR) if the first
     compile runs past 1 page, recompiling after each. Projects are never dropped to
     force a page fit, the 3-4 project minimum wins over the 1-page ceiling. Returns
-    (pdf_bytes, overflow, dropped_names, pdf_warns); overflow is True if still >1 page
-    once every role is at its floor, the download still succeeds either way.
+    (pdf_bytes, overflow, dropped_names, pdf_warns). If it cannot fit, nothing is trimmed:
+    overflow is True and every line is there. See _trim_one_bullet for `keep`, `typed` and
+    the order. Each trimmed line is in the warnings as "left_out: <line>".
     """
     from services.pdf_compile import compile_tex_to_pdf
 
     tex, dropped = assemble_tailored_tex(user, job, parsed)
     pdf_bytes, page_count = compile_tex_to_pdf(tex)
 
+    structured = (user.get("cv") or {}).get("structured") or {}
+    whole = (tex, dropped, pdf_bytes, page_count)
     current = parsed
-    iterations = 0
-    while page_count > 1 and iterations < MAX_OVERFLOW_TRIM_ITERATIONS:
-        new_experience, trimmed = _trim_one_bullet(current.tailored_experience)
-        if not trimmed:
+    left_out: list[str] = []
+    while page_count > 1 and len(left_out) < MAX_OVERFLOW_TRIM_ITERATIONS:
+        new_experience, gone = _trim_one_bullet(
+            current.tailored_experience,
+            structured.get("experience") or [],
+            keep,
+            typed,
+        )
+        if not gone:
             break
         current = current.model_copy(update={"tailored_experience": new_experience})
         tex, dropped = assemble_tailored_tex(user, job, current)
         pdf_bytes, page_count = compile_tex_to_pdf(tex)
-        iterations += 1
+        left_out.append(gone)
+    if page_count > 1:  # it does not fit anyway: give every line back
+        tex, dropped, pdf_bytes, page_count = whole
+        left_out = []
 
     # No project-drop fallback: the 3-4 project minimum wins over the 1-page ceiling.
     # Once every role is at its bullet floor and it still doesn't fit, ship it as a
@@ -991,7 +1032,6 @@ def compile_apply_pack_cv_pdf(
         find_source_issues,
     )
 
-    structured = (user.get("cv") or {}).get("structured") or {}
     _, sections = _normalize_template_prefs(user)
     expect = {
         "contact": [c for c in (structured.get("email"), structured.get("phone")) if c],
@@ -1000,6 +1040,7 @@ def compile_apply_pack_cv_pdf(
     pdf_warns = check_pdf_bytes(pdf_bytes, page_count=page_count, expect=expect)
     latex_warns = find_bare_pipes(tex) + find_source_issues(tex)
     warns = pdf_warns + latex_warns
+    warns += [f"left_out: {line}" for line in left_out]
     if _extras_left_out(user):
         warns.append("extras_not_in_template")
     if custom_template_error(user):

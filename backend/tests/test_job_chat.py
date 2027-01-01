@@ -160,16 +160,16 @@ def test_history_last_8_only():
 
 
 def test_history_cap_keeps_newest():
-    thread = [_msg("user", f"OLD{i} " + "x" * 1000) for i in range(19)] + [
+    thread = [_msg("user", f"OLD{i} " + "x" * 3000) for i in range(19)] + [
         _msg("user", "NEWEST")
     ]
     h = job_chat.format_chat_history(thread)
-    assert len(h) <= 6000 and "NEWEST" in h and "OLD11 " not in h
+    assert len(h) <= 12500 and "NEWEST" in h and "OLD18 " in h and "OLD12 " not in h
 
 
 def test_history_single_huge_message_is_cut():
-    h = job_chat.format_chat_history([_msg("assistant", "y" * 9000)])
-    assert 0 < len(h) <= 6000
+    h = job_chat.format_chat_history([_msg("assistant", "y" * 20000)])
+    assert 0 < len(h) <= 12500
 
 
 def test_history_skips_refused_replies():
@@ -826,11 +826,11 @@ async def test_a_long_form_answer_stays_whole(llm):
 
 @pytest.mark.anyio
 async def test_a_cut_answer_or_reply_ends_on_a_sentence_and_says_so(llm):
-    long = "I built a data pipeline. " * 130  # over both limits
+    long = "I built a data pipeline. " * 600  # over both limits
     llm.responses = [ChatReply(reply=long, answers=[long]), _verdict(True)]
     r = await _ask("Question 1: describe a project")
-    for text, limit in ((r["answers"][0], 2000), (r["reply"], 2500)):
-        assert len(text) <= limit
+    for text in (r["answers"][0], r["reply"]):
+        assert len(text) <= job_chat._MAX_REPLY
         assert text.endswith("pipeline. [Cut here: too long. Ask for a shorter one.]")
 
 

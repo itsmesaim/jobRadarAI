@@ -1093,6 +1093,12 @@ async def _current_calibration(job: dict, user: dict) -> tuple[dict, dict]:
     return job, user
 
 
+def stamp_rating(rating: dict, user: dict) -> None:
+    """When this score was made, and with which CV."""
+    rating["rated_at"] = datetime.now(timezone.utc)
+    rating["cv_uploaded_at"] = (user.get("cv") or {}).get("uploaded_at")
+
+
 @trace("rate_job_for_user")
 async def rate_job_for_user(job: dict, user: dict) -> dict:
     # Salary is not used to score or reject jobs; hard_disqualify() is kept only
@@ -2053,7 +2059,7 @@ async def _rate_all(
                     sim = _cosine_similarity(cv_embedding, jd_emb)
                     if sim < EMBEDDING_SIMILARITY_CUTOFF:
                         rating = await _fast_low_score_rating(sim)
-                        rating["rated_at"] = datetime.now(timezone.utc)
+                        stamp_rating(rating, fresh_user)
                         log_rating_drift(job_id, old_rating, rating)
                         await db.jobs.update_one(
                             {"_id": ObjectId(job["_id"])},
@@ -2076,7 +2082,7 @@ async def _rate_all(
             print(f"[rating] [{job_id}] LLM-FULL{sim_str} title='{job_title}'")
             try:
                 rating = await rate_job_for_user(job, fresh_user)
-                rating["rated_at"] = datetime.now(timezone.utc)
+                stamp_rating(rating, fresh_user)
                 kept = keeps_old_rating(old_rating, rating)
                 if not kept:
                     log_rating_drift(job_id, old_rating, rating)

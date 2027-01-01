@@ -9,6 +9,7 @@ The structured JSON is what gets stored in MongoDB and used
 for rating + CV tailoring in Week 2.
 """
 
+import codecs
 import io
 import json
 import logging
@@ -293,10 +294,21 @@ def extract_text_from_odt(file_bytes: bytes) -> str:
     return _with_links(raw, urls)
 
 
+def _read_as_windows(error: UnicodeDecodeError) -> tuple[str, int]:
+    """Bytes that are not UTF-8 are read as Windows-1252, which older editors save."""
+    bad = error.object[error.start : error.end]
+    return bad.decode("cp1252", errors="ignore"), error.end
+
+
+codecs.register_error("read_as_windows", _read_as_windows)
+
+
 def extract_text_from_plain(file_bytes: bytes) -> str:
     """Covers .txt and .tex, both are just plain text to the parser."""
-    utf16 = file_bytes.startswith((b"\xff\xfe", b"\xfe\xff"))
-    raw = file_bytes.decode("utf-16" if utf16 else "utf-8", errors="ignore").strip()
+    if file_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raw = file_bytes.decode("utf-16", errors="ignore").strip()
+    else:
+        raw = file_bytes.decode("utf-8-sig", errors="read_as_windows").strip()
     if not raw:
         raise ValueError("File appears to be empty.")
     control = sum(c < " " and c not in "\t\n\r\f" for c in raw)

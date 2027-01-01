@@ -94,7 +94,7 @@ export const authApi = {
 async function downloadFile(
   url: string,
   filenameFallback: string,
-): Promise<{ overflow: boolean; warnings: string[] }> {
+): Promise<{ overflow: boolean; warnings: string[]; leftOut: string[] }> {
   const limit = deadline(WORK_TIMEOUT);
   const res = await fetch(buildUrl(url), {
     headers: authHeaders(),
@@ -123,7 +123,7 @@ async function downloadFile(
     extras_not_in_template:
       "Your own .tex template has no place for your certifications or languages, so they are not on this CV.",
     pdf_missing: "PDF missing",
-    page_overflow: "CV ran over 1 page",
+    page_overflow: "Your CV is longer than one page. No lines were left out.",
     pdftotext_failed: "Could not extract PDF text",
     empty_extract: "PDF text extract nearly empty",
     em_dash: "Em dash found in PDF text",
@@ -142,6 +142,12 @@ async function downloadFile(
     .map((w) => w.trim())
     .filter(Boolean)
     .map((code) => PDF_WARN_LABELS[code] || code);
+  let leftOut: string[] = [];
+  try {
+    leftOut = JSON.parse(decodeURIComponent(res.headers.get("X-Apply-Pack-Left-Out") || "[]"));
+  } catch {
+    /* an unreadable list must not stop the download */
+  }
   const disposition = res.headers.get("Content-Disposition") || "";
   const filename = /filename="([^"]+)"/.exec(disposition)?.[1] || filenameFallback;
   const blob = await res.blob();
@@ -153,7 +159,7 @@ async function downloadFile(
   a.click();
   a.remove();
   URL.revokeObjectURL(blobUrl);
-  return { overflow, warnings };
+  return { overflow, warnings, leftOut };
 }
 
 export const jobsApi = {

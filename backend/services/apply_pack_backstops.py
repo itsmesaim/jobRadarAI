@@ -31,6 +31,7 @@ _REQUIRED_COVER_FIELDS = (
 PDF_WARN_CODES = frozenset(
     {
         "custom_template_skipped",
+        "extras_not_in_template",
         "pdf_missing",
         "page_overflow",
         "pdftotext_failed",

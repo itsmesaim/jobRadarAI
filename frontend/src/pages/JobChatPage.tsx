@@ -760,7 +760,19 @@ function JobChat() {
 
   const downloadCv = async () => {
     try {
-      const { overflow, warnings } = await jobsApi.downloadApplyPackCv(jobId);
+      const { overflow, warnings, leftOut } = await jobsApi.downloadApplyPackCv(jobId);
+      if (leftOut.length) {
+        const n = leftOut.length;
+        // In the chat, not a toast: the user needs time to read the lines.
+        pushLocalThread("", {
+          role: "assistant",
+          content:
+            `${n} ${n === 1 ? "line was" : "lines were"} left out to fit one page:\n\n` +
+            leftOut.map((line) => `- ${line}`).join("\n") +
+            "\n\nLines you edited or accepted in the review are never left out.",
+          at: new Date().toISOString(),
+        });
+      }
       if (warnings.length) {
         toast(warnings.slice(0, 3).join(" · "), { duration: 7000 });
       } else if (overflow) {
@@ -850,7 +862,10 @@ function JobChat() {
         )?.messages;
         if (prev?.length) {
           const next = [...prev];
-          next[next.length - 1] = { ...next[next.length - 1], actions: ["make_pack"] };
+          const actions: ChatAction[] = packReady
+            ? ["download_cv", "download_cover", "rebuild_pack"]
+            : ["make_pack"];
+          next[next.length - 1] = { ...next[next.length - 1], actions };
           queryClient.setQueryData(["job-chat", jobId], { messages: next });
         }
       }
@@ -1109,7 +1124,7 @@ function JobChat() {
         ? `. Used ${credits_used} credit${credits_used === 1 ? "" : "s"}`
         : "";
       if (unaudited) {
-        toast(`Apply pack ready, ATS screen timed out (unaudited)${used}`, {
+        toast(`Apply pack ready, ATS screen did not finish (unaudited)${used}`, {
           duration: 7000,
         });
       } else if ((ats?.warnings || []).length > 0) {
@@ -1131,7 +1146,7 @@ function JobChat() {
         role: "assistant",
         content:
           (unaudited
-            ? "**CV + cover letter are ready (ATS unaudited).** The screen timed out, so treat alignment as unchecked.\n\n"
+            ? "**CV + cover letter are ready (ATS unaudited).** The screen did not finish, so treat alignment as unchecked.\n\n"
             : "**CV + cover letter are ready.**\n\n") +
           (ats?.warnings || []).map((w) => `**Check before sending:** ${w}\n\n`).join("") +
           (qLines ? `**Needs your input:**\n${qLines}\n\n` : "") +
@@ -1312,6 +1327,19 @@ function JobChat() {
             </p>
             {job?.verdict && <p className="jp-verdict">{job.verdict}</p>}
           </div>
+          {job?.score_outdated && (
+            <p className="jp-verdict">
+              Scored with your old CV.{" "}
+              <button
+                type="button"
+                className="chip"
+                disabled={rateMutation.isPending}
+                onClick={() => rateMutation.mutate()}
+              >
+                Score again
+              </button>
+            </p>
+          )}
           {isMobileChat && packButton}
           <div className="jp-reasons">
             {!!job?.matched_strengths?.length && (

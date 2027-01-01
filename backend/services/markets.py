@@ -540,6 +540,35 @@ def _named_countries(where: str) -> set[str] | frozenset[str]:
     }
 
 
+_SPELLING = {
+    "united states": "US spelling (optimization, organization, color)",
+    "canada": "Canadian spelling (optimization, organization, colour)",
+    **dict.fromkeys(
+        (
+            "ireland",
+            "united kingdom",
+            "australia",
+            "new zealand",
+            "south africa",
+            "india",
+        ),
+        "British spelling (optimisation, organisation, colour)",
+    ),
+}
+
+
+def spelling_rule(job: dict) -> str:
+    """One line for every prompt that writes CV or letter text."""
+    styles = set()
+    places = re.split(r"[/;|]|\bor\b", str(job.get("location") or ""))
+    for place in (*places, str(job.get("country") or "")):
+        styles |= {_SPELLING.get(c) for c in _named_countries(place)}
+        if in_the_us(place):
+            styles.add(_SPELLING["united states"])
+    style = styles.pop() if len(styles) == 1 else None
+    return f"LANGUAGE: write in English with {style or 'the spelling the CV uses'}."
+
+
 def with_country(location: str, country: str) -> str:
     """ "Cambridge" and the source's own "United States" as "Cambridge, United States".
     Unchanged when the text already names a country, region or state."""

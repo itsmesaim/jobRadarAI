@@ -400,6 +400,39 @@ _LIMIT = re.compile(
     r"^learning$",
     re.I,
 )
+# Plain ways to say "I do not have this skill".
+_NOT_HAD = (
+    r"(?:i |i've |i have )?(?:never|haven't|have not|have never)(?: (?:really|actually|ever))?"
+    r" (?:used|tried|touched|learned|learnt|worked with){it}?",
+    r"(?:i |i've )?(?:have |had |got )?(?:no|zero|absolutely no)(?: prior| previous)?"
+    r" (?:experience|knowledge)(?: (?:with|of|in|using))?{it}?",
+    r"(?:i )?(?:don't|do not) (?:have|know){it}?",
+    r"none|no|never|not yet|n/a",
+)
+_WISH = (
+    r"(?:i |i'm |i am |i'd |i would )?(?:really )?(?:want|would like|would love|like|love|hope"
+    r"|hoping|plan|planning|keen|wish) to learn{it}?(?: (?:next|soon|one day|some day))*"
+)
+
+
+def shows_experience(note: str, skill: str = "") -> bool:
+    """False only when the whole skill note is a plain denial, or nothing but a wish to learn
+    the skill. With anything else in it, the skill stays: a true skill left off the CV is
+    worse than a weak one on it."""
+    it = (
+        rf"(?: (?:it|this|that|them|any|any of it|{re.escape(skill.strip()) or 'it'}))"
+        r"?(?: (?:before|yet|at all|myself|so far))*"
+    )
+    no = [p.replace("{it}?", it) for p in _NOT_HAD]
+    text = (note or "").replace("\u2019", "'")
+    parts = [p.strip() for p in re.split(r"[,;:!\n]|\.(?!\w)", text) if p.strip()]
+    if len(parts) == 1 and re.fullmatch(_WISH.replace("{it}?", it), parts[0], re.I):
+        return False
+    return not parts or not all(
+        any(re.fullmatch(n, p, re.I) for n in no) for p in parts
+    )
+
+
 # "PostgreSQL (familiar)" or "Go - basic", as one entry of a list.
 # ponytail: a limit written as a heading ("Familiar: PostgreSQL") is not read; the pack
 # keeps CV category names, so it stays under that heading.
