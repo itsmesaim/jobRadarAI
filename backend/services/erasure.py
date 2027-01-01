@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 
+from services.data_reset import remove_from_jobs
+
 
 async def erase_cv(db, user_id: str) -> int:
     """The CV, its embedding, the summary taken from it, and every tailored pack built from
@@ -35,8 +37,11 @@ async def forget_identity(db, user_id: str, email: str) -> None:
     )
     if not email:
         return
-    # The whole address only: "an@x.com" is not inside "jan@x.com".
-    whole = re.compile(rf"(?<![\w.+-]){re.escape(email)}(?![\w-]|\.\w)", re.IGNORECASE)
+    # The whole address only: "brien@x.com" is not inside "jbrien@x.com" or "o'brien@x.com".
+    whole = re.compile(
+        rf"(?<![\w.!#$%&'*+/=?^`{{|}}~-]){re.escape(email)}(?![\w-]|\.\w)",
+        re.IGNORECASE,
+    )
     async for row in db.admin_log.find({"detail": {"$regex": re.escape(email)}}):
         await db.admin_log.update_one(
             {"_id": row["_id"]},
@@ -48,7 +53,7 @@ async def erase_user_data(db, user_id: str) -> dict:
     """Everything stored about the user except the books, then the account itself."""
     from bson import ObjectId
 
-    jobs = await db.jobs.delete_many({"crawled_by": user_id})
+    jobs = await remove_from_jobs(db, user_id)
     messages = await db.support_messages.delete_many({"user_id": user_id})
     events = await db.ai_events.delete_many({"user_id": user_id})
     account = await db.users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
@@ -56,7 +61,7 @@ async def erase_user_data(db, user_id: str) -> dict:
     user = await db.users.delete_one({"_id": ObjectId(user_id)})
     return {
         "user": user.deleted_count,
-        "jobs": jobs.deleted_count,
+        "jobs": jobs,
         "support_messages": messages.deleted_count,
         "ai_events": events.deleted_count,
     }

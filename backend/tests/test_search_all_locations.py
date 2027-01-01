@@ -69,6 +69,10 @@ def keys(monkeypatch):
     monkeypatch.setattr(settings, "jooble_api_key", "k-not-real")
     monkeypatch.setattr(settings, "openwebninja_api_key", "k-not-real")
     monkeypatch.setattr(settings, "extra_calls_per_source", 4)
+    # JSearch shares its month out by day: with the real 200, days 1 to 9 leave room for
+    # fewer than 4 extras. Enough for 9 calls on any day.
+    monkeypatch.setattr(settings, "jsearch_monthly_cap", 400)
+    monkeypatch.setattr(settings, "jsearch_monthly_total_cap", 1000)
 
 
 def jooble_wire(mp):

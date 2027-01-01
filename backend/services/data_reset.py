@@ -99,12 +99,10 @@ async def something_running(db, user: dict) -> bool:
     return bool(await db.jobs.find_one({field: {"$gt": since}}, {"_id": 1}))
 
 
-async def reset_user_data(db, user: dict) -> int:
-    """Returns how many job records were deleted."""
-    user_id = str(user["_id"])
-    # Today's ratings are partly counted from the jobs: save the count before they go.
-    await save_rating_count(user)
-
+async def remove_from_jobs(db, user_id: str) -> int:
+    """Take this user's data out of every job. A record that holds another user's data
+    stays, under the id of one who still has an account. Returns how many job records were deleted.
+    """
     deleted = 0
     async for job in db.jobs.find(jobs_holding(user_id)):
         _, mine, others = split_job(job, user_id)
@@ -114,12 +112,23 @@ async def reset_user_data(db, user: dict) -> int:
             continue
         update = {"$unset": dict.fromkeys(mine, "")} if mine else {}
         if job.get("crawled_by") == user_id:
-            update["$set"] = {"crawled_by": sorted(others)[0]}
+            ids = [ObjectId(o) for o in others if ObjectId.is_valid(o)]
+            live = await db.users.distinct("_id", {"_id": {"$in": ids}})
+            update["$set"] = {"crawled_by": min(map(str, live or others))}
         try:
             await db.jobs.update_one(one, update)
         except DuplicateKeyError:  # the other user has their own copy of this link
             update["$set"] = {"crawled_by": f"shared:{job['_id']}"}
             await db.jobs.update_one(one, update)
+    return deleted
+
+
+async def reset_user_data(db, user: dict) -> int:
+    """Returns how many job records were deleted."""
+    user_id = str(user["_id"])
+    # Today's ratings are partly counted from the jobs: save the count before they go.
+    await save_rating_count(user)
+    deleted = await remove_from_jobs(db, user_id)
 
     fresh = await db.users.find_one({"_id": ObjectId(user_id)})
     keep = set(KEEP)
