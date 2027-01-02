@@ -28,6 +28,7 @@ export interface Job {
   rated_at?: string; // when this job was last rated for the current user
   rating_in_progress?: boolean; // a background worker is rating this job right now
   short_preview?: boolean; // only a teaser stored; the user can paste the full text
+  needs_full_text?: boolean; // too little text to judge, or only a preview; only on GET /jobs/{id}
   not_english?: boolean; // the post is in another language; only on GET /jobs/{id}
   insufficient_info?: boolean; // judged: the post says too little for a score (score is null)
   rated_by_model?: string | null; // "<provider>:<model>", or an "auto" label for the no-LLM cheap path

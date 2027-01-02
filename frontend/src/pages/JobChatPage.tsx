@@ -201,6 +201,7 @@ function buildLocalRatingBrief(job: Job, advanced: boolean): string {
     "**Why this score**",
   ];
   if (job.verdict) lines.push(`- ${job.verdict}`);
+  if (job.work_rights_note) lines.push(`- ${job.work_rights_note}`);
   if (strengths.length) {
     lines.push("- Strengths:");
     strengths.slice(0, 5).forEach((s) => lines.push(`  - ${s}`));
@@ -2123,12 +2124,13 @@ function JobChat() {
                 </p>
               )}
               <section className="jp-fit">{fitBlock}</section>
+              {job?.work_rights_note && <p className="s2-note">{job.work_rights_note}</p>}
               {job?.not_english && (
                 <p className="s2-note">
                   This post is not in English. We write CVs and letters in English only for now.
                 </p>
               )}
-              {job?.short_preview && <ShortPreview job={job} />}
+              {(job?.short_preview || job?.needs_full_text) && <ShortPreview job={job} />}
               {job?.full_text && (
                 <section className="jp-job">
                   <h2>The job post</h2>

@@ -183,7 +183,8 @@ def posting_company(job: dict) -> str:
     """The company a letter is for. The saved one, unless the post never names it and says
     plainly that another company is hiring."""
     saved = str(job.get("company") or "").strip()
-    text = job.get("full_text") or ""
+    # a linked page is not guessed from by its lines: see url_fetch._job_page
+    text = job.get("guess_text") or job.get("full_text") or ""
     plain = lambda s: re.sub(r"[\W_]+", "", s).lower()
     if saved and plain(saved) in plain(text):
         return saved

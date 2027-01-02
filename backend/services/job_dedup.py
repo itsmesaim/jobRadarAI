@@ -7,7 +7,7 @@ import hashlib
 import re
 import unicodedata
 from collections import defaultdict
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from services.countries import ISO_CODES, canonical_country, code_in_text
 from services.markets import _US_CODES, _US_STATES, _written_countries
@@ -26,9 +26,6 @@ _TRACKING_PARAMS = frozenset(
         "fbclid",
         "mc_cid",
         "mc_eid",
-        "ref",
-        "source",
-        "src",
         "trk",
         "tracking",
         "campaign",
@@ -39,39 +36,54 @@ _TRACKING_PARAMS = frozenset(
         "lever-origin",
     }
 )
+# Some sites keep the job's number here ("?ref=1001"), others where the click came from.
+_MAYBE_TRACKING = frozenset({"ref", "source", "src"})
 # Company boards: the form page of a job, and the second address of the same board.
-_FORM_PAGE = re.compile(r"/(?:apply|application)$")
+_FORM_PAGE = re.compile(r"/(?:apply|application)$", re.I)
 _FORM_HOSTS = ("lever.co", "ashbyhq.com")
 _SAME_HOST = {"job-boards.greenhouse.io": "boards.greenhouse.io"}
 
 
-def normalize_url(url: str) -> str:
-    """Canonicalize a job URL so tracking params and trivial variants share one hash."""
+def _names_a_job(fragment: str) -> bool:
+    """ "#/job/1" and "#job-1" are pages of their own. "#apply" is a place on the page, and
+    ":~:" marks text to highlight."""
+    return not fragment.startswith(":~:") and bool(re.search(r"[/\d]", fragment))
+
+
+def normalize_url(url: str, *, before_2027: bool = False) -> str:
+    """Canonicalize a job URL so tracking params and trivial variants share one hash.
+    `before_2027`: the older rule, which lowercased ids and dropped every ref, source and
+    fragment. Only used to find jobs stored then."""
     url = (url or "").strip()
     if not url:
         return ""
 
-    parsed = urlparse(url.lower())
+    parsed = urlparse(url.lower() if before_2027 else url)
     if not parsed.scheme or not parsed.netloc:
         return url.lower().rstrip("/")
 
-    query = parse_qs(parsed.query, keep_blank_values=False)
-    filtered = {
-        k: v
-        for k, v in query.items()
-        if k.lower() not in _TRACKING_PARAMS and not k.lower().startswith("utm_")
-    }
-    clean_query = urlencode(sorted(filtered.items()), doseq=True)
+    def kept(key: str, value: str) -> bool:
+        if key in _MAYBE_TRACKING:
+            return not before_2027 and bool(re.search(r"\d", value))
+        return key not in _TRACKING_PARAMS and not key.startswith("utm_")
 
-    host = _SAME_HOST.get(parsed.netloc, parsed.netloc)
+    query = [(k.lower(), v) for k, v in parse_qsl(parsed.query)]
+    # by name only: the order of a repeated name stays
+    filtered = sorted((p for p in query if kept(*p)), key=lambda p: p[0])
+    clean_query = urlencode(filtered)
+
+    host = parsed.netloc.lower()
+    host = _SAME_HOST.get(host, host)
     path = parsed.path.rstrip("/")
     if host.endswith(_FORM_HOSTS):
         path = _FORM_PAGE.sub("", path)
-    return urlunparse((parsed.scheme, host, path or "/", "", clean_query, ""))
+    fragment = "" if before_2027 else parsed.fragment
+    fragment = fragment if _names_a_job(fragment) else ""
+    return urlunparse((parsed.scheme, host, path or "/", "", clean_query, fragment))
 
 
-def hash_url(url: str) -> str:
-    normalized = normalize_url(url)
+def hash_url(url: str, *, before_2027: bool = False) -> str:
+    normalized = normalize_url(url, before_2027=before_2027)
     if not normalized:
         return hashlib.sha256(b"").hexdigest()
     return hashlib.sha256(normalized.encode()).hexdigest()
@@ -229,6 +241,12 @@ async def find_duplicate_job(
     existing = await db.jobs.find_one({"crawled_by": user_id, "url_hash": url_hash})
     if existing:
         return existing
+    # ponytail: drop once old jobs have aged out of the db
+    older = await db.jobs.find_one(
+        {"crawled_by": user_id, "url_hash": hash_url(url, before_2027=True)}
+    )
+    if older and normalize_url(older.get("url") or "") == normalize_url(url):
+        return older
     if not _normalize_text(title):
         return None
 
@@ -268,7 +286,8 @@ async def insert_job_if_new(db, doc: dict) -> bool:
     user_id = doc["crawled_by"]
     if "closes_at" not in doc:
         closes = parse_closing_date(
-            f"{doc.get('full_text') or ''}\n{doc.get('snippet') or ''}"
+            f"{doc.get('full_text') or ''}\n{doc.get('snippet') or ''}",
+            doc.get("location") or "",
         )
         if closes:
             doc["closes_at"] = closes

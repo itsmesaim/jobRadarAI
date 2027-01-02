@@ -514,3 +514,31 @@ it("shows which lines were left out of the CV after a download", async () => {
   expect(screen.getByText(/2 lines were left out to fit one page/)).toBeTruthy();
   extra.job = {};
 });
+
+describe("job page: work rights and thin posts", () => {
+  const show = (job: object, advanced = "0") => {
+    localStorage.setItem("jr-advanced", advanced);
+    h.getPreferences.mockResolvedValue(DEFAULT_PREFS);
+    extra.job = job;
+    mount();
+  };
+  afterEach(() => {
+    extra.job = {};
+  });
+
+  it.each(["0", "1"])("shows the work-rights note (advanced: %s)", async (advanced) => {
+    show({ score: 8, verdict: "Good", work_rights_note: "Check you can work there." }, advanced);
+    expect((await screen.findAllByText(/Check you can work there\./))[0]).toBeTruthy();
+  });
+
+  it("lets the user paste the full text over a thin post", async () => {
+    show({ score: null, needs_full_text: true, full_text: "Short." });
+    expect(await screen.findByText("Paste the full description")).toBeTruthy();
+  });
+
+  it("does not offer it for a full post", async () => {
+    show({ score: 8, verdict: "Good", needs_full_text: false, full_text: "Long." });
+    await screen.findByText("The job post");
+    expect(screen.queryByText("Paste the full description")).toBeNull();
+  });
+});

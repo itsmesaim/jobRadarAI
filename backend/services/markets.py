@@ -394,6 +394,17 @@ def in_the_us(location: str) -> bool:
     return "united states" in _written_countries(location)
 
 
+# Georgia is also a country. A code alone ("CA", "US") is never enough.
+_US_NAMES = (_US_STATES | set(_COUNTRY_WORDS["united states"])) - {"georgia", "us"}
+
+
+def surely_in_the_us(location: str) -> bool:
+    """The US and nowhere else, as written. False whenever it could be another country."""
+    if not in_the_us(location) or _written_countries(location) - {"united states"}:
+        return False
+    return any(_has(location, w) for w in _US_NAMES)
+
+
 _EU = (
     "Austria, Belgium, Bulgaria, Croatia, Cyprus, Czech Republic, Denmark, Estonia, "
     "Finland, France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, "

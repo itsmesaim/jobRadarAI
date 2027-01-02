@@ -67,17 +67,17 @@ def no_short_previews() -> dict:
     return {"$nor": [{"source": "jooble", "jd_pasted": {"$ne": True}}]}
 
 
-async def enrich_jd_from_url(url: str) -> str | None:
-    """Best-effort fetch of full JD text from the listing URL. Returns None on failure."""
+async def enrich_jd_from_url(url: str) -> dict | None:
+    """Best-effort fetch of the full JD from the listing URL: its "text" and "guess_text".
+    Returns None on failure."""
     if not url:
         return None
     try:
         from services.url_fetch import fetch_job_page_text
 
         result = await fetch_job_page_text(url)
-        text = (result.get("text") or "").strip()
-        if is_incomplete_jd(text):
+        if is_incomplete_jd(result.get("text") or ""):
             return None
-        return text
+        return result
     except Exception:
         return None

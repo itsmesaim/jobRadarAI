@@ -216,7 +216,7 @@ _DATE_AFTER_CUE = re.compile(
     r"(?:(?P<d1>\d{1,2})(?:st|nd|rd|th)?\s+(?P<m1>[a-z]{3,9})\.?,?\s+(?P<y1>\d{4})"  # 15 Dec 2026
     r"|(?P<m2>[a-z]{3,9})\.?\s+(?P<d2>\d{1,2})(?:st|nd|rd|th)?,?\s+(?P<y2>\d{4})"  # December 20, 2026
     r"|(?P<y3>\d{4})-(?P<m3>\d{1,2})-(?P<d3>\d{1,2})"  # 2026-12-20
-    r"|(?P<d4>\d{1,2})[/.](?P<m4>\d{1,2})[/.](?P<y4>\d{4}))",  # 20/12/2026, day first
+    r"|(?P<d4>\d{1,2})(?P<sep>[/.])(?P<m4>\d{1,2})[/.](?P<y4>\d{4}))",  # 20/12/2026
     re.I,
 )
 _VALID_THROUGH = re.compile(r'"validThrough"\s*:\s*"([^"]+)"')
@@ -226,10 +226,13 @@ def _month(name: str) -> int | None:
     return _MONTHS.get(name[:3].lower())
 
 
-def parse_closing_date(text: str) -> datetime | None:
+def parse_closing_date(text: str, location: str = "") -> datetime | None:
     """Closing date from JD text: JSON-LD validThrough, else a date right after
     "Closing date / Apply by / Deadline / Applications close". Day-first for
-    numeric dates (UK/EU boards). End of that day, UTC. None if not found."""
+    numeric dates, month-first when the job is surely in the US. End of that day, UTC.
+    None if not found."""
+    from services.markets import surely_in_the_us
+
     text = (text or "")[:6000]
     m = _VALID_THROUGH.search(text)
     if m:
@@ -247,6 +250,8 @@ def parse_closing_date(text: str) -> datetime | None:
             y, mo, d = int(g["y3"]), int(g["m3"]), int(g["d3"])
         else:
             y, mo, d = int(g["y4"]), int(g["m4"]), int(g["d4"])
+            if g["sep"] == "/" and d <= 12 and surely_in_the_us(location):
+                mo, d = d, mo
         return datetime(y, mo, d, 23, 59, 59, tzinfo=timezone.utc) if mo else None
     except ValueError:  # 31 Feb and friends
         return None

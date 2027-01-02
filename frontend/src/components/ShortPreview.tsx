@@ -24,7 +24,11 @@ export function ShortPreview({ job }: { job: Job }) {
   return (
     <div className="card" style={{ marginBottom: "var(--space-3)" }}>
       <p style={{ margin: "0 0 var(--space-2)" }}>
-        <strong>Short preview only.</strong>{" "}
+        <strong>
+          {job.short_preview === false
+            ? "This post says too little to work with."
+            : "Short preview only."}
+        </strong>{" "}
         {url && (
           <a href={url} target="_blank" rel="noopener noreferrer">
             Original listing

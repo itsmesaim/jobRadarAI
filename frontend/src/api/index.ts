@@ -293,6 +293,7 @@ export const jobsApi = {
     jd_text: string;
     location?: string;
     salary_text?: string;
+    guess_text?: string;
   }) => {
     const res = await api.post("/jobs/manual", payload);
     return res.data;
@@ -312,7 +313,18 @@ export const jobsApi = {
 
   fetchUrl: async (url: string) => {
     const res = await api.post("/jobs/fetch-url", { url });
-    return res.data as { title: string; text: string; truncated?: boolean };
+    return res.data as {
+      title: string;
+      company: string;
+      location: string;
+      salary_text: string;
+      visa: "" | "offered" | "not_offered";
+      page_title: string;
+      guess_text: string;
+      unread: string[];
+      text: string;
+      truncated?: boolean;
+    };
   },
 
   updateStatus: async (id: string, status: JobStatus, reason?: string | null) => {

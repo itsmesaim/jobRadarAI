@@ -24,7 +24,7 @@ async def _one(db, uid, **fields):
 @pytest.fixture
 def fetched(monkeypatch):
     async def full(url):
-        return FULL
+        return {"text": FULL, "guess_text": FULL}
 
     monkeypatch.setattr(jd_text, "enrich_jd_from_url", full)
 

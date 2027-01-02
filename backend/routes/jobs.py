@@ -17,7 +17,11 @@ from urllib.parse import quote
 from typing import Literal
 
 from bson import ObjectId
-from services.jd_text import MADE_FROM_TEXT, is_incomplete_jd, is_short_preview
+from services.jd_text import (
+    MADE_FROM_TEXT,
+    is_incomplete_jd,
+    is_short_preview,
+)
 from services import promos
 from services.ai_usage import refund_ai_usage, start_ledger
 from services import ai_events, review
@@ -46,8 +50,8 @@ from core.rate_limit import enforce_rate_limit
 from routes.admin import _require_admin
 from services.job_dedup import (
     content_fingerprint,
+    find_duplicate_job,
     hash_url,
-    job_exists_for_user,
     same_job,
     text_key,
 )
@@ -297,9 +301,17 @@ class ManualJD(BaseModel):
     jd_text: str = Field(max_length=40000)
     location: str = Field(default="", max_length=100)
     salary_text: str = Field(default="", max_length=80)
+    # Of a linked page: its text as company and title are guessed from it.
+    guess_text: str = Field(default="", max_length=60000)
 
     @field_validator(
-        "title", "company", "location", "salary_text", "jd_text", mode="after"
+        "title",
+        "company",
+        "location",
+        "salary_text",
+        "jd_text",
+        "guess_text",
+        mode="after",
     )
     @classmethod
     def _strip_ctrl(cls, v: str) -> str:
@@ -1028,7 +1040,10 @@ async def fetch_job_url(
     payload: FetchUrlRequest, request: Request, user=Depends(get_current_user)
 ):
     enforce_rate_limit(request, "fetch_url")
-    return await fetch_job_page_text(payload.url)
+    page = await fetch_job_page_text(payload.url)
+    # Title, company and place only from the page's own data: its bullets are not labels.
+    said = await asyncio.to_thread(extract_fields, page["text"])
+    return {**page, "salary_text": said["salary_text"], "visa": said["visa"]}
 
 
 class PastedDescription(BaseModel):
@@ -1055,26 +1070,54 @@ async def paste_description(
         "_id": ObjectId(job_id) if ObjectId.is_valid(job_id) else None,
         "crawled_by": user_id,
     }
-    closes = parse_closing_date(payload.jd_text)
-    res = await db.jobs.update_one(
-        mine,
-        {
-            "$set": {
-                "full_text": payload.jd_text,
-                "snippet": payload.jd_text[:400],
-                "jd_pasted": True,
-                **({"closes_at": closes} if closes else {}),
-            },
-            "$unset": {
-                f"ratings.{user_id}": "",
-                f"apply_pack_cache.{user_id}": "",
-                **MADE_FROM_TEXT,
-            },
-        },
+    job = await db.jobs.find_one(
+        mine, {"location": 1, "apply_pack_cache": 1, "ratings": 1}
     )
-    if not res.matched_count:
+    if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
+    change = _pasted_text_change(user_id, payload.jd_text, job.get("location") or "")
+    packs, ratings = job.get("apply_pack_cache") or {}, job.get("ratings") or {}
+    if packs.get(user_id) and ratings.get(user_id):
+        # A pack may hold the user's edits, and opens only with the score it was made for.
+        del change["$unset"][f"ratings.{user_id}"]
+        change["$set"][f"ratings.{user_id}.text_changed"] = True
+    await db.jobs.update_one(mine, change)
     return {"message": "Description saved."}
+
+
+def _pasted_text_change(
+    user_id: str, text: str, location: str, guess_text: str = ""
+) -> dict:
+    """Mongo update that puts the user's full text in place of a thin one."""
+    closes = parse_closing_date(text, location)
+    return {
+        "$set": {
+            "full_text": text,
+            "text_key": text_key(text),
+            "snippet": text[:400],
+            "jd_pasted": True,
+            "guess_text": guess_text,
+            **({"closes_at": closes} if closes else {}),
+        },
+        "$unset": {
+            f"ratings.{user_id}": "",
+            **MADE_FROM_TEXT,
+        },
+    }
+
+
+def _is_stub_of(existing: dict, new: dict, user_id: str) -> bool:
+    """Was only a stub of this very job saved? The title, employer and city must be the same,
+    not only the link: one careers page can be the link of many jobs."""
+    return (
+        (
+            is_short_preview(existing)
+            or is_incomplete_jd(existing.get("full_text") or "")
+        )
+        and not is_incomplete_jd(new["full_text"])
+        and not (existing.get("apply_pack_cache") or {}).get(user_id)
+        and same_job({**existing, "full_text": ""}, new)
+    )
 
 
 # ── MANUAL JD ────────────────────────────────────────────
@@ -1087,7 +1130,7 @@ async def parse_pasted_job(
     Rules first (free). The LLM only runs when title or company is still empty
     and the user has AI token quota left; if it fails we return the rules result."""
     text = payload.text[:20000]
-    fields = extract_fields(text)
+    fields = await asyncio.to_thread(extract_fields, text)
     if (not fields["title"] or not fields["company"]) and len(text) > 200:
         async with credit_hold(user, "parse") as hold:
             if hold.ok:
@@ -1153,7 +1196,7 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
     named = (payload.title, payload.company, payload.location)
     url = payload.url or ":".join(part for part in named if part)
 
-    if await job_exists_for_user(
+    existing = await find_duplicate_job(
         db,
         user_id=user_id,
         url=url,
@@ -1161,9 +1204,31 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
         company=payload.company,
         location=payload.location,
         text=payload.jd_text,
-    ):
-        raise HTTPException(status_code=409, detail="Job already exists for you.")
+    )
+    if existing:
+        new = {
+            "title": payload.title,
+            "company": payload.company,
+            "location": payload.location,
+            "full_text": payload.jd_text,
+        }
+        if not _is_stub_of(existing, new, user_id):
+            raise HTTPException(status_code=409, detail="Job already exists for you.")
+        # Here is the real post: fill it in and score it.
+        text, old = payload.jd_text, (existing.get("full_text") or "").strip()
+        own = existing.get("source") == "manual" or existing.get("jd_pasted")
+        if own and old not in text:
+            text = f"{text}\n\n{old}"  # the user wrote it: keep it
+        change = _pasted_text_change(
+            user_id, text, payload.location, payload.guess_text
+        )
+        if payload.salary_text and not existing.get("salary_text"):
+            change["$set"]["salary_text"] = payload.salary_text
+        change["$unset"][f"hidden_{user_id}"] = ""  # the user asked for this job
+        await db.jobs.update_one({"_id": existing["_id"]}, change)
+        return await _score_added_job(db, existing["_id"], user)
 
+    closes = parse_closing_date(payload.jd_text, payload.location)
     doc = {
         "title": payload.title,
         "company": payload.company,
@@ -1176,21 +1241,28 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
         "location": payload.location,
         "salary_text": payload.salary_text,
         "source": "manual",
+        "guess_text": payload.guess_text,
         "query": "manual",
-        **({"closes_at": c} if (c := parse_closing_date(payload.jd_text)) else {}),
+        **({"closes_at": closes} if closes else {}),
         "crawled_at": datetime.now(timezone.utc),
         "crawled_by": str(user["_id"]),
         "ratings": {},
     }
 
     result = await db.jobs.insert_one(doc)
-    job_doc = await db.jobs.find_one({"_id": result.inserted_id})
+    return await _score_added_job(db, result.inserted_id, user)
+
+
+async def _score_added_job(db, job_id: ObjectId, user: dict) -> dict:
+    """Score a job the user just added, and answer with the score."""
+    user_id = str(user["_id"])
+    job_doc = await db.jobs.find_one({"_id": job_id})
 
     async with credit_hold(user, "rating") as hold:
         if not hold.ok:
             return {
                 "message": "Job added but AI token limit reached.",
-                "id": str(result.inserted_id),
+                "id": str(job_id),
                 "detail": hold.message,
             }
 
@@ -1199,7 +1271,7 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
             usage = await get_user_usage(user_id)
             return {
                 "message": "Job added but rating limit reached.",
-                "id": str(result.inserted_id),
+                "id": str(job_id),
                 "detail": quota_msg
                 or rating_limit_message(usage.get("rating_limit", 0)),
             }
@@ -1208,16 +1280,15 @@ async def add_manual_jd(payload: ManualJD, user=Depends(get_current_user)):
         stamp_rating(rating, user)
         hold.failed = not is_billable_rating(rating)
 
-    await db.jobs.update_one(
-        {"_id": result.inserted_id}, {"$set": {f"ratings.{user_id}": rating}}
-    )
+    await db.jobs.update_one({"_id": job_id}, {"$set": {f"ratings.{user_id}": rating}})
 
     if not is_billable_rating(rating):
         await refund_rating(user_id, 1)
 
     return {
         "message": "Job added and rated.",
-        "id": str(result.inserted_id),
+        "id": str(job_id),
+        "work_rights_note": rating.get("work_rights_note", ""),
         "score": rating.get("score"),
         "insufficient_info": is_insufficient(rating),
         "verdict": rating.get("verdict"),
@@ -1397,13 +1468,20 @@ async def submit_rating_feedback(
 
 
 # ── BRIEF, must be before /{job_id} ─────────────────────
-async def _store_fetched_text(db, job: dict, user_id: str, text: str) -> bool:
+async def _store_fetched_text(db, job: dict, user_id: str, page: dict) -> bool:
     """Replace a thin job's text with the listing's. A score is kept and marked as made
     from the old text; "not enough info" or a failed attempt is not a score and goes, so
     the job can be scored. True when a score was kept."""
     rating = (job.get("ratings") or {}).get(user_id) or {}
     kept = not is_insufficient(rating) and is_billable_rating(rating)
-    change = {"$set": {"full_text": text, "snippet": text[:400]}}
+    text = page["text"]
+    change = {
+        "$set": {
+            "full_text": text,
+            "guess_text": page["guess_text"],
+            "snippet": text[:400],
+        }
+    }
     change["$unset"] = dict(MADE_FROM_TEXT)
     if kept:
         change["$set"][f"ratings.{user_id}.text_changed"] = True
@@ -2147,6 +2225,11 @@ async def get_job(job_id: str, user=Depends(get_current_user)):
     cv_uploaded_at = (user.get("cv") or {}).get("uploaded_at")
     result = _format_job(job, user_id, cv_uploaded_at, age_prefs(user))
     result["full_text"] = job.get("full_text", "")[:3000]
+    result["needs_full_text"] = (
+        result["short_preview"]
+        or result["insufficient_info"]
+        or is_incomplete_jd(job.get("full_text") or "")
+    )
     result["not_english"] = not looks_english(job.get("full_text") or "")
     cached = (job.get("apply_pack_cache") or {}).get(user_id)
     result["apply_pack_ats"] = (

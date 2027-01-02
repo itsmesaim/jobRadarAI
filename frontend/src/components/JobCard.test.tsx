@@ -69,3 +69,8 @@ it.each(["row", undefined] as const)("says when a score used the old CV (%s)", (
   rerender(card("NEW", {}, variant));
   expect(screen.queryByText(/Scored with your old CV/)).toBeNull();
 });
+
+it.each(["row", undefined] as const)("shows the work-rights note (%s)", (variant) => {
+  render(card("NEW", { work_rights_note: "Check you can work there." }, variant));
+  expect(screen.getByText("Check you can work there.")).toBeTruthy();
+});
